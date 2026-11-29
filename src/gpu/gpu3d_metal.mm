@@ -153,9 +153,9 @@ struct rt_face {
 	packed_float3 normal;
 	float inverse_area;
 };
-struct rt_receiver { rt_face faces[2]; uint source, batch; };
+struct rt_receiver { rt_face faces[2]; uint source, batch, flags; };
 struct rt_node { packed_float3 minimum, maximum; uint first, count, left, right; };
-struct rt_triangle { packed_float3 a, b, c; uint source; };
+struct rt_triangle { packed_float3 a, b, c; uint source, colour; };
 struct rt_batch { packed_float3 light; uint node_base, triangle_base, node_count; };
 
 bool rt_box(float3 origin, float3 direction, const device rt_node &n)
@@ -176,21 +176,21 @@ bool rt_box(float3 origin, float3 direction, const device rt_node &n)
 	return far_t > 1e-4f;
 }
 
-bool rt_hit(float3 origin, float3 direction, const device rt_triangle &t)
+float rt_hit(float3 origin, float3 direction, const device rt_triangle &t)
 {
 	const float3 edge1 = float3(t.b) - float3(t.a), edge2 = float3(t.c) - float3(t.a);
 	const float3 p = cross(direction, edge2);
 	const float determinant = dot(edge1, p);
-	if (!isfinite(determinant) || abs(determinant) < 1e-8f) return false;
+	if (!isfinite(determinant) || abs(determinant) < 1e-8f) return -1.0f;
 	const float inverse = precise::divide(1.0f, determinant);
 	const float3 from_a = origin - float3(t.a);
 	const float u = dot(from_a, p) * inverse;
-	if (u < 0.0f || u > 1.0f) return false;
+	if (u < 0.0f || u > 1.0f) return -1.0f;
 	const float3 q = cross(from_a, edge1);
 	const float v = dot(direction, q) * inverse;
-	if (v < 0.0f || u + v > 1.0f) return false;
+	if (v < 0.0f || u + v > 1.0f) return -1.0f;
 	const float distance = dot(edge2, q) * inverse;
-	return distance > 1e-4f && isfinite(distance);
+	return distance > 1e-4f && isfinite(distance) ? distance : -1.0f;
 }
 
 bool rt_occluded(float3 origin, const device rt_batch &batch, uint source,
@@ -206,7 +206,7 @@ bool rt_occluded(float3 origin, const device rt_batch &batch, uint source,
 		if (n.count) {
 			for (uint i = 0; i < n.count; i++) {
 				const device rt_triangle &t = triangles[batch.triangle_base + n.first + i];
-				if (t.source != source && rt_hit(origin, direction, t)) return true;
+				if (t.source != source && rt_hit(origin, direction, t) > 0) return true;
 			}
 		} else if (count + 2 <= 64) {
 			pending[count++] = n.left;
@@ -216,10 +216,43 @@ bool rt_occluded(float3 origin, const device rt_batch &batch, uint source,
 	return false;
 }
 
-bool rt_shadowed(float2 pixel, const device rt_receiver &receiver, const device rt_batch *batches,
+bool rt_reflection(float3 origin, float3 direction, const device rt_batch &batch, uint source,
+	const device rt_node *nodes, const device rt_triangle *triangles, thread uint &colour)
+{
+	if (!batch.node_count || !all(isfinite(origin)) || !all(isfinite(direction))) return false;
+	float closest = 3.402823466e+38f;
+	bool found = false;
+	uint pending[64], count = 1;
+	pending[0] = 0;
+	while (count) {
+		const device rt_node &n = nodes[batch.node_base + pending[--count]];
+		if (!rt_box(origin, direction, n)) continue;
+		if (n.count) {
+			for (uint i = 0; i < n.count; i++) {
+				const device rt_triangle &t = triangles[batch.triangle_base + n.first + i];
+				if (t.source == source) continue;
+				const float distance = rt_hit(origin, direction, t);
+				if (distance > 0 && distance < closest) {
+					closest = distance;
+					colour = t.colour;
+					found = true;
+				}
+			}
+		} else if (count + 2 <= 64) {
+			pending[count++] = n.left;
+			pending[count++] = n.right;
+		}
+	}
+	return found;
+}
+
+uint rt_colour(uint colour, float2 pixel, const device rt_receiver &receiver, const device rt_batch *batches,
 	const device rt_node *nodes, const device rt_triangle *triangles)
 {
 	const device rt_batch &batch = batches[receiver.batch];
+	bool shadow_done = !(receiver.flags & 1u), reflection_done = !(receiver.flags & 6u);
+	bool shadowed = false, reflected = false;
+	uint hit_colour = 0;
 	for (int i = 0; i < 2; i++) {
 		const device rt_face &f = receiver.faces[i];
 		if (!f.inverse_area) continue;
@@ -234,9 +267,33 @@ bool rt_shadowed(float2 pixel, const device rt_receiver &receiver, const device 
 		if (!isfinite(total) || total <= 0) continue;
 		const float3 origin = (float3(f.points[0]) * w0 + float3(f.points[1]) * w1 + float3(f.points[2]) * w2) / total;
 		const float bias = max(0.002f, length(origin) * 1e-4f);
-		return rt_occluded(origin + float3(f.normal) * bias, batch, receiver.source, nodes, triangles);
+		const float3 normal = float3(f.normal), start = origin + normal * bias;
+		if (!shadow_done && dot(normal, float3(batch.light)) > 1e-4f) {
+			shadowed = rt_occluded(start, batch, receiver.source, nodes, triangles);
+			shadow_done = true;
+		}
+		if (!reflection_done) {
+			if (length(origin) > 1e-6f)
+				reflected = rt_reflection(start, reflect(normalize(origin), normal), batch, receiver.source, nodes, triangles, hit_colour);
+			reflection_done = true;
+		}
+		if (shadow_done && reflection_done) break;
 	}
-	return false;
+	if (shadowed) {
+		uint shaded = colour & 0xff000000u;
+		for (uint shift = 0; shift <= 16; shift += 8)
+			shaded |= (((((colour >> shift) & 0xffu) * 128u) + 127u) / 255u) << shift;
+		colour = shaded;
+	}
+	if (reflected) {
+		const uint strength = (receiver.flags & 2u) ? 96u : 64u;
+		uint mixed = colour & 0xff000000u;
+		for (uint shift = 0; shift <= 16; shift += 8)
+			mixed |= (((((colour >> shift) & 0xffu) * (255u - strength)) +
+				(((hit_colour >> shift) & 0xffu) * strength) + 127u) / 255u) << shift;
+		colour = mixed;
+	}
+	return colour;
 }
 
 kernel void k_rt_pixels(uint2 g [[thread_position_in_grid]], constant uint4 &k [[buffer(0)]],
@@ -251,13 +308,8 @@ kernel void k_rt_pixels(uint2 g [[thread_position_in_grid]], constant uint4 &k [
 	const uint o = owner[at], s = shade[at];
 	if (!o && s == 0xffffffffu) return;
 	uint c = o ? polys[o - 1].colour : px[at];
-	if (o && indices[o - 1] != 0xffffffffu &&
-		rt_shadowed(float2(g.x, y) + 0.5f, receivers[indices[o - 1]], batches, nodes, triangles)) {
-		uint shaded = c & 0xff000000u;
-		for (uint shift = 0; shift <= 16; shift += 8)
-			shaded |= (((((c >> shift) & 0xffu) * 128u) + 127u) / 255u) << shift;
-		c = shaded;
-	}
+	if (o && indices[o - 1] != 0xffffffffu)
+		c = rt_colour(c, float2(g.x, y) + 0.5f, receivers[indices[o - 1]], batches, nodes, triangles);
 	if (s != 0xffffffffu) {
 		const uint h = (polys[s].colour >> 1) & 0x7f7f7fu;
 		c = (!o && c == KEY) ? (SHADOW_KEY | h) : (MOIRE_MARK | (((c >> 1) & 0x7f7f7fu) + h));
@@ -268,8 +320,8 @@ kernel void k_rt_pixels(uint2 g [[thread_position_in_grid]], constant uint4 &k [
 
 struct mpoly { float x[4], y[4]; int32_t cx0, cx1, cy0, cy1, y0, rows; uint32_t span0, colour, flags, batch; };
 static_assert(sizeof(mpoly) == sizeof(gpu3d_poly), "gpu3d_poly is the shader's poly");
-static_assert(sizeof(gpu3d_rt_face) == 76 && sizeof(gpu3d_rt_receiver) == 160 &&
-	sizeof(gpu3d_rt_node) == 40 && sizeof(gpu3d_rt_triangle) == 40 && sizeof(gpu3d_rt_batch) == 24);
+static_assert(sizeof(gpu3d_rt_face) == 76 && sizeof(gpu3d_rt_receiver) == 164 &&
+	sizeof(gpu3d_rt_node) == 40 && sizeof(gpu3d_rt_triangle) == 44 && sizeof(gpu3d_rt_batch) == 24);
 
 class gpu3d_metal final : public gpu3d
 {

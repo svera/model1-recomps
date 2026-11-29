@@ -72,13 +72,12 @@ upward-facing normal, the renderer keeps the normal rasterized colour but exclud
 the face from both shadow rays and the BVH. The ownership and normal checks avoid
 treating car parts or vertical scenery as road markings.
 
-By default this uses the CPU 3D rasterizer even when GPU 3D is selected, and
-rebuilding the BVH and tracing at render resolution can be expensive. It only sees
+Rebuilding the BVH and tracing at render resolution can be expensive. It only sees
 geometry submitted in the same viewport batch: objects
 the game never submits, direct screen-space geometry, and other batches cannot cast
 or receive these shadows. Its hard edges and self-shadowing artifacts are experimental.
-Other original stippled shadows remain. AO, reflections, soft shadows and Wing War
-support are not implemented. With the variable unset, the normal renderer is unchanged.
+Other original stippled shadows remain. AO, soft shadows and Wing War support are
+not implemented. With the option off, the normal renderer is unchanged.
 
 The ROM-free BVH and raster checks are `build/bin/model1_video_test --raytrace-bvh`
 and `M1_RT_SHADOWS=1 build/bin/model1_video_test --raytrace-render` after
@@ -160,6 +159,35 @@ MoltenVK with the Khronos validation layer and synchronization validation enable
 a 2x racing frame was manually inspected. This does not validate native Vulkan
 drivers or Vulkan's direct-texture path. Direct3D shaders were compiled but not
 run here; appearance and performance are not established for every scene or platform.
+
+## Virtua Racing ray-traced reflections
+
+**Display > Quality > Ray-traced reflections** is a separate, Off-by-default
+experiment, saved and shared between local cabinets. It can be enabled independently
+of traced shadows. In headless Virtua Racing tools, use `M1_RT_REFLECTIONS=1`;
+`M1_RT_GPU=1` selects GPU tracing, otherwise the CPU is used. A saved desktop
+setting takes precedence. If the selected GPU backend cannot trace, the CPU fallback
+can be very slow.
+
+The same per-viewport BVH carries a colour for each triangle. On identified water
+and painted car faces, the rasterizer reconstructs the perspective-correct position
+and camera-facing normal, reflects the camera ray, and finds its nearest BVH hit.
+The hit colour is mixed into the surface, more strongly for water than car paint.
+The surface's own face is ignored and the ray origin offset to reduce self-hits.
+Unlike shadow receivers, reflection receivers need not face the light. The GPU
+compute paths trace only the final visible face; CPU replay traces while rasterizing.
+
+Expert's water uses upward-facing course geometry with palette entries `2bb`–`2be`
+and `315`–`317`; the
+car receivers use the game's car-body model tables and paint materials rather than
+all car-owned parts, excluding the separate wheels and shadow. This classification
+is experimental and may miss other water or paint variants. Only geometry submitted
+in the same viewport batch is reflected; the 2D sky, HUD, road markings excluded
+from the shadow BVH, and objects the game did not submit are not reflected. A miss
+leaves the original colour. Visible hit faces use their rasterized colour; faces
+culled before shading use an approximate palette colour. Reflections do not trace
+multiple bounces or use hardware ray tracing and can show self-intersection,
+visibility, or colour artifacts.
 
 ## The approach
 

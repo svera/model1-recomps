@@ -40,14 +40,20 @@ struct model1_video_test
 		assert(m.rt_shadows_enabled() && m.gpu3d_on() && gpu.preparations == 1);
 		m.set_raytrace_shadows(false);
 		assert(!m.rt_shadows_enabled() && m.gpu3d_on() && gpu.preparations == 1);
+		assert(!m.rt_reflections_enabled());
+		m.set_raytrace_reflections(true);
+		assert(m.rt_reflections_enabled() && m.gpu3d_on() && gpu.preparations == 2);
+		m.set_raytrace_reflections(false);
 		m.set_raytrace_shadows(true);
 		m.set_gpu3d_on(false);
-		assert(m.rt_shadows_enabled() && !m.gpu3d_on() && gpu.preparations == 1);
+		assert(m.rt_shadows_enabled() && !m.gpu3d_on() && gpu.preparations == 2);
 		model1::regions other_regions{};
 		other_regions.title = game::id{"vf"};
 		model1 other(std::move(other_regions));
 		other.set_raytrace_shadows(true);
+		other.set_raytrace_reflections(true);
 		assert(!other.rt_shadows_enabled());
+		assert(!other.rt_reflections_enabled());
 	}
 
 	static void raytrace_gpu_batches()
@@ -55,6 +61,7 @@ struct model1_video_test
 		struct failing_gpu : gpu3d {
 			bool called = false;
 			bool target_called = false, target_result = false;
+			uint32_t expected_flags = 0;
 			const char *name() const override { return "test"; }
 			bool supports_raytrace_shadows() const override { return true; }
 			bool supports_raytrace_targets() const override { return true; }
@@ -63,6 +70,8 @@ struct model1_video_test
 				int, int, int, int, int, const gpu3d_raytrace &rt) override {
 				target_called = true;
 				assert(count > 0 && rt.receiver_count > 0 && rt.batch_count > 0);
+				if (expected_flags)
+					assert(rt.receivers[rt.receiver_indices[0]].flags == expected_flags);
 				return target_result;
 			}
 			bool draw(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
@@ -84,6 +93,7 @@ struct model1_video_test
 		model1::regions regions{};
 		regions.title = game::id{"vr"};
 		model1 m(std::move(regions));
+		m.set_raytrace_shadows(true);
 		m.set_gpu3d(&gpu);
 		m.set_gpu3d_on(true);
 		m.set_gpu3d_target(true);
@@ -131,6 +141,18 @@ struct model1_video_test
 		m.next_batch();
 		m.gpu3d_end(bitmap);
 		assert(gpu.target_called && !gpu.called && parts.d3_target >= 0 && m.m_g3.handed == 1);
+		m.set_raytrace_shadows(false);
+		m.set_raytrace_reflections(true);
+		q.rt_reflection = RT_WATER;
+		gpu.expected_flags = RT_WATER;
+		gpu.target_called = false;
+		m.gpu3d_begin(bitmap);
+		m.m_rt_triangles = {{{0, -6, 5}, {6, -6, 5}, {6, 6, 5}, 3, 0x123456}};
+		m.m_quadind[0] = &q;
+		m.record_quads(m.m_view.get(), 1);
+		m.next_batch();
+		m.gpu3d_end(bitmap);
+		assert(gpu.target_called && !gpu.called);
 		struct unsupported_gpu : gpu3d {
 			const char *name() const override { return "unsupported test"; }
 			bool draw(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
@@ -150,6 +172,41 @@ struct model1_video_test
 		assert(!scene.occluded({0, 0, 0}, {0, 0, 1}, 7));
 		assert(!scene.occluded({2, 0, 0}, {0, 0, 1}, UINT32_MAX));
 		assert(!scene.occluded({0, 0, 0}, {0, 0, -1}, UINT32_MAX));
+		const std::array reflection_triangles{
+			model1_raytrace::triangle{{-1, -1, 4}, {1, -1, 4}, {0, 1, 4}, 11, 0x112233},
+			model1_raytrace::triangle{{-1, -1, 2}, {1, -1, 2}, {0, 1, 2}, 12, 0xaabbcc}
+		};
+		const model1_raytrace::bvh reflection_scene(reflection_triangles);
+		auto nearest = reflection_scene.nearest({0, 0, 0}, {0, 0, 2}, UINT32_MAX);
+		assert(nearest && nearest->distance == 1 && nearest->source == 12 && nearest->color == 0xaabbcc);
+		nearest = reflection_scene.nearest({0, 0, 0}, {0, 0, 2}, 12);
+		assert(nearest && nearest->distance == 2 && nearest->source == 11 && nearest->color == 0x112233);
+		assert(!reflection_scene.nearest({0, 0, 0}, {0, 0, -1}, UINT32_MAX));
+		assert(!reflection_scene.nearest({0, 0, 0}, {0, 0, 0}, UINT32_MAX));
+		std::vector<gpu3d_rt_node> reflected_nodes;
+		std::vector<gpu3d_rt_triangle> reflected_triangles;
+		reflection_scene.append_gpu(reflected_nodes, reflected_triangles);
+		assert(reflected_triangles.size() == 2);
+		for (const auto &t : reflected_triangles)
+			assert(t.colour == (t.source == 11 ? 0x112233u : 0xaabbccu));
+		std::vector<model1_raytrace::triangle> layers;
+		for (uint32_t z = 1; z <= 64; z++)
+			layers.push_back({{-1, -1, float(z)}, {1, -1, float(z)}, {0, 1, float(z)}, z, z * 3});
+		const model1_raytrace::bvh layered_scene(layers);
+		nearest = layered_scene.nearest({0, 0, 0}, {0, 0, 1}, UINT32_MAX);
+		assert(nearest && nearest->distance == 1 && nearest->source == 1 && nearest->color == 3);
+		nearest = layered_scene.nearest({0, 0, 0}, {0, 0, 1}, 1);
+		assert(nearest && nearest->distance == 2 && nearest->source == 2 && nearest->color == 6);
+		assert(model1_raytrace::vr_water_surface(0x49198, 0x315, {0, -1, 0}));
+		for (uint16_t pen : {0x2bb, 0x2bc, 0x2bd, 0x2be, 0x316, 0x317})
+			assert(model1_raytrace::vr_water_surface(0x55db1, pen, {0, -1, 0}));
+		assert(!model1_raytrace::vr_water_surface(0x49198, 0x315, {1, 0, 0}));
+		assert(!model1_raytrace::vr_water_surface(0x49198, 0x314, {0, -1, 0}));
+		assert(!model1_raytrace::vr_water_surface(0x150004, 0x315, {0, -1, 0}));
+		assert(model1_raytrace::vr_car_paint(0x1f, 0x1b0));
+		assert(model1_raytrace::vr_car_paint(0x1b0, 0x1b0));
+		assert(!model1_raytrace::vr_car_paint(0x0dd, 0x1b0));
+		assert(!model1_raytrace::vr_car_paint(0xffff, 0xffff));
 		std::vector<model1_raytrace::triangle> spaced;
 		for (int i = 0; i < 64; i++) {
 			const float x = float((i - 32) * 3);
@@ -243,6 +300,14 @@ struct model1_video_test
 		assert(gpu_floor.faces[0].normal[2] == -1);
 		assert(!floor.shadowed(blocker_scene, 25, 50));
 		assert(floor.shadowed(blocker_scene, 75, 50));
+		const model1_raytrace::receiver dark_floor(receiver_points, receiver_screen, {0, 0, 1}, 2);
+		assert(!dark_floor.shadowed(blocker_scene, 75, 50));
+		assert(dark_floor.gpu_data(0).faces[0].inverse_area == 0);
+		assert(dark_floor.gpu_data(0, RT_CAR).faces[0].inverse_area != 0);
+		assert(dark_floor.gpu_data(0, RT_CAR).flags == RT_CAR);
+		const auto reflected = dark_floor.reflected(blocker_scene, 75, 50);
+		assert(reflected && reflected->source == 3);
+		assert(!dark_floor.reflected(blocker_scene, 25, 50));
 		const model1_raytrace::receiver self(receiver_points, receiver_screen, {0, 0, -1}, 3);
 		assert(!self.shadowed(blocker_scene, 75, 50));
 		const std::array sloped_points{
@@ -258,6 +323,8 @@ struct model1_video_test
 		const uint32_t shaded = model1_raytrace::shadow_color(0x7fabcdef);
 		assert((shaded & 0xff000000) == 0x7f000000);
 		assert(shaded == 0x7f566778);
+		assert(model1_raytrace::reflection_color(0x7f000000, 0xffffff, 255) == 0x7fffffff);
+		assert(model1_raytrace::reflection_color(0x7f112233, 0xffffff, 0) == 0x7f112233);
 	}
 
 	static void raytrace_render()

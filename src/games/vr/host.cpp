@@ -113,6 +113,10 @@ public:
 			if (it->second == "on" || it->second == "off") raytrace = it->second == "on";
 			else fprintf(stderr, "VR: invalid raytrace_shadows '%s'; expected on or off\n", it->second.c_str());
 		}
+		if (const auto it = settings.find("raytrace_reflections"); it != settings.end()) {
+			if (it->second == "on" || it->second == "off") reflections = it->second == "on";
+			else fprintf(stderr, "VR: invalid raytrace_reflections '%s'; expected on or off\n", it->second.c_str());
+		}
 		if (const auto coins = settings.find("arcade_coins"); coins != settings.end()) {
 			int value;
 			const auto &text = coins->second;
@@ -130,13 +134,15 @@ public:
 			set_extended_draw_distance(ctx->machine, extended);
 			set_lod(ctx->machine, lod);
 			if (raytrace) ctx->machine.set_raytrace_shadows(*raytrace);
+			if (reflections) ctx->machine.set_raytrace_reflections(*reflections);
 		}
 	}
 
 	settings_map shared_display_settings() const override
 	{
 		return {{"draw_distance", extended ? "extended" : "arcade"}, {"lod", lod ? "on" : "off"},
-			{"raytrace_shadows", raytrace.value_or(false) ? "on" : "off"}};
+			{"raytrace_shadows", raytrace.value_or(false) ? "on" : "off"},
+			{"raytrace_reflections", reflections.value_or(false) ? "on" : "off"}};
 	}
 
 	void save_settings(FILE *f) const override
@@ -144,6 +150,7 @@ public:
 		fprintf(f, "draw_distance = %s\n", extended ? "extended" : "arcade");
 		fprintf(f, "lod = %s\n", lod ? "on" : "off");
 		fprintf(f, "raytrace_shadows = %s\n", raytrace.value_or(false) ? "on" : "off");
+		fprintf(f, "raytrace_reflections = %s\n", reflections.value_or(false) ? "on" : "off");
 		if (arcade_coin >= 0) fprintf(f, "arcade_coins = %d\n", arcade_coin);
 	}
 
@@ -160,6 +167,8 @@ public:
 		set_lod(context.machine, lod);
 		if (raytrace) context.machine.set_raytrace_shadows(*raytrace);
 		else raytrace = context.machine.rt_shadows_enabled();
+		if (reflections) context.machine.set_raytrace_reflections(*reflections);
+		else reflections = context.machine.rt_reflections_enabled();
 	}
 
 	std::vector<menu_item> display_quality_menu_items() override
@@ -183,6 +192,13 @@ public:
 			[this](int) {
 				raytrace = !raytrace.value_or(false);
 				ctx->machine.set_raytrace_shadows(*raytrace);
+				ctx->settings_changed();
+			} },
+			{ "Ray-traced reflections", "Experimental water and car-body reflections. Uses the GPU when supported; the CPU fallback can be very slow.",
+			[this] { return reflections.value_or(false) ? "On" : "Off"; },
+			[this](int) {
+				reflections = !reflections.value_or(false);
+				ctx->machine.set_raytrace_reflections(*reflections);
 				ctx->settings_changed();
 			} } };
 	}
@@ -449,6 +465,7 @@ private:
 	bool extended = true;
 	bool lod = false;
 	std::optional<bool> raytrace;
+	std::optional<bool> reflections;
 	bool default_blue_pending = false;
 	camera_cycle cameras;
 	int arcade_coin = -1;

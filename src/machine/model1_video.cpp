@@ -43,16 +43,27 @@ bool model1::rt_shadows_enabled() const
 	return m_rt_shadows_setting.value_or(enabled) && title() == game::id{"vr"};
 }
 
+bool model1::rt_reflections_enabled() const
+{
+	static const bool enabled = [] {
+		const char *value = std::getenv("M1_RT_REFLECTIONS");
+		return value && !std::strcmp(value, "1");
+	}();
+	return m_rt_reflections_setting.value_or(enabled) && title() == game::id{"vr"};
+}
+
 bool model1::rt_gpu_enabled() const
 {
 	static const bool requested = [] {
 		const char *value = std::getenv("M1_RT_GPU");
 		return value && !std::strcmp(value, "1");
 	}();
-	if (!(m_rt_shadows_setting ? *m_rt_shadows_setting : requested) || !rt_shadows_enabled() || !m_gpu3d || !m_gpu3d_on) return false;
+	const bool active = rt_shadows_enabled() || rt_reflections_enabled();
+	const bool use_gpu = m_rt_shadows_setting.value_or(false) || m_rt_reflections_setting.value_or(false) || requested;
+	if (!active || !use_gpu || !m_gpu3d || !m_gpu3d_on) return false;
 	if (m_gpu3d->prepare_raytrace_shadows()) return true;
 	static const bool warned = [this] {
-		fprintf(stderr, "ray-traced shadows: %s has no GPU shadow support; using the CPU\n", m_gpu3d->name());
+		fprintf(stderr, "ray tracing: %s has no GPU tracing support; using the CPU\n", m_gpu3d->name());
 		return true;
 	}();
 	(void)warned;
@@ -61,11 +72,12 @@ bool model1::rt_gpu_enabled() const
 
 bool model1::gpu3d_on() const
 {
-	return m_gpu3d && m_gpu3d_on && (!rt_shadows_enabled() || rt_gpu_enabled());
+	return m_gpu3d && m_gpu3d_on && (!(rt_shadows_enabled() || rt_reflections_enabled()) || rt_gpu_enabled());
 }
 
 static thread_local const model1_raytrace::bvh *t_rt_scene = nullptr;
 static thread_local const model1_raytrace::receiver *t_rt_receiver = nullptr;
+static thread_local uint32_t t_rt_flags = 0;
 
 // The polygons are drawn in row bands, several at once (draw_quads): each band notes its own
 // shaded rows (merged after) and only plots its own rows of a wireframe line, which is clipped
@@ -227,10 +239,17 @@ void model1::draw_hline(bitmap_rgb32 &bitmap, int x1, int x2, int y, int color)
 	if (t_sink) { t_sink->push_back({ t_sink_poly, y, x1, x2 }); return; }
 	uint32_t *const base = &bitmap.pix(y);
 	if (t_rt_receiver && t_rt_scene) {
-		const uint32_t shaded = model1_raytrace::shadow_color(uint32_t(color));
-		for (int x = x1; x <= x2; x++)
-			base[x] = t_rt_receiver->shadowed(*t_rt_scene, float(x) + 0.5f, float(y) + 0.5f)
-				? shaded : uint32_t(color);
+		const uint32_t shadow_color = model1_raytrace::shadow_color(uint32_t(color));
+		for (int x = x1; x <= x2; x++) {
+			const float px = float(x) + 0.5f, py = float(y) + 0.5f;
+			uint32_t shaded = uint32_t(color);
+			if ((t_rt_flags & RT_SHADOW) && t_rt_receiver->shadowed(*t_rt_scene, px, py))
+				shaded = shadow_color;
+			if (t_rt_flags & (RT_WATER | RT_CAR))
+				if (const auto hit = t_rt_receiver->reflected(*t_rt_scene, px, py))
+					shaded = model1_raytrace::reflection_color(shaded, hit->color, (t_rt_flags & RT_WATER) ? 96 : 64);
+			base[x] = shaded;
+		}
 		return;
 	}
 	while(x1 <= x2)
@@ -858,11 +877,12 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count, const g
 {
 	std::optional<model1_raytrace::bvh> rt_scene;
 	const glm::vec3 light = light_override ? *light_override : rt_light(view);
-	if (rt_shadows_enabled() && !m_rt_triangles.empty() && glm::dot(light, light) > 0) {
+	if ((rt_shadows_enabled() || rt_reflections_enabled()) && !m_rt_triangles.empty()) {
 		rt_scene.emplace(m_rt_triangles);
 	}
 	const auto draw_quad = [&](view_t *v, const quad_t &q) {
-		if (!rt_scene || q.rt_source == UINT32_MAX || (q.col & MOIRE)) {
+		if (!rt_scene || q.rt_source == UINT32_MAX || (q.col & MOIRE) ||
+			(!rt_shadows_enabled() && !q.rt_reflection)) {
 			fill_quad(bitmap, v, q);
 			return;
 		}
@@ -883,6 +903,7 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count, const g
 		const model1_raytrace::receiver receiver(points, screen, light, q.rt_source);
 		t_rt_scene = &*rt_scene;
 		t_rt_receiver = &receiver;
+		t_rt_flags = (rt_shadows_enabled() ? RT_SHADOW : 0) | q.rt_reflection;
 		fill_quad(bitmap, v, q);
 		t_rt_receiver = nullptr;
 		t_rt_scene = nullptr;
@@ -1537,6 +1558,41 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	game::object_effects effect;
 	if (m_gameplay.object && !m_probing) effect = m_gameplay.object(owner, tex_adr, poly_adr, size, poly_data);
 	if (effect.hidden) return;
+	bool car_body = false;
+	uint16_t body_paint = 0xffff;
+	if (m_rt_collect && rt_reflections_enabled() && m_regions.maincpu.size() >= 0xfd4a45 &&
+		owner >= 0x400d00 && owner <= 0x401e80 &&
+		(owner - 0x400d00) % 0x280 == 0) {
+		const auto model_at = [&](uint32_t slot) {
+			const uint32_t address = read32(slot);
+			return address >= 0x200000 && address <= 0x2ffff8 ? read32(address) : UINT32_MAX;
+		};
+		const auto paint_at = [&](uint32_t body) {
+			if (body < 0x200000 || body > 0x2ffff8) return uint16_t(0xffff);
+			const uint32_t texture = read32(body + 4);
+			return texture >= 0x40000 && texture < 0xfffff
+				? uint16_t(texture_word(texture - 0x40000 + 1) & 0x3ff) : uint16_t(0xffff);
+		};
+		for (int i = 0; i < 8; i++) {
+			const uint32_t body = read32(0xfcd195 + i * 32 + 16);
+			if (object_polygon == model_at(0xfcd195 + i * 32 + 16)) {
+				car_body = true;
+				body_paint = paint_at(body);
+			}
+		}
+		car_body |= object_polygon == model_at(0xfcd395 + 4);
+		for (int i = 0; i < 16; i++)
+			car_body |= object_polygon == model_at(0xfd377a + i * 4);
+		for (int i = 0; i < 3; i++)
+			car_body |= object_polygon == model_at(0xfd4a39 + i * 4);
+		if (car_body && owner == read32(0x501320)) {
+			const uint8_t selected = read8(0x40dca2);
+			if (selected > 0 && selected < 8) {
+				const uint32_t body = read32(0xfcd195 + selected * 32 + 16);
+				body_paint = paint_at(body);
+			}
+		}
+	}
 	const bool clipped_object = bounds && !rear && !effect.point && m_view->outside(*bounds);
 	std::vector<uint32_t> *colours = nullptr;
 	// Periodic copies share their rotation and lighting; translation and distance fade do not affect this colour.
@@ -1835,8 +1891,21 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			const glm::vec3 a = point(cquad.p[0]), b = point(cquad.p[1]);
 			const glm::vec3 c = point(cquad.p[2]), d = point(cquad.p[3]);
 			cquad.rt_source = uint32_t(m_rt_triangles.size() / 2);
-			m_rt_triangles.push_back({a, b, c, cquad.rt_source});
-			m_rt_triangles.push_back({a, c, d, cquad.rt_source});
+			uint32_t rt_colour = 0;
+			if (rt_reflections_enabled() && tex_adr >= 0x40000) {
+				uint16_t material = m_tgp_ram[tex_adr - 0x40000];
+				if (effect.material) material = effect.material(material);
+				const uint16_t rt_pen = material & 0x3ff;
+				const int raw = m_paletteram16[0x1000 | rt_pen];
+				rt_colour = uint32_t(pal5bit(raw & 31) << 16) |
+					uint32_t(pal5bit((raw >> 5) & 31) << 8) | uint32_t(pal5bit((raw >> 10) & 31));
+				if (model1_raytrace::vr_water_surface(object_polygon, rt_pen, vn_model))
+					cquad.rt_reflection = RT_WATER;
+				else if (car_body && model1_raytrace::vr_car_paint(rt_pen, body_paint))
+					cquad.rt_reflection = RT_CAR;
+			}
+			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour});
+			m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour});
 		}
 
 		if (!(flags & 0x00004000) && view_determinant(old_p1, old_p0, p0) > 0)
@@ -1859,7 +1928,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 				break;
 		}
 		// The car's original stippled shadow is a separate model, not part of its body.
-		if (m_rt_collect && object_polygon == 0x12a822 && (flags & 0x00002000))
+		if (rt_shadows_enabled() && m_rt_collect && object_polygon == 0x12a822 && (flags & 0x00002000))
 			goto next;
 
 		if (eye_from) {
@@ -1980,6 +2049,10 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			for (int sh = 0; sh <= 16; sh += 8)
 				c |= uint32_t(std::lround(float((cquad.col >> sh) & 0xff) * m_object_fade)) << sh;
 			cquad.col = c;
+		}
+		if (cquad.rt_source != UINT32_MAX && rt_reflections_enabled()) {
+			m_rt_triangles[cquad.rt_source * 2].color = uint32_t(cquad.col);
+			m_rt_triangles[cquad.rt_source * 2 + 1].color = uint32_t(cquad.col);
 		}
 
 		if (open) top_colours.push_back({ uint32_t(i), uint32_t(cquad.col) });
@@ -2640,7 +2713,8 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 		bool retained_drawn = false;
 		for (;;) {
 			int type = readi(list_offset + 0);
-			m_rt_collect = rt_shadows_enabled() && pass == RENDER_BELOW_HUD && !hud_view && !hud_viewport && !m_probing;
+			m_rt_collect = (rt_shadows_enabled() || rt_reflections_enabled()) &&
+				pass == RENDER_BELOW_HUD && !hud_view && !hud_viewport && !m_probing;
 
 			switch (type)
 			{
@@ -3125,7 +3199,7 @@ void model1::record_quads(view_t *view, int count)
 		m_rec_batches.back().rt_light = light;
 		m_rec_batches.back().rt_triangles = m_rt_triangles;
 		gpu3d_rt_batch data{{light.x, light.y, light.z}, uint32_t(m_rec_rt_nodes.size()), uint32_t(m_rec_rt_triangles.size()), 0};
-		if (!m_rt_triangles.empty() && glm::dot(light, light) > 0) {
+		if (!m_rt_triangles.empty()) {
 			rt_scene.emplace(m_rt_triangles);
 			rt_scene->append_gpu(m_rec_rt_nodes, m_rec_rt_triangles);
 			data.node_count = uint32_t(m_rec_rt_nodes.size()) - data.node_base;
@@ -3225,7 +3299,8 @@ void model1::record_quads(view_t *view, int count)
 		m_rec_polys.push_back(g);
 		if (m_rec_rt) {
 			uint32_t receiver_index = UINT32_MAX;
-			if (rt_scene && q.rt_source != UINT32_MAX && !(q.col & MOIRE)) {
+			if (rt_scene && q.rt_source != UINT32_MAX && !(q.col & MOIRE) &&
+				(rt_shadows_enabled() || q.rt_reflection)) {
 				std::array<glm::vec3, 4> points;
 				std::array<glm::vec2, 4> screen;
 				for (int k = 0; k < 4; k++) {
@@ -3233,7 +3308,8 @@ void model1::record_quads(view_t *view, int count)
 					screen[k] = {q.p[k]->fx, q.p[k]->fy};
 				}
 				receiver_index = uint32_t(m_rec_rt_receivers.size());
-				m_rec_rt_receivers.push_back(model1_raytrace::receiver(points, screen, light, q.rt_source).gpu_data(batch));
+				m_rec_rt_receivers.push_back(model1_raytrace::receiver(points, screen, light, q.rt_source).gpu_data(
+					batch, (rt_shadows_enabled() ? RT_SHADOW : 0) | q.rt_reflection));
 			}
 			m_rec_rt_indices.push_back(receiver_index);
 		}

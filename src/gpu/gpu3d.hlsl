@@ -134,22 +134,22 @@ bool rt_box(float3 origin, float3 direction, float3 inverse, uint at)
 	return far_t > 1e-4f;
 }
 
-bool rt_hit(float3 origin, float3 direction, uint at)
+float rt_hit(float3 origin, float3 direction, uint at)
 {
 	const float3 a = load3(triangles, at);
 	const float3 edge1 = load3(triangles, at + 12u) - a, edge2 = load3(triangles, at + 24u) - a;
 	const float3 p = cross(direction, edge2);
 	const float determinant = dot(edge1, p);
-	if (!isfinite(determinant) || abs(determinant) < 1e-8f) return false;
+	if (!isfinite(determinant) || abs(determinant) < 1e-8f) return -1.0f;
 	const float inverse = 1.0f / determinant;
 	const float3 from_a = origin - a;
 	const float u = dot(from_a, p) * inverse;
-	if (u < 0.0f || u > 1.0f) return false;
+	if (u < 0.0f || u > 1.0f) return -1.0f;
 	const float3 q = cross(from_a, edge1);
 	const float v = dot(direction, q) * inverse;
-	if (v < 0.0f || u + v > 1.0f) return false;
+	if (v < 0.0f || u + v > 1.0f) return -1.0f;
 	const float distance = dot(edge2, q) * inverse;
-	return distance > 1e-4f && isfinite(distance);
+	return distance > 1e-4f && isfinite(distance) ? distance : -1.0f;
 }
 
 bool rt_occluded(float3 origin, uint batch_at, uint source)
@@ -165,8 +165,8 @@ bool rt_occluded(float3 origin, uint batch_at, uint source)
 		const uint first = nodes.Load(at + 24u), n = nodes.Load(at + 28u);
 		if (n) {
 			for (uint i = 0; i < n; i++) {
-				const uint triangle_at = (triangle_base + first + i) * 40u;
-				if (triangles.Load(triangle_at + 36u) != source && rt_hit(origin, direction, triangle_at)) return true;
+				const uint triangle_at = (triangle_base + first + i) * 44u;
+				if (triangles.Load(triangle_at + 36u) != source && rt_hit(origin, direction, triangle_at) > 0) return true;
 			}
 		} else if (count + 2u <= 64u) {
 			pending[count++] = nodes.Load(at + 32u);
@@ -176,11 +176,50 @@ bool rt_occluded(float3 origin, uint batch_at, uint source)
 	return false;
 }
 
-bool rt_shadowed(float2 pixel, uint receiver_index)
+bool rt_reflection(float3 origin, float3 direction, uint batch_at, uint source, out uint colour)
 {
-	const uint receiver_at = receiver_index * 160u;
+	const uint node_base = batches.Load(batch_at + 12u), triangle_base = batches.Load(batch_at + 16u);
+	colour = 0u;
+	if (!batches.Load(batch_at + 20u) || !all(isfinite(origin)) || !all(isfinite(direction))) return false;
+	const float3 inverse = 1.0f / direction;
+	float closest = 3.402823466e+38f;
+	bool found = false;
+	uint pending[64], count = 1;
+	pending[0] = 0;
+	while (count) {
+		const uint at = (node_base + pending[--count]) * 40u;
+		if (!rt_box(origin, direction, inverse, at)) continue;
+		const uint first = nodes.Load(at + 24u), n = nodes.Load(at + 28u);
+		if (n) {
+			for (uint i = 0; i < n; i++) {
+				const uint triangle_at = (triangle_base + first + i) * 44u;
+				if (triangles.Load(triangle_at + 36u) == source) continue;
+				const float distance = rt_hit(origin, direction, triangle_at);
+				if (distance > 0.0f && distance < closest) {
+					closest = distance;
+					colour = triangles.Load(triangle_at + 40u);
+					found = true;
+				}
+			}
+		} else if (count + 2u <= 64u) {
+			pending[count++] = nodes.Load(at + 32u);
+			pending[count++] = nodes.Load(at + 36u);
+		}
+	}
+	return found;
+}
+
+uint rt_colour(uint colour, uint polygon, float2 pixel)
+{
+	const uint receiver_index = LD(indices, polygon);
+	if (receiver_index == 0xffffffffu) return colour;
+	const uint receiver_at = receiver_index * 164u;
 	const uint source = receivers.Load(receiver_at + 152u);
 	const uint batch_at = receivers.Load(receiver_at + 156u) * 24u;
+	const uint flags = receivers.Load(receiver_at + 160u);
+	bool shadow_done = !(flags & 1u), reflection_done = !(flags & 6u);
+	bool shadowed = false, reflected = false;
+	uint hit_colour = 0u;
 	for (uint i = 0; i < 2; i++) {
 		const uint at = receiver_at + i * 76u;
 		const float inverse_area = asfloat(receivers.Load(at + 72u));
@@ -196,19 +235,33 @@ bool rt_shadowed(float2 pixel, uint receiver_index)
 		if (!isfinite(total) || total <= 0) continue;
 		const float3 origin = (p0 * w0 + p1 * w1 + p2 * w2) / total;
 		const float bias = max(0.002f, length(origin) * 1e-4f);
-		return rt_occluded(origin + load3(receivers, at + 60u) * bias, batch_at, source);
+		const float3 normal = load3(receivers, at + 60u), start = origin + normal * bias;
+		if (!shadow_done && dot(normal, load3(batches, batch_at)) > 1e-4f) {
+			shadowed = rt_occluded(start, batch_at, source);
+			shadow_done = true;
+		}
+		if (!reflection_done) {
+			if (length(origin) > 1e-6f)
+				reflected = rt_reflection(start, reflect(normalize(origin), normal), batch_at, source, hit_colour);
+			reflection_done = true;
+		}
+		if (shadow_done && reflection_done) break;
 	}
-	return false;
-}
-
-uint rt_colour(uint colour, uint polygon, float2 pixel)
-{
-	const uint index = LD(indices, polygon);
-	if (index == 0xffffffffu || !rt_shadowed(pixel, index)) return colour;
-	uint result = colour & 0xff000000u;
-	[unroll] for (uint shift = 0; shift <= 16u; shift += 8u)
-		result |= (((((colour >> shift) & 0xffu) * 128u) + 127u) / 255u) << shift;
-	return result;
+	if (shadowed) {
+		uint shaded = colour & 0xff000000u;
+		[unroll] for (uint shift = 0; shift <= 16u; shift += 8u)
+			shaded |= (((((colour >> shift) & 0xffu) * 128u) + 127u) / 255u) << shift;
+		colour = shaded;
+	}
+	if (reflected) {
+		const uint strength = (flags & 2u) ? 96u : 64u;
+		uint mixed = colour & 0xff000000u;
+		[unroll] for (uint shift = 0; shift <= 16u; shift += 8u)
+			mixed |= (((((colour >> shift) & 0xffu) * (255u - strength)) +
+				(((hit_colour >> shift) & 0xffu) * strength) + 127u) / 255u) << shift;
+		colour = mixed;
+	}
+	return colour;
 }
 #endif
 

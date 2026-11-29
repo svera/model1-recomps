@@ -433,6 +433,7 @@ public:
 		uint32_t obj = 0;      // the model it came from (its polygon data's address)
 		bool foreground = false;
 		uint32_t rt_source = UINT32_MAX;
+		uint32_t rt_reflection = 0;
 	};
 
 	// v60_bus
@@ -827,6 +828,8 @@ public:
 	void set_gpu3d_on(bool on) { m_gpu3d_on = on; }
 	void set_raytrace_shadows(bool on) { m_rt_shadows_setting = on; }
 	bool rt_shadows_enabled() const;
+	void set_raytrace_reflections(bool on) { m_rt_reflections_setting = on; }
+	bool rt_reflections_enabled() const;
 	// The host's renderer is on the 3D's GPU device (SDL's "gpu" renderer): pictures put together in
 	// parts have their 3D drawn straight into its textures (gpu_parts::d3_target), not into frame().
 	void set_gpu3d_target(bool on) { m_g3_target = on; }
@@ -1148,6 +1151,7 @@ private:
 	std::unique_ptr<view_t> m_view;
 	bool rt_gpu_enabled() const;
 	std::optional<bool> m_rt_shadows_setting;
+	std::optional<bool> m_rt_reflections_setting;
 	glm::vec3 rt_light(view_t *view) const;
 	bool m_rt_collect = false;
 	std::vector<model1_raytrace::triangle> m_rt_triangles;

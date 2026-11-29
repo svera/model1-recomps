@@ -133,15 +133,33 @@ int main(int argc, char **argv)
 	assert(shadow->value() == "On" && machine.rt_shadows_enabled());
 	shadow->change(-1);
 	assert(shadow->value() == "Off" && !machine.rt_shadows_enabled() && settings_changes == 2);
+	auto reflection = std::find_if(quality.begin(), quality.end(), [](const menu_item &item) { return item.label == "Ray-traced reflections"; });
+	assert(reflection != quality.end() && reflection->value() == "Off" && !machine.rt_reflections_enabled());
+	reflection->change(1);
+	assert(reflection->value() == "On" && machine.rt_reflections_enabled());
+	assert(host->shared_display_settings().at("raytrace_reflections") == "on");
+	host->load_settings({{"raytrace_reflections", "off"}});
+	assert(reflection->value() == "Off" && !machine.rt_reflections_enabled());
+	host->load_settings({{"raytrace_reflections", "on"}});
+	assert(reflection->value() == "On" && machine.rt_reflections_enabled());
+	saved = tmpfile();
+	assert(saved);
+	host->save_settings(saved);
+	rewind(saved);
+	bool reflection_saved_on = false;
+	while (fgets(line, sizeof line, saved))
+		if (std::string(line) == "raytrace_reflections = on\n") reflection_saved_on = true;
+	fclose(saved);
+	assert(reflection_saved_on);
 	auto restored = make_game_host();
-	restored->load_settings({{"raytrace_shadows", "on"}});
+	restored->load_settings({{"raytrace_shadows", "on"}, {"raytrace_reflections", "on"}});
 	model1::regions restored_regions;
 	restored_regions.title = game::vr::ID;
 	restored_regions.maincpu.resize(0x1000000);
 	model1 restored_machine(std::move(restored_regions));
 	host_context restored_context{.machine = restored_machine, .pc_mode = pc_mode};
 	restored->start(restored_context);
-	assert(restored_machine.rt_shadows_enabled());
+	assert(restored_machine.rt_shadows_enabled() && restored_machine.rt_reflections_enabled());
 	for (int port : {1, 2}) {
 		std::fill(std::begin(machine.m_inputs), std::end(machine.m_inputs), uint8_t(0xff));
 		machine.m_inputs[port] &= uint8_t(~game::vr::CAMERA_REAR_INPUT);

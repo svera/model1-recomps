@@ -66,8 +66,13 @@ int main(int argc, char **argv)
 	std::unique_ptr<gpu3d> gpu;
 	if (const char *rt_gpu = getenv("M1_RT_GPU"); rt_gpu && !strcmp(rt_gpu, "1")) {
 		const char *shadows = getenv("M1_RT_SHADOWS");
-		if (!shadows || strcmp(shadows, "1") || title != game::id{"vr"}) {
-			fprintf(stderr, "M1_RT_GPU requires M1_RT_SHADOWS=1 and --game vr\n");
+		const char *reflections = getenv("M1_RT_REFLECTIONS");
+		if ((!shadows || strcmp(shadows, "1")) && (!reflections || strcmp(reflections, "1"))) {
+			fprintf(stderr, "M1_RT_GPU requires M1_RT_SHADOWS=1 or M1_RT_REFLECTIONS=1\n");
+			return 1;
+		}
+		if (title != game::id{"vr"}) {
+			fprintf(stderr, "M1_RT_GPU requires --game vr\n");
 			return 1;
 		}
 #if M1_RUN_METAL

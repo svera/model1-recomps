@@ -27,9 +27,10 @@ glm::vec3 centroid(const triangle &t)
 }
 
 bool hit_box(const glm::vec3 &origin, const ray_direction &direction,
-	const glm::vec3 &minimum, const glm::vec3 &maximum)
+	const glm::vec3 &minimum, const glm::vec3 &maximum,
+	float far_t = std::numeric_limits<float>::max())
 {
-	float near_t = 0.0f, far_t = std::numeric_limits<float>::max();
+	float near_t = 0.0f;
 	for (int axis = 0; axis < 3; axis++) {
 		if (direction.parallel[axis]) {
 			if (origin[axis] < minimum[axis] || origin[axis] > maximum[axis]) return false;
@@ -46,7 +47,7 @@ bool hit_box(const glm::vec3 &origin, const ray_direction &direction,
 	return far_t > 1e-4f;
 }
 
-bool hit_triangle(const glm::vec3 &origin, const glm::vec3 &direction, const triangle &t)
+bool hit_triangle(const glm::vec3 &origin, const glm::vec3 &direction, const triangle &t, float *hit_distance = nullptr)
 {
 	const glm::vec3 edge1 = t.b - t.a, edge2 = t.c - t.a;
 	const glm::vec3 p = glm::cross(direction, edge2);
@@ -60,7 +61,9 @@ bool hit_triangle(const glm::vec3 &origin, const glm::vec3 &direction, const tri
 	const float v = glm::dot(direction, q) * inverse;
 	if (v < 0.0f || u + v > 1.0f) return false;
 	const float distance = glm::dot(edge2, q) * inverse;
-	return distance > 1e-4f && std::isfinite(distance);
+	if (distance <= 1e-4f || !std::isfinite(distance)) return false;
+	if (hit_distance) *hit_distance = distance;
+	return true;
 }
 }
 
@@ -185,6 +188,34 @@ bool bvh::occluded(glm::vec3 origin, const ray_direction &direction, uint32_t ig
 	return false;
 }
 
+std::optional<hit> bvh::nearest(glm::vec3 origin, glm::vec3 direction, uint32_t ignore_source) const
+{
+	const ray_direction ray(direction);
+	if (m_nodes.empty() || !finite(origin) || !ray.valid) return std::nullopt;
+	std::optional<hit> closest;
+	std::array<uint32_t, 64> pending{};
+	size_t count = 1;
+	pending[0] = 0;
+	while (count) {
+		const node &n = m_nodes[pending[--count]];
+		if (!hit_box(origin, ray, n.minimum, n.maximum,
+			closest ? closest->distance : std::numeric_limits<float>::max())) continue;
+		if (n.count) {
+			for (uint32_t i = n.first; i < n.first + n.count; i++) {
+				const triangle &t = m_triangles[m_order[i]];
+				float distance;
+				if (t.source != ignore_source && hit_triangle(origin, direction, t, &distance) &&
+					(!closest || distance < closest->distance))
+					closest = hit{distance, t.source, t.color};
+			}
+		} else if (count + 2 <= pending.size()) {
+			pending[count++] = n.left;
+			pending[count++] = n.right;
+		}
+	}
+	return closest;
+}
+
 void bvh::append_gpu(std::vector<gpu3d_rt_node> &nodes, std::vector<gpu3d_rt_triangle> &triangles) const
 {
 	for (const node &n : m_nodes)
@@ -192,7 +223,7 @@ void bvh::append_gpu(std::vector<gpu3d_rt_node> &nodes, std::vector<gpu3d_rt_tri
 			n.first, n.count, n.left, n.right});
 	for (uint32_t index : m_order) {
 		const triangle &t = m_triangles[index];
-		triangles.push_back({{t.a.x, t.a.y, t.a.z}, {t.b.x, t.b.y, t.b.z}, {t.c.x, t.c.y, t.c.z}, t.source});
+		triangles.push_back({{t.a.x, t.a.y, t.a.z}, {t.b.x, t.b.y, t.b.z}, {t.c.x, t.c.y, t.c.z}, t.source, t.color});
 	}
 }
 
@@ -203,6 +234,28 @@ uint32_t shadow_color(uint32_t color)
 	for (int shift : { 0, 8, 16 })
 		shaded |= ((((color >> shift) & 0xffu) * strength + 127) / 255) << shift;
 	return shaded;
+}
+
+uint32_t reflection_color(uint32_t color, uint32_t reflected, uint32_t strength)
+{
+	uint32_t mixed = color & 0xff000000u;
+	for (int shift : {0, 8, 16})
+		mixed |= (((((color >> shift) & 0xffu) * (255 - strength)) +
+			(((reflected >> shift) & 0xffu) * strength) + 127) / 255) << shift;
+	return mixed;
+}
+
+bool vr_water_surface(uint32_t object, uint16_t pen, glm::vec3 normal)
+{
+	return object < 0x80000 && ((pen >= 0x315 && pen <= 0x317) ||
+		(pen >= 0x2bb && pen <= 0x2be)) && normal.y < 0 &&
+		normal.y * normal.y >= 0.64f * glm::dot(normal, normal);
+}
+
+bool vr_car_paint(uint16_t pen, uint16_t body_paint)
+{
+	return pen == 0x1f || pen == 0x02 || pen == 0xee || pen == 0xf6 ||
+		(body_paint != 0xffff && pen == body_paint);
 }
 
 receiver::receiver(const std::array<glm::vec3, 4> &points, const std::array<glm::vec2, 4> &screen,
@@ -225,16 +278,17 @@ receiver::receiver(const std::array<glm::vec3, 4> &points, const std::array<glm:
 			f.points[0].z <= 0 || f.points[1].z <= 0 || f.points[2].z <= 0) continue;
 		n /= length;
 		if (glm::dot(n, -f.points[0]) < 0) n = -n;
-		if (glm::dot(n, light) <= 1e-4f) continue;
 		f.normal = n;
 		f.inverse_area = 1 / area;
+		f.lit = glm::dot(n, light) > 1e-4f;
 	}
 }
 
-bool receiver::shadowed(const bvh &scene, float x, float y) const
+bool receiver::surface(float x, float y, glm::vec3 &origin, glm::vec3 &normal, bool lit_only) const
 {
 	for (const face &f : m_faces) {
 		if (!f.inverse_area) continue;
+		if (lit_only && !f.lit) continue;
 		const glm::vec2 p = glm::vec2(x, y) - f.screen[0];
 		const float u = (p.x * f.b.y - p.y * f.b.x) * f.inverse_area;
 		const float v = (f.a.x * p.y - f.a.y * p.x) * f.inverse_area;
@@ -244,18 +298,38 @@ bool receiver::shadowed(const bvh &scene, float x, float y) const
 		const float w2 = v / f.points[2].z;
 		const float total = w0 + w1 + w2;
 		if (!std::isfinite(total) || total <= 0) continue;
-		const glm::vec3 origin = (f.points[0] * w0 + f.points[1] * w1 + f.points[2] * w2) / total;
-		const float bias = std::max(0.002f, glm::length(origin) * 1e-4f);
-		return scene.occluded(origin + f.normal * bias, m_light, m_source);
+		origin = (f.points[0] * w0 + f.points[1] * w1 + f.points[2] * w2) / total;
+		normal = f.normal;
+		return true;
 	}
 	return false;
 }
 
-gpu3d_rt_receiver receiver::gpu_data(uint32_t batch) const
+bool receiver::shadowed(const bvh &scene, float x, float y) const
+{
+	glm::vec3 origin, normal;
+	if (!surface(x, y, origin, normal, true)) return false;
+	const float bias = std::max(0.002f, glm::length(origin) * 1e-4f);
+	return scene.occluded(origin + normal * bias, m_light, m_source);
+}
+
+std::optional<hit> receiver::reflected(const bvh &scene, float x, float y) const
+{
+	glm::vec3 origin, normal;
+	if (!surface(x, y, origin, normal)) return std::nullopt;
+	const float length = glm::length(origin);
+	if (!std::isfinite(length) || length < 1e-6f) return std::nullopt;
+	const glm::vec3 direction = glm::reflect(origin / length, normal);
+	const float bias = std::max(0.002f, length * 1e-4f);
+	return scene.nearest(origin + normal * bias, direction, m_source);
+}
+
+gpu3d_rt_receiver receiver::gpu_data(uint32_t batch, uint32_t flags) const
 {
 	gpu3d_rt_receiver data{};
 	data.source = m_source;
 	data.batch = batch;
+	data.flags = flags;
 	for (int i = 0; i < 2; i++) {
 		const face &f = m_faces[i];
 		gpu3d_rt_face &out = data.faces[i];
@@ -268,7 +342,8 @@ gpu3d_rt_receiver receiver::gpu_data(uint32_t batch) const
 		out.a[0] = f.a.x; out.a[1] = f.a.y;
 		out.b[0] = f.b.x; out.b[1] = f.b.y;
 		out.normal[0] = f.normal.x; out.normal[1] = f.normal.y; out.normal[2] = f.normal.z;
-		out.inverse_area = f.inverse_area;
+		out.inverse_area = (flags & (RT_WATER | RT_CAR)) || f.lit
+			? f.inverse_area : 0;
 	}
 	return data;
 }
