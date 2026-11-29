@@ -232,7 +232,7 @@ static menu_page make_display_root(menu_page picture, menu_page quality, menu_pa
 	menu_page root{"Display", "", {}};
 	root.items.push_back({"Picture", std::move(picture_description),
 		std::move(picture_summary), {}, [push_page, picture] { push_page(picture); }});
-	root.items.push_back({"Quality", "Render scale, antialiasing, renderer, LOD, draw distance and background filtering.",
+	root.items.push_back({"Quality", "Render scale, antialiasing, renderer, LOD, draw distance, shadows and background filtering.",
 		std::move(quality_summary), {}, [push_page, quality] { push_page(quality); }});
 	root.items.push_back({"Screen filter and colours", "Screen filter, CRT colours, brightness and gamma.",
 		std::move(screen_summary), {}, [push_page, screen] { push_page(screen); }});

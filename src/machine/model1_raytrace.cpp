@@ -1,7 +1,10 @@
 #include "model1_raytrace.h"
+#include "parallel.h"
+#include "../gpu/gpu3d.h"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -23,16 +26,16 @@ glm::vec3 centroid(const triangle &t)
 	return t.a / 3.0f + t.b / 3.0f + t.c / 3.0f;
 }
 
-bool hit_box(const glm::vec3 &origin, const glm::vec3 &direction,
+bool hit_box(const glm::vec3 &origin, const ray_direction &direction,
 	const glm::vec3 &minimum, const glm::vec3 &maximum)
 {
 	float near_t = 0.0f, far_t = std::numeric_limits<float>::max();
 	for (int axis = 0; axis < 3; axis++) {
-		if (std::abs(direction[axis]) < 1e-8f) {
+		if (direction.parallel[axis]) {
 			if (origin[axis] < minimum[axis] || origin[axis] > maximum[axis]) return false;
 			continue;
 		}
-		const float inverse = 1.0f / direction[axis];
+		const float inverse = direction.inverse[axis];
 		float a = (minimum[axis] - origin[axis]) * inverse;
 		float b = (maximum[axis] - origin[axis]) * inverse;
 		if (a > b) std::swap(a, b);
@@ -61,45 +64,76 @@ bool hit_triangle(const glm::vec3 &origin, const glm::vec3 &direction, const tri
 }
 }
 
+ray_direction::ray_direction(glm::vec3 direction) : value(direction), inverse(0)
+{
+	valid = finite(direction) && glm::dot(direction, direction) >= 1e-12f;
+	if (!valid) return;
+	for (int axis = 0; axis < 3; axis++) {
+		parallel[axis] = std::abs(direction[axis]) < 1e-8f;
+		if (!parallel[axis]) inverse[axis] = 1.0f / direction[axis];
+	}
+}
+
 bvh::bvh(std::span<const triangle> triangles)
 {
 	m_triangles.reserve(triangles.size());
+	m_centroids.reserve(triangles.size());
+	m_bounds.reserve(triangles.size());
 	for (const triangle &t : triangles) {
 		if (!finite(t.a) || !finite(t.b) || !finite(t.c)) continue;
 		const glm::vec3 normal = glm::cross(t.b - t.a, t.c - t.a);
 		const float area = glm::dot(normal, normal);
-		if (!std::isfinite(area) || area <= 1e-12f || !finite(centroid(t))) continue;
+		const glm::vec3 center = centroid(t);
+		if (!std::isfinite(area) || area <= 1e-12f || !finite(center)) continue;
 		m_triangles.push_back(t);
+		m_centroids.push_back(center);
+		m_bounds.push_back({glm::min(t.a, glm::min(t.b, t.c)), glm::max(t.a, glm::max(t.b, t.c))});
 	}
 	if (m_triangles.empty()) return;
 	m_order.resize(m_triangles.size());
 	std::iota(m_order.begin(), m_order.end(), 0);
-	m_nodes.reserve(m_triangles.size() * 2);
-	build_node(0, uint32_t(m_order.size()));
+	m_nodes.resize(std::bit_ceil((m_triangles.size() + LEAF_TRIANGLES - 1) / LEAF_TRIANGLES) * 2 - 1);
+	if (m_triangles.size() < 8192) {
+		build_node(0, 0, uint32_t(m_order.size()));
+		return;
+	}
+	struct job { uint32_t index, first, count; };
+	std::vector<job> jobs{{0, 0, uint32_t(m_order.size())}};
+	for (int level = 0; level < 3; level++) {
+		std::vector<job> next;
+		for (const job &j : jobs) {
+			if (!split_node(j.index, j.first, j.count)) continue;
+			const uint32_t left_count = j.count / 2;
+			next.push_back({2 * j.index + 1, j.first, left_count});
+			next.push_back({2 * j.index + 2, j.first + left_count, j.count - left_count});
+		}
+		jobs = std::move(next);
+	}
+	parallel_jobs(int(jobs.size()), [&](int i) {
+		const job &j = jobs[i];
+		build_node(j.index, j.first, j.count);
+	});
 }
 
-uint32_t bvh::build_node(uint32_t first, uint32_t count)
+bool bvh::split_node(uint32_t index, uint32_t first, uint32_t count)
 {
-	const uint32_t index = uint32_t(m_nodes.size());
 	node current;
 	current.minimum = glm::vec3(std::numeric_limits<float>::max());
 	current.maximum = glm::vec3(std::numeric_limits<float>::lowest());
 	glm::vec3 centroid_min = current.minimum, centroid_max = current.maximum;
 	for (uint32_t i = first; i < first + count; i++) {
-		const triangle &t = m_triangles[m_order[i]];
-		for (const glm::vec3 &v : { t.a, t.b, t.c }) {
-			current.minimum = glm::min(current.minimum, v);
-			current.maximum = glm::max(current.maximum, v);
-		}
-		const glm::vec3 c = centroid(t);
+		const uint32_t triangle_index = m_order[i];
+		current.minimum = glm::min(current.minimum, m_bounds[triangle_index].minimum);
+		current.maximum = glm::max(current.maximum, m_bounds[triangle_index].maximum);
+		const glm::vec3 c = m_centroids[triangle_index];
 		centroid_min = glm::min(centroid_min, c);
 		centroid_max = glm::max(centroid_max, c);
 	}
-	m_nodes.push_back(current);
+	m_nodes[index] = current;
 	if (count <= LEAF_TRIANGLES) {
 		m_nodes[index].first = first;
 		m_nodes[index].count = count;
-		return index;
+		return false;
 	}
 
 	const glm::vec3 extent = centroid_max - centroid_min;
@@ -107,20 +141,30 @@ uint32_t bvh::build_node(uint32_t first, uint32_t count)
 	const uint32_t middle = first + count / 2;
 	std::nth_element(m_order.begin() + first, m_order.begin() + middle, m_order.begin() + first + count,
 		[this, axis](uint32_t a, uint32_t b) {
-			const float ca = centroid(m_triangles[a])[axis], cb = centroid(m_triangles[b])[axis];
+			const float ca = m_centroids[a][axis], cb = m_centroids[b][axis];
 			return ca != cb ? ca < cb : a < b;
 		});
-	const uint32_t left = build_node(first, middle - first);
-	const uint32_t right = build_node(middle, first + count - middle);
-	m_nodes[index].left = left;
-	m_nodes[index].right = right;
-	return index;
+	m_nodes[index].left = 2 * index + 1;
+	m_nodes[index].right = 2 * index + 2;
+	return true;
+}
+
+void bvh::build_node(uint32_t index, uint32_t first, uint32_t count)
+{
+	if (!split_node(index, first, count)) return;
+	const uint32_t left_count = count / 2;
+	build_node(2 * index + 1, first, left_count);
+	build_node(2 * index + 2, first + left_count, count - left_count);
 }
 
 bool bvh::occluded(glm::vec3 origin, glm::vec3 direction, uint32_t ignore_source) const
 {
-	if (m_nodes.empty() || !finite(origin) || !finite(direction) ||
-		glm::dot(direction, direction) < 1e-12f) return false;
+	return occluded(origin, ray_direction(direction), ignore_source);
+}
+
+bool bvh::occluded(glm::vec3 origin, const ray_direction &direction, uint32_t ignore_source) const
+{
+	if (m_nodes.empty() || !finite(origin) || !direction.valid) return false;
 
 	std::array<uint32_t, 64> pending{};
 	size_t count = 1;
@@ -131,7 +175,7 @@ bool bvh::occluded(glm::vec3 origin, glm::vec3 direction, uint32_t ignore_source
 		if (n.count) {
 			for (uint32_t i = n.first; i < n.first + n.count; i++) {
 				const triangle &t = m_triangles[m_order[i]];
-				if (t.source != ignore_source && hit_triangle(origin, direction, t)) return true;
+				if (t.source != ignore_source && hit_triangle(origin, direction.value, t)) return true;
 			}
 		} else if (count + 2 <= pending.size()) {
 			pending[count++] = n.left;
@@ -139,6 +183,17 @@ bool bvh::occluded(glm::vec3 origin, glm::vec3 direction, uint32_t ignore_source
 		}
 	}
 	return false;
+}
+
+void bvh::append_gpu(std::vector<gpu3d_rt_node> &nodes, std::vector<gpu3d_rt_triangle> &triangles) const
+{
+	for (const node &n : m_nodes)
+		nodes.push_back({{n.minimum.x, n.minimum.y, n.minimum.z}, {n.maximum.x, n.maximum.y, n.maximum.z},
+			n.first, n.count, n.left, n.right});
+	for (uint32_t index : m_order) {
+		const triangle &t = m_triangles[index];
+		triangles.push_back({{t.a.x, t.a.y, t.a.z}, {t.b.x, t.b.y, t.b.z}, {t.c.x, t.c.y, t.c.z}, t.source});
+	}
 }
 
 uint32_t shadow_color(uint32_t color)
@@ -161,6 +216,8 @@ receiver::receiver(const std::array<glm::vec3, 4> &points, const std::array<glm:
 			f.screen[k] = screen[indices[i][k]];
 		}
 		const glm::vec2 a = f.screen[1] - f.screen[0], b = f.screen[2] - f.screen[0];
+		f.a = a;
+		f.b = b;
 		const float area = a.x * b.y - a.y * b.x;
 		glm::vec3 n = glm::cross(f.points[1] - f.points[0], f.points[2] - f.points[0]);
 		const float length = glm::length(n);
@@ -178,10 +235,9 @@ bool receiver::shadowed(const bvh &scene, float x, float y) const
 {
 	for (const face &f : m_faces) {
 		if (!f.inverse_area) continue;
-		const glm::vec2 a = f.screen[1] - f.screen[0], b = f.screen[2] - f.screen[0];
 		const glm::vec2 p = glm::vec2(x, y) - f.screen[0];
-		const float u = (p.x * b.y - p.y * b.x) * f.inverse_area;
-		const float v = (a.x * p.y - a.y * p.x) * f.inverse_area;
+		const float u = (p.x * f.b.y - p.y * f.b.x) * f.inverse_area;
+		const float v = (f.a.x * p.y - f.a.y * p.x) * f.inverse_area;
 		if (u < -0.01f || v < -0.01f || u + v > 1.01f) continue;
 		const float w0 = (1 - u - v) / f.points[0].z;
 		const float w1 = u / f.points[1].z;
@@ -193,6 +249,28 @@ bool receiver::shadowed(const bvh &scene, float x, float y) const
 		return scene.occluded(origin + f.normal * bias, m_light, m_source);
 	}
 	return false;
+}
+
+gpu3d_rt_receiver receiver::gpu_data(uint32_t batch) const
+{
+	gpu3d_rt_receiver data{};
+	data.source = m_source;
+	data.batch = batch;
+	for (int i = 0; i < 2; i++) {
+		const face &f = m_faces[i];
+		gpu3d_rt_face &out = data.faces[i];
+		for (int k = 0; k < 3; k++) {
+			out.points[k][0] = f.points[k].x;
+			out.points[k][1] = f.points[k].y;
+			out.points[k][2] = f.points[k].z;
+		}
+		out.screen[0] = f.screen[0].x; out.screen[1] = f.screen[0].y;
+		out.a[0] = f.a.x; out.a[1] = f.a.y;
+		out.b[0] = f.b.x; out.b[1] = f.b.y;
+		out.normal[0] = f.normal.x; out.normal[1] = f.normal.y; out.normal[2] = f.normal.z;
+		out.inverse_area = f.inverse_area;
+	}
+	return data;
 }
 
 }

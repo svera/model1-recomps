@@ -147,7 +147,7 @@ automatically migrate to Standard. Saved Linear settings remain Arcade.
 
 - **Display:** adjust antialiasing and background filtering.
 - **Display > Screen filter and colours > CRT colours / Brightness / Gamma:** adjust the picture's colours and tones without changing the menus. These require SDL's GPU renderer (Metal on macOS, Vulkan or Direct3D 12 elsewhere); unsupported renderers show “not with this renderer”. Defaults leave the original picture unchanged.
-- **Experimental Virtua Racing hard shadows:** launch with `M1_RT_SHADOWS=1` for per-pixel CPU visibility rays. This forces CPU 3D rendering and can be very slow, especially at higher resolutions. See [how it was made](docs/HOW-IT-WAS-MADE.md#virtua-racing-ray-traced-shadows) for limitations.
+- **Display > Quality > Ray-traced shadows** (Virtua Racing): experimental hard shadows, Off by default. Uses the GPU when the selected 3D renderer supports it; otherwise the CPU path can be very slow. See [how it was made](docs/HOW-IT-WAS-MADE.md#virtua-racing-ray-traced-shadows) for limitations.
 - **Game:** choose your car color, language, course, and difficulty.
   With two players, Language is directly under Game and applies to both players
   and the Live Monitor. Player submenus keep car color, difficulty and service settings.

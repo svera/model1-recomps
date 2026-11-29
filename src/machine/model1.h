@@ -825,12 +825,14 @@ public:
 	// recording. Off: the CPU's way, untouched.
 	void set_gpu3d(gpu3d *g) { m_gpu3d = g; }
 	void set_gpu3d_on(bool on) { m_gpu3d_on = on; }
+	void set_raytrace_shadows(bool on) { m_rt_shadows_setting = on; }
+	bool rt_shadows_enabled() const;
 	// The host's renderer is on the 3D's GPU device (SDL's "gpu" renderer): pictures put together in
 	// parts have their 3D drawn straight into its textures (gpu_parts::d3_target), not into frame().
 	void set_gpu3d_target(bool on) { m_g3_target = on; }
 	bool gpu3d_target() const { return m_g3_target; }
 	static constexpr int G3_TARGETS = 2;   // (one being drawn while the last is shown)
-	bool gpu3d_on() const { return m_gpu3d && m_gpu3d_on && !rt_shadows_enabled(); }
+	bool gpu3d_on() const;
 	struct gpu3d_stats {
 		double ms = 0;          // the last picture's 3D drawing, wall time (CPU: the rasterizer's; GPU: recorded to drawn)
 		double gpu_ms = 0;      // its GPU time
@@ -1144,7 +1146,9 @@ private:
 	};
 
 	std::unique_ptr<view_t> m_view;
-	bool rt_shadows_enabled() const;
+	bool rt_gpu_enabled() const;
+	std::optional<bool> m_rt_shadows_setting;
+	glm::vec3 rt_light(view_t *view) const;
 	bool m_rt_collect = false;
 	std::vector<model1_raytrace::triangle> m_rt_triangles;
 	std::unique_ptr<point_t[]> m_pointdb;
@@ -1189,13 +1193,18 @@ private:
 	void        sort_quads() const;
 	void        unsort_quads() const;
 	void        draw_quads(bitmap_rgb32 &bitmap, const rectangle &cliprect);
-	void        raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count);   // draw_quads' drawing (the CPU's)
+	void        raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count, const glm::vec3 *light_override = nullptr);   // draw_quads' drawing (the CPU's)
 	// the GPU's recording (draw_quads in GPU mode)
 	gpu3d *m_gpu3d = nullptr;
 	bool m_g3_target = false;
 	int m_g3_next = 0;                                // the target the next picture's 3D goes into
 	bool m_gpu3d_on = false, m_rec = false, m_rec_bad = false;
-	struct rec_batch { int x1, x2, y1, y2; size_t first, count; };
+	struct rec_batch {
+		int x1, x2, y1, y2;
+		size_t first, count;
+		glm::vec3 rt_light{};
+		std::vector<model1_raytrace::triangle> rt_triangles;
+	};
 	std::vector<rec_batch> m_rec_batches;
 	std::vector<quad_t *> m_rec_quads;   // (in drawing order, where their batches left them: next_batch)
 	std::map<std::array<uint32_t, 12>, std::vector<uint32_t>> m_extra_colours;
@@ -1211,6 +1220,12 @@ private:
 	void close_steps();
 	std::vector<gpu3d_poly> m_rec_polys;
 	std::vector<gpu3d_span> m_rec_spans;
+	bool m_rec_rt = false;
+	std::vector<uint32_t> m_rec_rt_indices;
+	std::vector<gpu3d_rt_receiver> m_rec_rt_receivers;
+	std::vector<gpu3d_rt_batch> m_rec_rt_batches;
+	std::vector<gpu3d_rt_node> m_rec_rt_nodes;
+	std::vector<gpu3d_rt_triangle> m_rec_rt_triangles;
 	int m_rec_y0 = 0, m_rec_y1 = -1, m_rec_m0 = 0, m_rec_m1 = -1;
 	double m_raster_ms = 0, m_rec_ms = 0;
 	uint32_t m_rec_rows = 0;

@@ -21,6 +21,125 @@
 
 struct model1_video_test
 {
+	static void raytrace_switch()
+	{
+		struct lazy_gpu : gpu3d {
+			int preparations = 0;
+			const char *name() const override { return "lazy test"; }
+			bool prepare_raytrace_shadows() override { ++preparations; return true; }
+			bool draw(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
+				uint32_t *, size_t, int, int, int, int, double *) override { return false; }
+		} gpu;
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		model1 m(std::move(regions));
+		m.set_gpu3d(&gpu);
+		m.set_gpu3d_on(true);
+		assert(!m.rt_shadows_enabled() && m.gpu3d_on() && gpu.preparations == 0);
+		m.set_raytrace_shadows(true);
+		assert(m.rt_shadows_enabled() && m.gpu3d_on() && gpu.preparations == 1);
+		m.set_raytrace_shadows(false);
+		assert(!m.rt_shadows_enabled() && m.gpu3d_on() && gpu.preparations == 1);
+		m.set_raytrace_shadows(true);
+		m.set_gpu3d_on(false);
+		assert(m.rt_shadows_enabled() && !m.gpu3d_on() && gpu.preparations == 1);
+		model1::regions other_regions{};
+		other_regions.title = game::id{"vf"};
+		model1 other(std::move(other_regions));
+		other.set_raytrace_shadows(true);
+		assert(!other.rt_shadows_enabled());
+	}
+
+	static void raytrace_gpu_batches()
+	{
+		struct failing_gpu : gpu3d {
+			bool called = false;
+			bool target_called = false, target_result = false;
+			const char *name() const override { return "test"; }
+			bool supports_raytrace_shadows() const override { return true; }
+			bool supports_raytrace_targets() const override { return true; }
+			bool make_targets(int, int, int) override { return true; }
+			bool draw_raytrace_target(const gpu3d_poly *, size_t count, const gpu3d_span *, size_t, size_t,
+				int, int, int, int, int, const gpu3d_raytrace &rt) override {
+				target_called = true;
+				assert(count > 0 && rt.receiver_count > 0 && rt.batch_count > 0);
+				return target_result;
+			}
+			bool draw(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
+				uint32_t *, size_t, int, int, int, int, double *) override { assert(false); return false; }
+			bool draw_raytrace(const gpu3d_poly *, size_t count, const gpu3d_span *, size_t, size_t,
+				uint32_t *, size_t, int, int, int, int, const gpu3d_raytrace &rt, double *) override {
+				called = true;
+				assert(count == 3 && rt.receiver_count == 2 && rt.batch_count == 2);
+				assert(rt.receivers[rt.receiver_indices[0]].batch == 0);
+				assert(rt.receiver_indices[1] == UINT32_MAX);
+				assert(rt.receivers[rt.receiver_indices[2]].batch == 1);
+				assert(rt.batches[0].node_count && rt.batches[1].node_count);
+				assert(rt.triangles[rt.batches[0].triangle_base].source == 3);
+				assert(rt.triangles[rt.batches[1].triangle_base].source == 4);
+				assert(rt.batches[0].light[1] != rt.batches[1].light[1]);
+				return false;
+			}
+		} gpu;
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		model1 m(std::move(regions));
+		m.set_gpu3d(&gpu);
+		m.set_gpu3d_on(true);
+		m.set_gpu3d_target(true);
+		model1::gpu_parts parts{};
+		m.m_parts = &parts;
+		assert(m.gpu3d_on());
+		bitmap_rgb32 bitmap;
+		bitmap.allocate(100, 100);
+		m.m_view->x1 = m.m_view->y1 = 0;
+		m.m_view->x2 = m.m_view->y2 = 99;
+		m.m_view->light = {0, 0, 1};
+		m.m_view->ayyc = 1;
+		m.m_view->ayys = 0;
+		model1::point_t p[4];
+		for (int k = 0; k < 4; k++) {
+			p[k].x = (k == 1 || k == 2) ? 5 : -5;
+			p[k].y = k >= 2 ? 5 : -5;
+			p[k].z = 10;
+			p[k].fx = p[k].s.x = (k == 1 || k == 2) ? 99 : 0;
+			p[k].fy = p[k].s.y = k >= 2 ? 99 : 0;
+		}
+		model1::quad_t q(0x80a0c0, 10, &p[0], &p[1], &p[2], &p[3]);
+		q.rt_source = 2;
+		model1::quad_t negative(-1 - 0x112233, 10, &p[0], &p[1], &p[2], &p[3]);
+		negative.rt_source = 2;
+		m.gpu3d_begin(bitmap);
+		for (uint32_t source : {3u, 4u}) {
+			m.m_rt_triangles = {{{0, -6, 5}, {6, -6, 5}, {6, 6, 5}, source}};
+			m.m_quadind[0] = &q;
+			m.m_quadind[1] = &negative;
+			m.record_quads(m.m_view.get(), source == 3 ? 2 : 1);
+			m.next_batch();
+			m.m_view->light = {0, 1, 1};
+		}
+		m.gpu3d_end(bitmap);
+		assert(gpu.target_called && gpu.called && m.m_g3.failed == 1 && m.m_g3.cpu_fallback == 1);
+		assert(m.m_rt_triangles.empty());
+		gpu.called = gpu.target_called = false;
+		gpu.target_result = true;
+		m.set_gpu3d_target(true);
+		m.gpu3d_begin(bitmap);
+		m.m_rt_triangles = {{{0, -6, 5}, {6, -6, 5}, {6, 6, 5}, 3}};
+		m.m_quadind[0] = &q;
+		m.record_quads(m.m_view.get(), 1);
+		m.next_batch();
+		m.gpu3d_end(bitmap);
+		assert(gpu.target_called && !gpu.called && parts.d3_target >= 0 && m.m_g3.handed == 1);
+		struct unsupported_gpu : gpu3d {
+			const char *name() const override { return "unsupported test"; }
+			bool draw(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
+				uint32_t *, size_t, int, int, int, int, double *) override { return false; }
+		} unsupported;
+		m.set_gpu3d(&unsupported);
+		assert(!m.gpu3d_on());
+	}
+
 	static void raytrace_bvh()
 	{
 		const std::array triangles{
@@ -31,6 +150,73 @@ struct model1_video_test
 		assert(!scene.occluded({0, 0, 0}, {0, 0, 1}, 7));
 		assert(!scene.occluded({2, 0, 0}, {0, 0, 1}, UINT32_MAX));
 		assert(!scene.occluded({0, 0, 0}, {0, 0, -1}, UINT32_MAX));
+		std::vector<model1_raytrace::triangle> spaced;
+		for (int i = 0; i < 64; i++) {
+			const float x = float((i - 32) * 3);
+			spaced.push_back({{x - 1, -1, 4}, {x + 1, -1, 4}, {x, 1, 4}, uint32_t(i)});
+		}
+		const model1_raytrace::bvh multi_level(spaced);
+		const model1_raytrace::ray_direction forward({0, 0, 1});
+		const model1_raytrace::ray_direction backward({0, 0, -1});
+		for (int i = 0; i < 64; i++) {
+			const float x = float((i - 32) * 3);
+			assert(multi_level.occluded({x, 0, 0}, forward, UINT32_MAX));
+			assert(!multi_level.occluded({x, 0, 0}, forward, uint32_t(i)));
+			assert(!multi_level.occluded({x + 1.5f, 0, 0}, forward, UINT32_MAX));
+			assert(multi_level.occluded({x, 0, 8}, backward, UINT32_MAX));
+			assert(!multi_level.occluded({x, 0, 0}, backward, UINT32_MAX));
+		}
+		std::vector<gpu3d_rt_node> gpu_nodes(1);
+		std::vector<gpu3d_rt_triangle> gpu_triangles(1);
+		multi_level.append_gpu(gpu_nodes, gpu_triangles);
+		assert(gpu_triangles.size() == spaced.size() + 1);
+		std::vector<uint32_t> pending{0};
+		std::array<bool, 64> seen{};
+		while (!pending.empty()) {
+			const uint32_t index = pending.back();
+			pending.pop_back();
+			assert(index + 1 < gpu_nodes.size());
+			const auto &node = gpu_nodes[index + 1];
+			if (!node.count) {
+				pending.push_back(node.left);
+				pending.push_back(node.right);
+				continue;
+			}
+			assert(size_t(node.first) + node.count <= spaced.size());
+			for (uint32_t j = 0; j < node.count; j++) {
+				const auto &t = gpu_triangles[1 + node.first + j];
+				assert(t.source < seen.size() && !seen[t.source]);
+				seen[t.source] = true;
+				assert(t.a[0] == spaced[t.source].a.x && t.b[0] == spaced[t.source].b.x);
+				assert(node.minimum[0] <= t.a[0] && node.maximum[0] >= t.b[0]);
+			}
+		}
+		assert(std::all_of(seen.begin(), seen.end(), [](bool value) { return value; }));
+		assert(!multi_level.occluded({0, 0, 0}, model1_raytrace::ray_direction({0, 0, 0}), UINT32_MAX));
+		std::vector<model1_raytrace::triangle> large;
+		for (int i = 0; i < 8193; i++) {
+			const float x = float(i * 3);
+			large.push_back({{x - 1, -1, 4}, {x + 1, -1, 4}, {x, 1, 4}, uint32_t(i)});
+		}
+		const model1_raytrace::bvh parallel_scene(large);
+		const glm::vec3 slanted{0.25f, 0.5f, 1};
+		const model1_raytrace::ray_direction slanted_ray(slanted);
+		for (uint32_t i : {0u, 1024u, 4096u, 8192u}) {
+			const float x = float(i * 3);
+			assert(parallel_scene.occluded({x, 0, 0}, forward, UINT32_MAX));
+			assert(!parallel_scene.occluded({x, 0, 0}, forward, i));
+			assert(!parallel_scene.occluded({x + 1.5f, 0, 0}, forward, UINT32_MAX));
+			const glm::vec3 origin = glm::vec3{x, 0, 4} - slanted * 4.0f;
+			assert(parallel_scene.occluded(origin, slanted_ray, UINT32_MAX));
+			assert(!parallel_scene.occluded(origin, slanted_ray, i));
+			assert(parallel_scene.occluded(origin, slanted, UINT32_MAX));
+		}
+		for (size_t count : {7u, 8u, 9u, 15u, 16u, 17u, 31u, 32u, 33u, 8191u, 8192u}) {
+			const model1_raytrace::bvh partial(std::span<const model1_raytrace::triangle>(large.data(), count));
+			const float x = float((count - 1) * 3);
+			assert(partial.occluded({x, 0, 0}, forward, UINT32_MAX));
+			assert(!partial.occluded({x, 0, 0}, forward, uint32_t(count - 1)));
+		}
 		const std::array off_center_blocker{
 			model1_raytrace::triangle{{0.8f, -0.5f, 2}, {1.6f, -0.5f, 2}, {1.2f, 0.5f, 2}, 9}
 		};
@@ -50,6 +236,11 @@ struct model1_video_test
 		};
 		const model1_raytrace::bvh blocker_scene(blocker);
 		const model1_raytrace::receiver floor(receiver_points, receiver_screen, {0, 0, -1}, 2);
+		const gpu3d_rt_receiver gpu_floor = floor.gpu_data(7);
+		assert(gpu_floor.batch == 7 && gpu_floor.source == 2);
+		assert(gpu_floor.faces[0].inverse_area != 0 && gpu_floor.faces[1].inverse_area != 0);
+		assert(gpu_floor.faces[0].points[2][2] == 10 && gpu_floor.faces[1].screen[0] == 0);
+		assert(gpu_floor.faces[0].normal[2] == -1);
 		assert(!floor.shadowed(blocker_scene, 25, 50));
 		assert(floor.shadowed(blocker_scene, 75, 50));
 		const model1_raytrace::receiver self(receiver_points, receiver_screen, {0, 0, -1}, 3);
@@ -5333,6 +5524,16 @@ struct model1_video_test
 int main(int argc, char **argv)
 {
 	model1_video_test::world_space_camera_motion();
+	if (argc > 1 && std::string(argv[1]) == "--raytrace-switch") {
+		model1_video_test::raytrace_switch();
+		puts("Ray-tracing switch tests passed");
+		return 0;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--raytrace-gpu-batches") {
+		model1_video_test::raytrace_gpu_batches();
+		puts("Ray-tracing GPU batch tests passed");
+		return 0;
+	}
 	if (argc > 1 && std::string(argv[1]) == "--raytrace-bvh") {
 		model1_video_test::raytrace_bvh();
 		puts("Ray-tracing BVH tests passed");

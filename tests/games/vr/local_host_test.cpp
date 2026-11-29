@@ -5,6 +5,7 @@
 #include "../../../src/host/regions.h"
 #include "../../../src/rt/native.h"
 #include "../../../src/host/cabinet_display.h"
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 
@@ -106,8 +107,41 @@ int main(int argc, char **argv)
 	bool pc_mode = true;
 	host_context context{.machine = machine, .pc_mode = pc_mode};
 	bool runtime_reset = false;
+	int settings_changes = 0;
+	context.settings_changed = [&] { ++settings_changes; };
 	context.restart_cpu_runtime = [&] { runtime_reset = true; };
 	host->start(context);
+	auto quality = host->display_quality_menu_items();
+	auto shadow = std::find_if(quality.begin(), quality.end(), [](const menu_item &item) { return item.label == "Ray-traced shadows"; });
+	assert(shadow != quality.end() && shadow->value() == "Off" && !machine.rt_shadows_enabled());
+	shadow->change(1);
+	assert(shadow->value() == "On" && machine.rt_shadows_enabled() && settings_changes == 1);
+	assert(host->shared_display_settings().at("raytrace_shadows") == "on");
+	FILE *saved = tmpfile();
+	assert(saved);
+	host->save_settings(saved);
+	rewind(saved);
+	bool saved_on = false;
+	char line[128];
+	while (fgets(line, sizeof line, saved))
+		if (std::string(line) == "raytrace_shadows = on\n") saved_on = true;
+	fclose(saved);
+	assert(saved_on);
+	host->load_settings({{"raytrace_shadows", "off"}});
+	assert(shadow->value() == "Off" && !machine.rt_shadows_enabled());
+	host->load_settings({{"raytrace_shadows", "on"}});
+	assert(shadow->value() == "On" && machine.rt_shadows_enabled());
+	shadow->change(-1);
+	assert(shadow->value() == "Off" && !machine.rt_shadows_enabled() && settings_changes == 2);
+	auto restored = make_game_host();
+	restored->load_settings({{"raytrace_shadows", "on"}});
+	model1::regions restored_regions;
+	restored_regions.title = game::vr::ID;
+	restored_regions.maincpu.resize(0x1000000);
+	model1 restored_machine(std::move(restored_regions));
+	host_context restored_context{.machine = restored_machine, .pc_mode = pc_mode};
+	restored->start(restored_context);
+	assert(restored_machine.rt_shadows_enabled());
 	for (int port : {1, 2}) {
 		std::fill(std::begin(machine.m_inputs), std::end(machine.m_inputs), uint8_t(0xff));
 		machine.m_inputs[port] &= uint8_t(~game::vr::CAMERA_REAR_INPUT);

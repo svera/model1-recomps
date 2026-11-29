@@ -46,8 +46,8 @@ values of the GitHub secrets or a published-release workflow run.
 
 ## Virtua Racing ray-traced shadows
 
-The opt-in `M1_RT_SHADOWS=1` experiment retains the Model 1 rasterizer for primary
-visibility and adds a CPU hard-shadow ray for each covered 3D pixel. The earlier
+The opt-in ray-traced shadows experiment retains the Model 1 rasterizer for primary
+visibility and adds a hard-shadow ray for each covered 3D pixel. The earlier
 prototype tested a few points per face and darkened the whole face, so it could not
 draw a car-shaped shadow on a large road polygon.
 
@@ -72,9 +72,9 @@ upward-facing normal, the renderer keeps the normal rasterized colour but exclud
 the face from both shadow rays and the BVH. The ownership and normal checks avoid
 treating car parts or vertical scenery as road markings.
 
-This is not a GPU ray-tracing implementation. Enabling it uses the CPU 3D rasterizer
-even when GPU 3D is selected, and rebuilding the BVH and tracing at render resolution
-can be expensive. It only sees geometry submitted in the same viewport batch: objects
+By default this uses the CPU 3D rasterizer even when GPU 3D is selected, and
+rebuilding the BVH and tracing at render resolution can be expensive. It only sees
+geometry submitted in the same viewport batch: objects
 the game never submits, direct screen-space geometry, and other batches cannot cast
 or receive these shadows. Its hard edges and self-shadowing artifacts are experimental.
 Other original stippled shadows remain. AO, reflections, soft shadows and Wing War
@@ -85,10 +85,81 @@ and `M1_RT_SHADOWS=1 build/bin/model1_video_test --raytrace-render` after
 `make build/bin/model1_video_test`. Local ROM-backed pit-start and scripted driving
 frames were also manually inspected: cars, crew and tyres cast visible localized
 road shadows. Scripted driving frames on all three courses were inspected after
-removing the car's stippled shadow; the white road paint remains unshaded. On the
-local Apple M5 Max, 4,200 scripted 4:3 1x frames took 7.25 s
-without shadows and 58.42 s with them, including startup and all scenes; this is
-not an isolated frame-time benchmark or a guarantee for other hardware.
+removing the car's stippled shadow; the white road paint remains unshaded.
+
+Profiling showed both BVH construction and per-pixel traversal were expensive. The
+builder now computes triangle bounds and centroids once and builds large, disjoint
+subtrees in parallel. Shadow rays reuse their light direction's inverse components;
+the rasterizer skips receiver setup for polygons outside each row band and computes
+the shadow colour once per span. These changes do not reduce shadow resolution or
+remove casters. The row pool also handles the BVH build serially when only one thread
+is available.
+
+On the local Apple M5 Max, `model1run`'s 201 scripted Beginner racing frames
+4000–4200 at 4:3 had these `run_frame` times (interpreter, default row-pool size):
+
+| Scale | Shadows off, p50 | Shadows on before, p50 / p95 | Shadows on after, p50 / p95 |
+|---|---:|---:|---:|
+| 1x | 2.150 ms | 17.724 / 19.227 ms | 10.779 / 11.717 ms |
+| 2x | 2.692 ms | 38.167 / 41.770 ms | 30.673 / 33.926 ms |
+
+Temporary per-batch timing in the same 1x scene put average BVH construction at
+7.87 ms before and 1.60 ms after. The before measurements included that timing probe;
+the final measurements did not. These numbers exclude host presentation and smooth
+intermediate frames and are not guarantees for other scenes or hardware. Reproduce
+the frame-time measurement with `make build/bin/model1run` and
+`M1_SCRIPT=1 M1_SCALE=2 M1_RT_SHADOWS=1 M1_PROFILE_FRAMES=1 M1_CLIPS=4000-4200 build/bin/model1run --game vr build/vr 4200 0`
+after preparing the local ROM regions. The profiler reports the mean, median and
+95th percentile for `run_frame` in the selected clips; omit `M1_RT_SHADOWS` for the
+unshadowed baseline.
+
+### GPU prototype
+
+The SDL_GPU and alternate macOS Metal 3D backends can trace these shadows in a compute shader.
+The CPU still builds each batch's BVH, but now exports its nodes, ordered triangles,
+light and perspective-correct receiver data along with the recorded polygons. After
+the normal GPU passes identify the final solid polygon at each pixel, the shader
+traces only that visible receiver and applies its shadow before the existing moiré
+composition. SDL_GPU uses raw-buffer HLSL shaders compiled to SPIR-V, DXIL and MSL;
+it can either read the result back to the CPU bitmap or write directly into the
+shared renderer's texture. This is software BVH traversal in a GPU compute shader,
+not hardware ray tracing. The CPU retains each batch's geometry and light so a
+failed GPU draw can replay it with CPU shadows.
+`M1_RT_SHADOWS=1 M1_RT_GPU=1 build/bin/model1_video_test --raytrace-gpu-batches`
+checks per-batch data and the target/readback/CPU fallback routing without a GPU.
+
+In the desktop game, enable **Display > Quality > Ray-traced shadows** (Off by
+default). The setting is saved and shared between local cabinets. It uses the GPU
+when the selected 3D renderer supports it. The environment variables
+`M1_RT_SHADOWS=1` and `M1_RT_GPU=1` remain available for headless tools; a saved
+desktop setting takes precedence.
+
+If the selected backend does not support the prototype, shadows remain on the CPU;
+with GPU 3D disabled, the CPU path is used as well. The alternate Metal backend is
+still available with `GPU3D=metal` and draws back into the CPU bitmap. Other games
+and the default renderer are unchanged without the opt-in.
+
+For a headless measurement using locally prepared ROM regions:
+
+```
+make -j8 build/bin/model1run-metal
+M1_SCRIPT=1 M1_SCALE=2 M1_RT_SHADOWS=1 M1_RT_GPU=1 M1_G3_NO_VERIFY=1 M1_PROFILE_FRAMES=1 M1_CLIPS=4000-4200 build/bin/model1run-metal --game vr build/vr 4200 0
+```
+
+On the same Apple M5 Max and 201-frame Beginner window, the 2x interpreter
+`run_frame` median / p95 was 30.210 / 33.192 ms on the CPU and 6.114 / 10.971 ms
+with the alternate Metal backend. Using `make build/bin/model1run-sdlgpu` and
+substituting `model1run-sdlgpu` in the command measured 7.504 / 11.099 ms with
+SDL_GPU's Metal readback path. These include recording, BVH construction, GPU
+submission and waiting, but exclude host presentation. They are scene- and
+machine-specific, and do not measure the direct-texture path. The alternate Metal
+1x run measured 5.480 / 5.979 ms. Beginner frames at 1x and 2x and an Expert frame
+at 1x were manually inspected, as were SDL_GPU's readback and direct-texture
+outputs. The SDL_GPU Vulkan readback path also ran 4,200 scripted frames through
+MoltenVK with the Khronos validation layer and synchronization validation enabled;
+a 2x racing frame was manually inspected. This does not validate native Vulkan
+drivers or Vulkan's direct-texture path. Direct3D shaders were compiled but not
+run here; appearance and performance are not established for every scene or platform.
 
 ## The approach
 

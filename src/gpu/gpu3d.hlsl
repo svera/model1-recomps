@@ -13,7 +13,8 @@
 // Or, on the host's renderer's own device, the target pass writes the 3D straight into one of its
 // textures (gpu3d::draw_target), keyed for the GPU's putting the picture together.
 //
-// Built once per kernel (-D K_CLEAR, K_ROWS, K_SOLID, K_SHADOW, K_PIXELS, K_TARGET) by tools/gpu/shaders.sh
+// Built once per kernel (-D K_CLEAR, K_ROWS, K_SOLID, K_SHADOW, K_PIXELS, K_TARGET,
+// K_RT_PIXELS, K_RT_TARGET) by tools/gpu/shaders.sh
 // into src/gpu/gpu3d_shaders.h; resources in SDL_GPU's layout for compute (read-only storage
 // buffers t0.. space 0, read-write u0.. space 1, uniforms b0 space 2).
 //
@@ -99,6 +100,170 @@ void main(uint3 t : SV_DispatchThreadID)
 	const uint i = t.x + t.y * 65535u * 64u;
 	if (i >= k_n) return;
 	ST(owner, k_off + i, 0u); ST(depth, k_off + i, 0u); ST(shade, k_off + i, 0xffffffffu);
+}
+#endif
+
+#if defined(K_RT_PIXELS) || defined(K_RT_TARGET)
+ByteAddressBuffer polys : register(t0, space0);
+ByteAddressBuffer owner : register(t1, space0);
+ByteAddressBuffer shade : register(t2, space0);
+ByteAddressBuffer indices : register(t3, space0);
+ByteAddressBuffer receivers : register(t4, space0);
+ByteAddressBuffer batches : register(t5, space0);
+ByteAddressBuffer nodes : register(t6, space0);
+ByteAddressBuffer triangles : register(t7, space0);
+
+float3 load3(ByteAddressBuffer b, uint at) { return asfloat(b.Load3(at)); }
+float2 load2(ByteAddressBuffer b, uint at) { return asfloat(b.Load2(at)); }
+
+bool rt_box(float3 origin, float3 direction, float3 inverse, uint at)
+{
+	const float3 minimum = load3(nodes, at), maximum = load3(nodes, at + 12u);
+	float near_t = 0.0f, far_t = 3.402823466e+38f;
+	[unroll] for (int axis = 0; axis < 3; axis++) {
+		if (abs(direction[axis]) < 1e-8f) {
+			if (origin[axis] < minimum[axis] || origin[axis] > maximum[axis]) return false;
+		} else {
+			const float a = (minimum[axis] - origin[axis]) * inverse[axis];
+			const float b = (maximum[axis] - origin[axis]) * inverse[axis];
+			near_t = max(near_t, min(a, b));
+			far_t = min(far_t, max(a, b));
+			if (near_t > far_t) return false;
+		}
+	}
+	return far_t > 1e-4f;
+}
+
+bool rt_hit(float3 origin, float3 direction, uint at)
+{
+	const float3 a = load3(triangles, at);
+	const float3 edge1 = load3(triangles, at + 12u) - a, edge2 = load3(triangles, at + 24u) - a;
+	const float3 p = cross(direction, edge2);
+	const float determinant = dot(edge1, p);
+	if (!isfinite(determinant) || abs(determinant) < 1e-8f) return false;
+	const float inverse = 1.0f / determinant;
+	const float3 from_a = origin - a;
+	const float u = dot(from_a, p) * inverse;
+	if (u < 0.0f || u > 1.0f) return false;
+	const float3 q = cross(from_a, edge1);
+	const float v = dot(direction, q) * inverse;
+	if (v < 0.0f || u + v > 1.0f) return false;
+	const float distance = dot(edge2, q) * inverse;
+	return distance > 1e-4f && isfinite(distance);
+}
+
+bool rt_occluded(float3 origin, uint batch_at, uint source)
+{
+	const uint node_base = batches.Load(batch_at + 12u), triangle_base = batches.Load(batch_at + 16u);
+	if (!batches.Load(batch_at + 20u) || !all(isfinite(origin))) return false;
+	const float3 direction = load3(batches, batch_at), inverse = 1.0f / direction;
+	uint pending[64], count = 1;
+	pending[0] = 0;
+	while (count) {
+		const uint at = (node_base + pending[--count]) * 40u;
+		if (!rt_box(origin, direction, inverse, at)) continue;
+		const uint first = nodes.Load(at + 24u), n = nodes.Load(at + 28u);
+		if (n) {
+			for (uint i = 0; i < n; i++) {
+				const uint triangle_at = (triangle_base + first + i) * 40u;
+				if (triangles.Load(triangle_at + 36u) != source && rt_hit(origin, direction, triangle_at)) return true;
+			}
+		} else if (count + 2u <= 64u) {
+			pending[count++] = nodes.Load(at + 32u);
+			pending[count++] = nodes.Load(at + 36u);
+		}
+	}
+	return false;
+}
+
+bool rt_shadowed(float2 pixel, uint receiver_index)
+{
+	const uint receiver_at = receiver_index * 160u;
+	const uint source = receivers.Load(receiver_at + 152u);
+	const uint batch_at = receivers.Load(receiver_at + 156u) * 24u;
+	for (uint i = 0; i < 2; i++) {
+		const uint at = receiver_at + i * 76u;
+		const float inverse_area = asfloat(receivers.Load(at + 72u));
+		if (!inverse_area) continue;
+		const float2 p = pixel - load2(receivers, at + 36u);
+		const float2 a = load2(receivers, at + 44u), b = load2(receivers, at + 52u);
+		const float u = (p.x * b.y - p.y * b.x) * inverse_area;
+		const float v = (a.x * p.y - a.y * p.x) * inverse_area;
+		if (u < -0.01f || v < -0.01f || u + v > 1.01f) continue;
+		const float3 p0 = load3(receivers, at), p1 = load3(receivers, at + 12u), p2 = load3(receivers, at + 24u);
+		const float w0 = (1 - u - v) / p0.z, w1 = u / p1.z, w2 = v / p2.z;
+		const float total = w0 + w1 + w2;
+		if (!isfinite(total) || total <= 0) continue;
+		const float3 origin = (p0 * w0 + p1 * w1 + p2 * w2) / total;
+		const float bias = max(0.002f, length(origin) * 1e-4f);
+		return rt_occluded(origin + load3(receivers, at + 60u) * bias, batch_at, source);
+	}
+	return false;
+}
+
+uint rt_colour(uint colour, uint polygon, float2 pixel)
+{
+	const uint index = LD(indices, polygon);
+	if (index == 0xffffffffu || !rt_shadowed(pixel, index)) return colour;
+	uint result = colour & 0xff000000u;
+	[unroll] for (uint shift = 0; shift <= 16u; shift += 8u)
+		result |= (((((colour >> shift) & 0xffu) * 128u) + 127u) / 255u) << shift;
+	return result;
+}
+#endif
+
+#ifdef K_RT_PIXELS
+RWByteAddressBuffer res : register(u0, space1);
+RWByteAddressBuffer kind : register(u1, space1);
+cbuffer k : register(b0, space2) { uint k_W; uint k_y0; uint k_rows; uint k_pad0; };
+[numthreads(8, 8, 1)]
+void main(uint3 g : SV_DispatchThreadID)
+{
+	const uint words = (k_W + 3u) / 4u;
+	if (g.x >= words || g.y >= k_rows) return;
+	uint kw = 0u;
+	[loop] for (uint i = 0; i < 4u; i++) {
+		const uint x = g.x * 4u + i, y = g.y + k_y0;
+		if (x >= k_W) break;
+		const uint at = y * k_W + x, o = LD(owner, at), s = LD(shade, at);
+		if (!o && s == 0xffffffffu) continue;
+		uint c = 0u;
+		if (o) c = rt_colour(polys.Load<poly>((o - 1u) * sizeof(poly)).colour, o - 1u, float2(x, y) + 0.5f);
+		uint kd = 1u;
+		if (s != 0xffffffffu) {
+			const uint h = (polys.Load<poly>(s * sizeof(poly)).colour >> 1) & 0x7f7f7fu;
+			if (o) c = MOIRE_MARK | (((c >> 1) & 0x7f7f7fu) + h);
+			else { c = h; kd = 2u; }
+		}
+		ST(res, g.y * k_W + x, c);
+		kw |= kd << (8u * i);
+	}
+	ST(kind, g.y * words + g.x, kw);
+}
+#endif
+
+#ifdef K_RT_TARGET
+[[vk::image_format("rgba8")]] RWTexture2D<unorm float4> target : register(u0, space1);
+cbuffer k : register(b0, space2) { uint k_W; uint k_H; uint k_y0; uint k_y1; };
+float3 rt_rgb(uint c) { return float3((c >> 16) & 255u, (c >> 8) & 255u, c & 255u) / 255.0f; }
+[numthreads(8, 8, 1)]
+void main(uint3 g : SV_DispatchThreadID)
+{
+	if (g.x >= k_W || g.y >= k_H) return;
+	float4 out_colour = float4(0.0f, 0.0f, 0.0f, 1.0f);
+	if (g.y >= k_y0 && g.y <= k_y1) {
+		const uint at = g.y * k_W + g.x, o = LD(owner, at), s = LD(shade, at);
+		uint c = 0u;
+		if (o) c = rt_colour(polys.Load<poly>((o - 1u) * sizeof(poly)).colour, o - 1u, float2(g.xy) + 0.5f);
+		if (s == 0xffffffffu) {
+			if (o) out_colour = float4(rt_rgb(c), 0.0f);
+		} else {
+			const uint h = (polys.Load<poly>(s * sizeof(poly)).colour >> 1) & 0x7f7f7fu;
+			if (o) out_colour = float4(rt_rgb(((c >> 1) & 0x7f7f7fu) + h), 0.0f);
+			else out_colour = float4(min(rt_rgb(h) * (255.0f / 127.0f), 1.0f), 128.0f / 255.0f);
+		}
+	}
+	target[g.xy] = out_colour;
 }
 #endif
 
