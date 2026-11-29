@@ -2037,9 +2037,10 @@ void model1::follow_records(logic_frame &lf, const logic_frame &before)
 // record are paired by model, and so is a still-world part that sat in its place on screen while
 // the camera moved (the SEGA logo, drawn without the camera). A screen-space overlay
 // (video_traits::foreground_objects: the logo) is paired by model whichever record drew it, never
-// moves with a record and isn't turned. Other objects are converted to world space with their
-// list's camera, blended there, and transformed by one interpolated camera. A screen-space overlay
-// stays on its own path. The camera's filtered turn is applied to record-owned objects, with the
+// moves with a record and isn't turned. The still world and animated scenery are converted to
+// world space with their list's camera, blended there, and transformed by one interpolated camera.
+// The rest (cars, parts of no record such as the speed needle, overlays) is blended on screen, a
+// car the camera follows staying put. The camera's filtered turn is applied to the cars, with the
 // eased follow weight; a camera_cut isn't blended.
 void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double alpha)
 {
@@ -2171,7 +2172,6 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 	const float camera_t = std::clamp(u, 0.0f, 1.0f);
 	const glm::quat raw_a = glm::normalize(glm::quat_cast(glm::mat3(ca)));
 	const glm::quat raw_b = glm::normalize(glm::quat_cast(glm::mat3(cb)));
-	const glm::quat raw_turn_at_filter = glm::normalize(glm::slerp(raw_a, raw_b, camera_t));
 	const glm::quat raw_turn = glm::normalize(glm::slerp(raw_a, raw_b, u));
 	const glm::vec3 eye = glm::mix(glm::vec3(ia[3]), glm::vec3(ib[3]), u);
 	glm::mat4 raw_camera = glm::mat4_cast(raw_turn);
@@ -2183,16 +2183,23 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 		const glm::quat qb = glm::normalize(glm::quat(b.turn[0], b.turn[1], b.turn[2], b.turn[3]));
 		smooth_camera_turn = glm::normalize(turn_quat(turn_vector(qb * glm::inverse(qa)) * camera_t) * qa);
 	}
-	const glm::mat4 steer(glm::mat3_cast(smooth_camera_turn) * glm::transpose(glm::mat3_cast(raw_turn_at_filter)));
+	// Steered objects are blended on screen, so the turn they had is the screen blend's.
+	const glm::mat3 ra(ca), rb(cb);
+	const glm::mat4 steer(glm::mat3_cast(smooth_camera_turn) * glm::inverse(ra + (rb - ra) * camera_t));
 	const glm::mat4 previous_inverse = has_prev ? glm::affineInverse(camera(p)) : glm::mat4(1);
 	for (size_t i = 0; i < nb; i++) {
 		const slot &sb = b.slots[i];
 		if (sb.polys.empty() || !known[i]) continue;
 		float older_m[12];
 		from_mat(from[i], older_m);
-		if (overlay(sb)) {
+		// Only what stays in the world goes through the shared camera: the still world (not a part
+		// kept in its place on screen) and animated scenery. Cars the camera follows and parts drawn
+		// without a record (the speed needle) stay put on screen; carried through the world, the
+		// two cameras' blend swayed them.
+		const bool in_world = !overlay(sb) && ((sb.owner == 1 && match[i] < 0) || (sb.owner >= 2 && !sb.camera_follow));
+		if (!in_world) {
 			for (int k = 0; k < 12; k++) m_blend[i][k] = older_m[k] + (sb.mat[k] - older_m[k]) * u;
-			// Insets and screen-space overlays use a camera that isn't in the world list.
+			// leaving the older list at its last move's speed, when the two moves are near alike
 			if (has_prev && match[i] >= 0 && known_prev[match[i]]) {
 				glm::vec3 was = glm::vec3(from[i][3]) - glm::vec3(prev[match[i]][3]);
 				const glm::vec3 now(sb.mat[9] - older_m[9], sb.mat[10] - older_m[10], sb.mat[11] - older_m[11]);
@@ -2230,8 +2237,8 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 	if (smooth_turn) {
 		for (size_t i = 0; i < nb; i++) {
 			const slot &sb = b.slots[i];
-			// The still world uses the shared raw camera; only record-owned objects take this turn.
-			if (sb.polys.empty() || overlay(sb) || sb.owner == 1 || !sb.camera_follow) continue;
+			// The still world uses the shared raw camera and parts of no record stay put; only cars take this turn.
+			if (sb.polys.empty() || overlay(sb) || sb.owner < 2 || !sb.camera_follow) continue;
 			if (!m_blend_ok[i]) {                    // not blended: as it is, but turned too
 				memcpy(m_blend[i].data(), sb.mat, sizeof sb.mat);
 				memcpy(m_blend_from[i].data(), sb.mat, sizeof sb.mat);
