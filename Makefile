@@ -29,7 +29,7 @@ ROMSET = src/machine/model1_romset.cpp
 GAMES_SRC = src/games/game.cpp $(filter-out %/host.cpp %/romset.cpp,$(wildcard src/games/*/*.cpp))
 # the tools' game parts (tools/tool_game.h: tools/games/<name>/tool.cpp), chosen at run time
 TOOL_GAME = tools/tool_game.cpp $(wildcard tools/games/*/tool.cpp)
-MACHINE = src/machine/model1.cpp src/machine/model1_tgp.cpp src/machine/model1_tgp_lle.cpp src/machine/model1_video.cpp src/machine/model1_sky.cpp src/machine/model1_interp.cpp src/machine/model1_gpu.cpp src/machine/model1_edge_aa.cpp src/machine/model1io.cpp src/machine/model1io2.cpp $(GAMES_SRC)
+MACHINE = src/machine/model1.cpp src/machine/model1_tgp.cpp src/machine/model1_tgp_lle.cpp src/machine/model1_raytrace.cpp src/machine/model1_video.cpp src/machine/model1_sky.cpp src/machine/model1_interp.cpp src/machine/model1_gpu.cpp src/machine/model1_edge_aa.cpp src/machine/model1io.cpp src/machine/model1io2.cpp $(GAMES_SRC)
 Z80_OBJ = $(OBJ)/z80/z80.o
 DASM = third_party/mame/v60/v60d.cpp
 # the recompile done on the player's machine: analysis + native code (sljit, BSD-2)
@@ -290,6 +290,8 @@ $(BIN)/model1_video_test: $(OBJ)/tests/model1_video_test.o $(GAMES_LINK) $(call 
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
 test-model1-video: $(BIN)/model1_video_test
 	$(BIN)/model1_video_test
+	$(BIN)/model1_video_test --raytrace-bvh
+	M1_RT_SHADOWS=1 $(BIN)/model1_video_test --raytrace-render
 .PHONY: test-model1-video
 
 # The launch-time ROM loader against tools/romset.py (needs the player's zips: those present are checked)

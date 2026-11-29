@@ -44,6 +44,52 @@ The three release variants were also built locally and their signatures and
 16 KB alignment checked using the local release key; this does not verify the
 values of the GitHub secrets or a published-release workflow run.
 
+## Virtua Racing ray-traced shadows
+
+The opt-in `M1_RT_SHADOWS=1` experiment retains the Model 1 rasterizer for primary
+visibility and adds a CPU hard-shadow ray for each covered 3D pixel. The earlier
+prototype tested a few points per face and darkened the whole face, so it could not
+draw a car-shaped shadow on a large road polygon.
+
+While walking each viewport's display list, the renderer saves object triangles in
+camera space before back-face rejection and frustum clipping. A median-split BVH is
+built from those triangles for the viewport batch. Direct screen-space polygons,
+foreground/HUD objects, and moiré faces are excluded. As each opaque object face is
+rasterized, its screen-space barycentric coordinates and vertex depths recover the
+perspective-correct camera-space point. A ray from that point toward the light tests
+the BVH; a small normal offset and the original face's ID avoid hitting the receiver
+itself. The game's light vector points down in the racing scene, so the visibility
+ray uses its opposite, rotated into the same camera space as the triangles. An
+occluded pixel is darkened while the existing polygon order remains in place.
+
+The car's original stippled shadow is a separate model at polygon address `12a822`.
+Its moiré faces are omitted in the ray-traced world pass, avoiding a second shadow
+under each car; other moiré faces remain. White road paint is part of the track mesh,
+not a separate object: the three courses use palette entries `243`, `2b0` and `344`.
+Their skid marks are also track-mesh faces, using entries `28c`–`28f`, `2b2`–`2b3`
+and `361`–`362`. For static world faces using these entries and a predominantly
+upward-facing normal, the renderer keeps the normal rasterized colour but excludes
+the face from both shadow rays and the BVH. The ownership and normal checks avoid
+treating car parts or vertical scenery as road markings.
+
+This is not a GPU ray-tracing implementation. Enabling it uses the CPU 3D rasterizer
+even when GPU 3D is selected, and rebuilding the BVH and tracing at render resolution
+can be expensive. It only sees geometry submitted in the same viewport batch: objects
+the game never submits, direct screen-space geometry, and other batches cannot cast
+or receive these shadows. Its hard edges and self-shadowing artifacts are experimental.
+Other original stippled shadows remain. AO, reflections, soft shadows and Wing War
+support are not implemented. With the variable unset, the normal renderer is unchanged.
+
+The ROM-free BVH and raster checks are `build/bin/model1_video_test --raytrace-bvh`
+and `M1_RT_SHADOWS=1 build/bin/model1_video_test --raytrace-render` after
+`make build/bin/model1_video_test`. Local ROM-backed pit-start and scripted driving
+frames were also manually inspected: cars, crew and tyres cast visible localized
+road shadows. Scripted driving frames on all three courses were inspected after
+removing the car's stippled shadow; the white road paint remains unshaded. On the
+local Apple M5 Max, 4,200 scripted 4:3 1x frames took 7.25 s
+without shadows and 58.42 s with them, including startup and all scenes; this is
+not an isolated frame-time benchmark or a guarantee for other hardware.
+
 ## The approach
 
 Virtua Fighter (1993) runs on Sega's Model 1 board. Its game logic is a program for the main CPU, an NEC V60. Around

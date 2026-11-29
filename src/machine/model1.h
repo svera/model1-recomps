@@ -25,6 +25,7 @@
 #include "model1io.h"
 #include "model1io2.h"
 #include "m1comm.h"
+#include "model1_raytrace.h"
 #include "../core/v60_device.h"
 
 #include <glm/vec3.hpp>
@@ -431,6 +432,7 @@ public:
 		int col = 0;
 		uint32_t obj = 0;      // the model it came from (its polygon data's address)
 		bool foreground = false;
+		uint32_t rt_source = UINT32_MAX;
 	};
 
 	// v60_bus
@@ -828,7 +830,7 @@ public:
 	void set_gpu3d_target(bool on) { m_g3_target = on; }
 	bool gpu3d_target() const { return m_g3_target; }
 	static constexpr int G3_TARGETS = 2;   // (one being drawn while the last is shown)
-	bool gpu3d_on() const { return m_gpu3d && m_gpu3d_on; }
+	bool gpu3d_on() const { return m_gpu3d && m_gpu3d_on && !rt_shadows_enabled(); }
 	struct gpu3d_stats {
 		double ms = 0;          // the last picture's 3D drawing, wall time (CPU: the rasterizer's; GPU: recorded to drawn)
 		double gpu_ms = 0;      // its GPU time
@@ -1142,6 +1144,9 @@ private:
 	};
 
 	std::unique_ptr<view_t> m_view;
+	bool rt_shadows_enabled() const;
+	bool m_rt_collect = false;
+	std::vector<model1_raytrace::triangle> m_rt_triangles;
 	std::unique_ptr<point_t[]> m_pointdb;
 	point_t *m_pointpt = nullptr;
 	std::unique_ptr<quad_t[]> m_quaddb;

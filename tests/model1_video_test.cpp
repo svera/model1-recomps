@@ -1,4 +1,5 @@
 #include "../src/machine/model1.h"
+#include "../src/machine/model1_raytrace.h"
 #include "../src/machine/linked_pair.h"
 #include "../src/games/vr/gameplay.h"
 #include "../src/games/swa/gameplay.h"
@@ -20,6 +21,197 @@
 
 struct model1_video_test
 {
+	static void raytrace_bvh()
+	{
+		const std::array triangles{
+			model1_raytrace::triangle{{-1, -1, 2}, {1, -1, 2}, {0, 1, 2}, 7}
+		};
+		const model1_raytrace::bvh scene(triangles);
+		assert(scene.occluded({0, 0, 0}, {0, 0, 1}, UINT32_MAX));
+		assert(!scene.occluded({0, 0, 0}, {0, 0, 1}, 7));
+		assert(!scene.occluded({2, 0, 0}, {0, 0, 1}, UINT32_MAX));
+		assert(!scene.occluded({0, 0, 0}, {0, 0, -1}, UINT32_MAX));
+		const std::array off_center_blocker{
+			model1_raytrace::triangle{{0.8f, -0.5f, 2}, {1.6f, -0.5f, 2}, {1.2f, 0.5f, 2}, 9}
+		};
+		const model1_raytrace::bvh off_center_scene(off_center_blocker);
+		assert(!off_center_scene.occluded({0, 0, 0}, {0, 0, 1}, UINT32_MAX));
+		assert(off_center_scene.occluded({1.2f, 0, 0}, {0, 0, 1}, UINT32_MAX));
+		const std::array receiver_points{
+			glm::vec3{-5, -5, 10}, glm::vec3{5, -5, 10},
+			glm::vec3{5, 5, 10}, glm::vec3{-5, 5, 10}
+		};
+		const std::array receiver_screen{
+			glm::vec2{0, 0}, glm::vec2{100, 0}, glm::vec2{100, 100}, glm::vec2{0, 100}
+		};
+		const std::array blocker{
+			model1_raytrace::triangle{{0, -6, 5}, {6, -6, 5}, {6, 6, 5}, 3},
+			model1_raytrace::triangle{{0, -6, 5}, {6, 6, 5}, {0, 6, 5}, 3}
+		};
+		const model1_raytrace::bvh blocker_scene(blocker);
+		const model1_raytrace::receiver floor(receiver_points, receiver_screen, {0, 0, -1}, 2);
+		assert(!floor.shadowed(blocker_scene, 25, 50));
+		assert(floor.shadowed(blocker_scene, 75, 50));
+		const model1_raytrace::receiver self(receiver_points, receiver_screen, {0, 0, -1}, 3);
+		assert(!self.shadowed(blocker_scene, 75, 50));
+		const std::array sloped_points{
+			glm::vec3{-2, -2, 4}, glm::vec3{2, -2, 4},
+			glm::vec3{5, 5, 10}, glm::vec3{-5, 5, 10}
+		};
+		const std::array small_blocker{
+			model1_raytrace::triangle{{1.0f, -1.35f, 3.8f}, {1.35f, -1.35f, 3.8f}, {1.2f, -1.0f, 3.8f}, 4}
+		};
+		const model1_raytrace::bvh perspective_scene(small_blocker);
+		const model1_raytrace::receiver sloped(sloped_points, receiver_screen, {0, 0, -1}, 2);
+		assert(sloped.shadowed(perspective_scene, 75, 25));
+		const uint32_t shaded = model1_raytrace::shadow_color(0x7fabcdef);
+		assert((shaded & 0xff000000) == 0x7f000000);
+		assert(shaded == 0x7f566778);
+	}
+
+	static void raytrace_render()
+	{
+		const auto render = [](game::id title, bool hd) {
+			model1::regions regions{};
+			regions.title = title;
+			model1 m(std::move(regions));
+			bitmap_rgb32 bitmap;
+			bitmap.allocate(100, 100);
+			bitmap.fill(0);
+			m.s_hd_raster = hd;
+			m.m_view->x1 = m.m_view->y1 = 0;
+			m.m_view->x2 = m.m_view->y2 = 99;
+			m.m_view->light = {0, 0, 1};
+			m.m_view->ayyc = 1;
+			m.m_view->ayys = 0;
+			model1::point_t p[4];
+			const std::array positions{
+				glm::vec3{-5, -5, 10}, glm::vec3{5, -5, 10},
+				glm::vec3{5, 5, 10}, glm::vec3{-5, 5, 10}
+			};
+			for (int k = 0; k < 4; k++) {
+				p[k].x = positions[k].x; p[k].y = positions[k].y; p[k].z = positions[k].z;
+				p[k].fx = p[k].s.x = (k == 1 || k == 2) ? 99 : 0;
+				p[k].fy = p[k].s.y = k >= 2 ? 99 : 0;
+			}
+			model1::quad_t q(0x80a0c0, 10, &p[0], &p[1], &p[2], &p[3]);
+			q.rt_source = 2;
+			m.m_quadind[0] = &q;
+			m.m_rt_triangles = {
+				{{0, -6, 5}, {6, -6, 5}, {6, 6, 5}, 3},
+				{{0, -6, 5}, {6, 6, 5}, {0, 6, 5}, 3}
+			};
+			m.raster_quads(bitmap, m.m_view.get(), 1);
+			return std::array{bitmap.pix(50, 25), bitmap.pix(50, 75)};
+		};
+		for (bool hd : {false, true}) {
+			const auto vr = render(game::id{"vr"}, hd);
+			assert(vr[0] == 0x80a0c0);
+			assert(vr[1] == model1_raytrace::shadow_color(0x80a0c0));
+		}
+		const auto other = render(game::id{"swa"}, false);
+		assert(other[0] == 0x80a0c0 && other[1] == 0x80a0c0);
+
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		model1 m(std::move(regions));
+		m.m_gameplay.object = {};
+		m.m_view->ayyc = 1;
+		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
+		m.m_view->set_viewport(248, 192, 0, 495, 0, 383);
+		m.m_view->set_zoom(128, 128);
+		float *poly = reinterpret_cast<float *>(m.m_poly_ram.get());
+		const float object[] = {
+			24, -2, 8, 28, -2, 8,
+			0, 0, 0, -1, 24, 2, 8, 28, 2, 8
+		};
+		std::copy(std::begin(object), std::end(object), poly);
+		const uint32_t flags = 0x4101;
+		std::memcpy(poly + 6, &flags, sizeof flags);
+		m.m_rt_collect = true;
+		float depth = 0;
+		m.push_object(0x40000, 0x800000, 1, depth);
+		assert(m.m_quadpt == m.m_quadbase);
+		assert(m.m_rt_triangles.size() == 2);
+		assert(model1_raytrace::bvh(m.m_rt_triangles).occluded({26, 0, 4}, {0, 0, 1}, UINT32_MAX));
+		m.next_batch();
+		assert(m.m_rt_triangles.empty());
+	}
+
+	static void raytrace_vr_surfaces()
+	{
+		const float object[] = {
+			-2, -2, 8, 2, -2, 8,
+			0, 0, -1, 0, -2, 2, 8, 2, 2, 8
+		};
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		regions.polygons.resize((0x12a822 + 16) * sizeof(uint32_t));
+		std::memcpy(regions.polygons.data() + 0x12a822 * sizeof(uint32_t), object, sizeof object);
+		const uint32_t shadow_flags = 0x6901;
+		std::memcpy(regions.polygons.data() + (0x12a822 + 6) * sizeof(uint32_t), &shadow_flags, sizeof shadow_flags);
+		model1 m(std::move(regions));
+		m.m_gameplay.object = {};
+		m.m_view->scale = 1;
+		m.m_view->ayyc = 1;
+		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
+		m.m_view->set_viewport(248, 192, 0, 495, 0, 383);
+		m.m_view->set_zoom(128, 128);
+		const auto push = [&](uint32_t poly, uint32_t owner) {
+			m.m_pointpt = m.m_pointdb.get();
+			m.m_quadpt = m.m_quaddb.get();
+			m.m_rt_triangles.clear();
+			float depth = 0;
+			m.push_object(0x40000, poly, 1, depth, owner);
+			return m.m_quadpt - m.m_quaddb.get();
+		};
+		m.m_rt_collect = false;
+		assert(push(0x12a822, 0x400d00) == 1);
+		m.m_rt_collect = true;
+		assert(push(0x12a822, 0x400d00) == 0);
+
+		float *poly = reinterpret_cast<float *>(m.m_poly_ram.get());
+		std::copy(std::begin(object), std::end(object), poly);
+		std::memcpy(poly + 6, &shadow_flags, sizeof shadow_flags);
+		assert(push(0x800000, 0x400d00) == 1);
+		const uint32_t opaque_flags = 0x4901;
+		std::memcpy(poly + 6, &opaque_flags, sizeof opaque_flags);
+		for (uint16_t pen : {0x243, 0x2b0, 0x344}) {
+			m.m_tgp_ram[0] = pen;
+			assert(push(0x800000, 1) == 1);
+			assert(m.m_quaddb[0].rt_source == UINT32_MAX && m.m_rt_triangles.empty());
+		}
+		for (uint16_t pen : {0x28c, 0x28d, 0x28e, 0x28f, 0x2b2, 0x2b3, 0x361, 0x362}) {
+			m.m_tgp_ram[0] = pen;
+			assert(push(0x800000, 1) == 1);
+			assert(m.m_quaddb[0].rt_source == UINT32_MAX && m.m_rt_triangles.empty());
+		}
+		m.m_tgp_ram[0] = 0x28e;
+		assert(push(0x800000, 0x400d00) == 1);
+		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
+		poly[7] = 1; poly[8] = 0;
+		assert(push(0x800000, 1) == 1);
+		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
+		poly[7] = 0; poly[8] = -1;
+		for (uint16_t pen : {0x28b, 0x290, 0x2b1, 0x2b4, 0x360, 0x363}) {
+			m.m_tgp_ram[0] = pen;
+			assert(push(0x800000, 1) == 1);
+			assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
+		}
+		m.m_tgp_ram[0] = 0x344;
+		assert(push(0x800000, 0) == 1);
+		assert(m.m_quaddb[0].rt_source == UINT32_MAX && m.m_rt_triangles.empty());
+		m.m_tgp_ram[0] = 0x242;
+		assert(push(0x800000, 1) == 1);
+		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
+		m.m_tgp_ram[0] = 0x243;
+		assert(push(0x800000, 0x400d00) == 1);
+		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
+		poly[7] = 1; poly[8] = 0;
+		assert(push(0x800000, 1) == 1);
+		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
+	}
+
 	static void wingwar_arcade_parts()
 	{
 		struct fake_gpu : gpu3d {
@@ -5141,6 +5333,17 @@ struct model1_video_test
 int main(int argc, char **argv)
 {
 	model1_video_test::world_space_camera_motion();
+	if (argc > 1 && std::string(argv[1]) == "--raytrace-bvh") {
+		model1_video_test::raytrace_bvh();
+		puts("Ray-tracing BVH tests passed");
+		return 0;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--raytrace-render") {
+		model1_video_test::raytrace_render();
+		model1_video_test::raytrace_vr_surfaces();
+		puts("Ray-tracing raster tests passed");
+		return 0;
+	}
 	if (argc > 1 && std::string(argv[1]) == "--wingwar-arcade-parts") {
 		model1_video_test::wingwar_arcade_parts();
 		puts("Wing War arcade parts tests passed");

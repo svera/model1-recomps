@@ -1,4 +1,5 @@
 #include "model1.h"
+#include "model1_raytrace.h"
 #include "android_frame_trace.h"
 #include <set>
 #include <mutex>
@@ -7,6 +8,7 @@
 #include <bit>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 // license:BSD-3-Clause
 // copyright-holders:Olivier Galibert
 
@@ -31,6 +33,19 @@ constexpr int GEOMETRY_QUADS = 1000000;
 constexpr int GEOMETRY_POINTS = GEOMETRY_QUADS * 2;
 thread_local int model1::s_cur_quad = 0;
 thread_local bool model1::s_cur_mshadow = false;
+
+bool model1::rt_shadows_enabled() const
+{
+	static const bool enabled = [] {
+		const char *value = std::getenv("M1_RT_SHADOWS");
+		return value && !std::strcmp(value, "1");
+	}();
+	return enabled && title() == game::id{"vr"};
+}
+
+static thread_local const model1_raytrace::bvh *t_rt_scene = nullptr;
+static thread_local const model1_raytrace::receiver *t_rt_receiver = nullptr;
+
 // The polygons are drawn in row bands, several at once (draw_quads): each band notes its own
 // shaded rows (merged after) and only plots its own rows of a wireframe line, which is clipped
 // against the whole view as before so its pixels don't change.
@@ -190,6 +205,12 @@ void model1::draw_hline(bitmap_rgb32 &bitmap, int x1, int x2, int y, int color)
 {
 	if (t_sink) { t_sink->push_back({ t_sink_poly, y, x1, x2 }); return; }
 	uint32_t *const base = &bitmap.pix(y);
+	if (t_rt_receiver && t_rt_scene) {
+		for (int x = x1; x <= x2; x++)
+			base[x] = t_rt_receiver->shadowed(*t_rt_scene, float(x) + 0.5f, float(y) + 0.5f)
+				? model1_raytrace::shadow_color(uint32_t(color)) : uint32_t(color);
+		return;
+	}
 	while(x1 <= x2)
 	{
 		base[x1] = color;
@@ -797,6 +818,41 @@ void model1::draw_quads(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 // The CPU's drawing of the list (m_quadind's first `count`) within the view's clip
 void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count)
 {
+	std::optional<model1_raytrace::bvh> rt_scene;
+	glm::vec3 rt_light(-(view->ayyc * view->light.x - view->ayys * view->light.z),
+		-view->light.y, -(view->ayys * view->light.x + view->ayyc * view->light.z));
+	if (rear_view())
+		rt_light = 2.0f * glm::dot(rt_light, m_rear_view_up) * m_rear_view_up - rt_light;
+	if (m_free_cam) {
+		const auto &m = m_free_cam_matrix;
+		rt_light = {m[0] * rt_light.x + m[1] * rt_light.y + m[2] * rt_light.z,
+			m[3] * rt_light.x + m[4] * rt_light.y + m[5] * rt_light.z,
+			m[6] * rt_light.x + m[7] * rt_light.y + m[8] * rt_light.z};
+	}
+	const float light_length = glm::length(rt_light);
+	if (rt_shadows_enabled() && !m_rt_triangles.empty() &&
+		std::isfinite(light_length) && light_length > 1e-6f) {
+		rt_light /= light_length;
+		rt_scene.emplace(m_rt_triangles);
+	}
+	const auto draw_quad = [&](view_t *v, const quad_t &q) {
+		if (!rt_scene || q.rt_source == UINT32_MAX || (q.col & MOIRE)) {
+			fill_quad(bitmap, v, q);
+			return;
+		}
+		std::array<glm::vec3, 4> points;
+		std::array<glm::vec2, 4> screen;
+		for (int k = 0; k < 4; k++) {
+			points[k] = {q.p[k]->x, q.p[k]->y, q.p[k]->z};
+			screen[k] = {q.p[k]->fx, q.p[k]->fy};
+		}
+		const model1_raytrace::receiver receiver(points, screen, rt_light, q.rt_source);
+		t_rt_scene = &*rt_scene;
+		t_rt_receiver = &receiver;
+		fill_quad(bitmap, v, q);
+		t_rt_receiver = nullptr;
+		t_rt_scene = nullptr;
+	};
 	// debug: M1_PICK=x,y,frame prints every polygon that writes that pixel on that frame
 	static int pick_x = -1, pick_y = -1, pick_f = -1;
 	static const char *pick_env = getenv("M1_PICK");
@@ -828,7 +884,7 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count)
 	// Above 1x: the rows in bands, a thread each, every band drawing all the polygons in order
 	// within its rows: the same picture, several times faster. (Picking prints, so stays serial.)
 	static const bool serial = getenv("M1_SERIAL_POLYS") != nullptr;   // testing: the one-thread path
-	if (s_hd_raster && !picking && !serial && count > 0 && view->y2 >= view->y1) {
+	if ((s_hd_raster || rt_scene) && !picking && !serial && count > 0 && view->y2 >= view->y1) {
 		const rectangle full(view->x1, view->x2, view->y1, view->y2);
 		const view_t vbase = *view;
 		std::mutex marks;
@@ -842,7 +898,7 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count)
 			for (int i = 0; i < count; i++) {
 				s_cur_quad = i;
 				s_cur_mshadow = depth && model_shadow(*m_quadind[i]);
-				fill_quad(bitmap, &v, *m_quadind[i]);
+				draw_quad(&v, *m_quadind[i]);
 			}
 			s_cur_mshadow = false;
 			t_banded = false; t_band_y1 = -(1 << 30); t_band_y2 = 1 << 30;
@@ -862,7 +918,7 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count)
 		s_cur_quad = i;
 		s_cur_mshadow = depth && model_shadow(*m_quadind[i]);
 		uint32_t before = picking ? bitmap.pix(pick_y, pick_x) : 0;
-		fill_quad(bitmap, view, *m_quadind[i]);
+		draw_quad(view, *m_quadind[i]);
 		if (picking && bitmap.pix(pick_y, pick_x) != before) {
 			const quad_t &q = *m_quadind[i];
 			fprintf(stderr, "pick: quad %d/%d obj %06x col %06x z %.2f:", i, count, q.obj, q.col & 0xffffff, q.z);
@@ -1718,6 +1774,14 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		int clip_level = 0;
 		unsigned clip_out = 0;
 		bool projected = false;
+		// VR's road paint and skid marks use these course-specific palette entries.
+		const uint16_t pen = m_rt_collect && tex_adr >= 0x40000 ? m_tgp_ram[tex_adr - 0x40000] & 0x3ff : 0xffff;
+		const bool road_marking = m_rt_collect && !foreground && !effect.material && !effect.colour &&
+			(owner < 0x400000 || owner >= 0x410000) &&
+			(pen == 0x243 || pen == 0x2b0 || pen == 0x344 ||
+			 (pen >= 0x28c && pen <= 0x28f) || (pen >= 0x2b2 && pen <= 0x2b3) ||
+			 (pen >= 0x361 && pen <= 0x362)) &&
+			vn_model.y < 0 && vn_model.y * vn_model.y >= 0.64f * glm::dot(vn_model, vn_model);
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
 		unsigned lighting_evaluations = 0;
 #endif
@@ -1731,6 +1795,15 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		cquad.p[3] = p1;
 		if (extra_check && eye_through(cquad)) { m_extra_crossed = true; extra_check = false; }
 		if (m_probing) goto next;
+
+		if (m_rt_collect && !foreground && !(flags & 0x00002000) && !road_marking) {
+			const auto point = [](const point_t *p) { return glm::vec3(p->x, p->y, p->z); };
+			const glm::vec3 a = point(cquad.p[0]), b = point(cquad.p[1]);
+			const glm::vec3 c = point(cquad.p[2]), d = point(cquad.p[3]);
+			cquad.rt_source = uint32_t(m_rt_triangles.size() / 2);
+			m_rt_triangles.push_back({a, b, c, cquad.rt_source});
+			m_rt_triangles.push_back({a, c, d, cquad.rt_source});
+		}
 
 		if (!(flags & 0x00004000) && view_determinant(old_p1, old_p0, p0) > 0)
 			goto next;
@@ -1751,6 +1824,9 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 				cquad.z = 0.0;
 				break;
 		}
+		// The car's original stippled shadow is a separate model, not part of its body.
+		if (m_rt_collect && object_polygon == 0x12a822 && (flags & 0x00002000))
+			goto next;
 
 		if (eye_from) {
 			float move = 0;
@@ -2298,6 +2374,7 @@ int model1::draw_direct(bitmap_rgb32 &bitmap, const rectangle &cliprect, int lis
 // picture ends (gpu3d_end), its replay reading the quads and points where they are.
 void model1::next_batch()
 {
+	m_rt_triangles.clear();
 	if (m_rec) {
 		m_quadbase = m_quadpt;
 		m_pointbase = m_pointpt;
@@ -2529,6 +2606,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 		bool retained_drawn = false;
 		for (;;) {
 			int type = readi(list_offset + 0);
+			m_rt_collect = rt_shadows_enabled() && pass == RENDER_BELOW_HUD && !hud_view && !hud_viewport && !m_probing;
 
 			switch (type)
 			{
@@ -2777,6 +2855,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 		}
 	end:
 		draw_objects(bitmap, cliprect);
+		m_rt_collect = false;
 	}
 }
 
