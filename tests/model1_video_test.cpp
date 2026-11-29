@@ -3639,15 +3639,29 @@ struct model1_video_test
 		car_from_slot.polys = car_to_slot.polys = { 0x100003 };
 		write_matrix(car_from_slot.mat, ca * car_from);
 		write_matrix(car_to_slot.mat, cb * car_to);
-		a.slots = { still_from, scenery_from_slot, car_from_slot };
-		b.slots = { still_to, scenery_to_slot, car_to_slot };
+		// drawn by no record, fixed on screen (the speed needle)
+		model1::slot needle;
+		needle.owner = 0;
+		needle.polys = { 0x100004 };
+		glm::mat4 needle_view(1);
+		needle_view[3] = glm::vec4(1, -2, 8, 1);
+		write_matrix(needle.mat, needle_view);
+		a.slots = { still_from, scenery_from_slot, car_from_slot, needle };
+		b.slots = { still_to, scenery_to_slot, car_to_slot, needle };
 		m.blend_slots(a, b, .5);
 
-		assert(m.m_blend_ok[0] && m.m_blend_ok[1] && m.m_blend_ok[2]);
+		assert(m.m_blend_ok[0] && m.m_blend_ok[1] && m.m_blend_ok[2] && m.m_blend_ok[3]);
 		const glm::quat raw_turn_mid = glm::slerp(camera_turn_a, camera_turn_b, .5f);
 		const glm::quat turn_mid = glm::slerp(turn_a, turn_b, .5f);
 		const glm::mat4 camera_mid = camera_pose(raw_turn_mid, glm::vec3(2, .5f, -.5f));
-		const glm::mat4 steer_mid(glm::mat3_cast(turn_mid) * glm::transpose(glm::mat3_cast(raw_turn_mid)));
+		const glm::mat3 ra(ca), rb(cb);
+		const glm::mat4 steer_mid(glm::mat3_cast(turn_mid) * glm::inverse(ra + (rb - ra) * .5f));
+		auto on_screen = [](const glm::mat4 &x, const glm::mat4 &y, float u) {
+			glm::mat4 r = x + (y - x) * u;
+			r[0][3] = r[1][3] = r[2][3] = 0;
+			r[3][3] = 1;
+			return r;
+		};
 		glm::mat4 scenery_mid(1), car_mid(1);
 		scenery_mid[3] = glm::vec4(15, 1, 100, 1);
 		car_mid[3] = glm::vec4(10, 1, 120, 1);
@@ -3666,21 +3680,23 @@ struct model1_video_test
 		};
 		assert_matrix("mid static", m.m_blend[0].data(), camera_mid * world);
 		assert_matrix("mid scenery", m.m_blend[1].data(), camera_mid * scenery_mid);
-		assert_matrix("mid car", m.m_blend[2].data(), steer_mid * camera_mid * car_mid);
+		assert_matrix("mid car", m.m_blend[2].data(), steer_mid * on_screen(ca * car_from, cb * car_to, .5f));
+		assert_matrix("mid needle", m.m_blend[3].data(), needle_view);
 
 		m.m_replay_older = true;
 		m.blend_slots(a, b, 1.25);
 		m.m_replay_older = false;
 		const glm::quat raw_turn_past = glm::slerp(camera_turn_a, camera_turn_b, 1.25f);
 		const glm::mat4 camera_past = camera_pose(raw_turn_past, glm::vec3(5, 1.25f, -1.25f));
-		const glm::mat4 steer_past(glm::mat3_cast(turn_b) * glm::transpose(glm::mat3_cast(camera_turn_b)));
+		const glm::mat4 steer_past(glm::mat3_cast(turn_b) * glm::inverse(rb));
 		glm::mat4 scenery_past(1), car_past(1);
 		scenery_past[3] = glm::vec4(22.5f, 2.5f, 100, 1);
 		car_past[3] = glm::vec4(17.5f, 2.5f, 120, 1);
 		assert_matrix("past static", m.m_blend[0].data(), camera_past * world);
 		assert_matrix("past scenery", m.m_blend[1].data(), camera_past * scenery_past);
-		assert_matrix("past car", m.m_blend[2].data(), steer_past * camera_past * car_past);
-		puts("VR world-space interpolation: scenery follows the raw camera; cars retain their filtered turn");
+		assert_matrix("past car", m.m_blend[2].data(), steer_past * on_screen(ca * car_from, cb * car_to, 1.25f));
+		assert_matrix("past needle", m.m_blend[3].data(), needle_view);
+		puts("VR interpolation: world and scenery follow the raw camera; cars blend on screen with their filtered turn; unowned parts stay put");
 	}
 
 	static void scenery_motion(const char *dir, bool extended)
