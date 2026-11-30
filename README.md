@@ -146,8 +146,8 @@ automatically migrate to Standard. Saved Linear settings remain Arcade.
 
 ### Game-specific settings
 
-- **Display > Quality > Ray-traced shadows** (Virtua Racing): experimental hard shadows, Off by default. Choose Half or Full to enable; Half trades detail for fewer shadow rays. Uses the GPU when the selected 3D renderer supports it; otherwise the CPU path can be very slow. See [how it was made](docs/HOW-IT-WAS-MADE.md#virtua-racing-ray-traced-shadows) for limitations.
-- **Display > Quality > Ray-traced reflections** (Virtua Racing): experimental reflections on Beginner and Expert water and car paint, Off by default. Choose Half or Full to enable; Half trades detail for fewer reflection rays. GPU tracing is preferred; CPU fallback can be very slow. See [how it was made](docs/HOW-IT-WAS-MADE.md#virtua-racing-ray-traced-reflections) for limitations.
+- **Display > Quality > Ray-traced shadows:** experimental hard shadows, Off by default. Choose Half or Full to enable; Half trades detail for fewer shadow rays. Uses the GPU when the selected 3D renderer supports it; otherwise the CPU path can be very slow. See [how it was made](docs/HOW-IT-WAS-MADE.md#virtua-racing-ray-traced-shadows) for limitations.
+- **Display > Quality > Ray-traced reflections:** experimental reflections on Beginner and Expert water and car paint, Off by default. Choose Half or Full to enable; Half trades detail for fewer reflection rays. GPU tracing is preferred; CPU fallback can be very slow. See [how it was made](docs/HOW-IT-WAS-MADE.md#virtua-racing-ray-traced-reflections) for limitations.
 - **Game:** choose your car color, language, course, and difficulty.
   With two players, Language is directly under Game and applies to both players
   and the Live Monitor. Player submenus keep car color, difficulty and service settings.
