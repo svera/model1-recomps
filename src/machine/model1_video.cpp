@@ -877,7 +877,11 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count, const g
 {
 	std::optional<model1_raytrace::bvh> rt_scene;
 	const glm::vec3 light = light_override ? *light_override : rt_light(view);
-	if ((rt_shadows_enabled() || rt_reflections_enabled()) && !m_rt_triangles.empty()) {
+	const bool needs_scene = rt_shadows_enabled() || (rt_reflections_enabled() &&
+		std::any_of(m_quadind.get(), m_quadind.get() + count, [](const quad_t *q) {
+			return q->rt_reflection && q->rt_source != UINT32_MAX && !(q->col & MOIRE);
+		}));
+	if (needs_scene && !m_rt_triangles.empty()) {
 		rt_scene.emplace(m_rt_triangles);
 	}
 	const auto draw_quad = [&](view_t *v, const quad_t &q) {
@@ -3197,9 +3201,13 @@ void model1::record_quads(view_t *view, int count)
 	if (m_rec_rt) {
 		light = rt_light(view);
 		m_rec_batches.back().rt_light = light;
-		m_rec_batches.back().rt_triangles = m_rt_triangles;
 		gpu3d_rt_batch data{{light.x, light.y, light.z}, uint32_t(m_rec_rt_nodes.size()), uint32_t(m_rec_rt_triangles.size()), 0};
-		if (!m_rt_triangles.empty()) {
+		const bool needs_scene = rt_shadows_enabled() ||
+			std::any_of(m_quadind.get(), m_quadind.get() + count, [](const quad_t *q) {
+				return q->rt_reflection && q->rt_source != UINT32_MAX && !(q->col & MOIRE);
+			});
+		if (needs_scene && !m_rt_triangles.empty()) {
+			m_rec_batches.back().rt_triangles = m_rt_triangles;
 			rt_scene.emplace(m_rt_triangles);
 			rt_scene->append_gpu(m_rec_rt_nodes, m_rec_rt_triangles);
 			data.node_count = uint32_t(m_rec_rt_nodes.size()) - data.node_base;

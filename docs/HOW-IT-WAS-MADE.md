@@ -177,8 +177,17 @@ The surface's own face is ignored and the ray origin offset to reduce self-hits.
 Unlike shadow receivers, reflection receivers need not face the light. The GPU
 compute paths trace only the final visible face; CPU replay traces while rasterizing.
 
-Expert's water uses upward-facing course geometry with palette entries `2bb`–`2be`
-and `315`–`317`; the
+For reflections, GPU BVH traversal visits nearer child bounds first and skips
+branches beyond the closest hit; equal-distance hits retain the original traversal
+order. Reflection-only batches with no reflective receiver skip BVH construction
+on both CPU and GPU paths. On an Apple M5 Max, a 3x SDL_GPU Metal readback run
+with reflections alone over scripted alternate-course frames 4000–4200 measured
+`run_frame` median/p95 of 8.159/9.700 ms before and 7.505/8.795 ms after. This is
+one scene and excludes desktop presentation; performance varies by scene and GPU.
+
+The Beginner river uses upward-facing course geometry with palette entries
+`259`–`25b`, `275`, `277`, and `278`; Expert's water uses `2bb`–`2be` and
+`315`–`317`. The
 car receivers use the game's car-body model tables and paint materials rather than
 all car-owned parts, excluding the separate wheels and shadow. This classification
 is experimental and may miss other water or paint variants. Only geometry submitted

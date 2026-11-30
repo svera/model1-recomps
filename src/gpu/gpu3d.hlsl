@@ -116,10 +116,10 @@ ByteAddressBuffer triangles : register(t7, space0);
 float3 load3(ByteAddressBuffer b, uint at) { return asfloat(b.Load3(at)); }
 float2 load2(ByteAddressBuffer b, uint at) { return asfloat(b.Load2(at)); }
 
-bool rt_box(float3 origin, float3 direction, float3 inverse, uint at)
+bool rt_box(float3 origin, float3 direction, float3 inverse, uint at, float far_t, out float near_t)
 {
 	const float3 minimum = load3(nodes, at), maximum = load3(nodes, at + 12u);
-	float near_t = 0.0f, far_t = 3.402823466e+38f;
+	near_t = 0.0f;
 	[unroll] for (int axis = 0; axis < 3; axis++) {
 		if (abs(direction[axis]) < 1e-8f) {
 			if (origin[axis] < minimum[axis] || origin[axis] > maximum[axis]) return false;
@@ -161,7 +161,8 @@ bool rt_occluded(float3 origin, uint batch_at, uint source)
 	pending[0] = 0;
 	while (count) {
 		const uint at = (node_base + pending[--count]) * 40u;
-		if (!rt_box(origin, direction, inverse, at)) continue;
+		float near_t;
+		if (!rt_box(origin, direction, inverse, at, 3.402823466e+38f, near_t)) continue;
 		const uint first = nodes.Load(at + 24u), n = nodes.Load(at + 28u);
 		if (n) {
 			for (uint i = 0; i < n; i++) {
@@ -184,26 +185,48 @@ bool rt_reflection(float3 origin, float3 direction, uint batch_at, uint source, 
 	const float3 inverse = 1.0f / direction;
 	float closest = 3.402823466e+38f;
 	bool found = false;
+	uint closest_leaf = 0u, closest_triangle = 0u;
 	uint pending[64], count = 1;
+	float pending_near[64], root_near;
+	if (!rt_box(origin, direction, inverse, node_base * 40u, closest, root_near)) return false;
 	pending[0] = 0;
+	pending_near[0] = root_near;
 	while (count) {
-		const uint at = (node_base + pending[--count]) * 40u;
-		if (!rt_box(origin, direction, inverse, at)) continue;
+		--count;
+		if (pending_near[count] > closest) continue;
+		const uint at = (node_base + pending[count]) * 40u;
 		const uint first = nodes.Load(at + 24u), n = nodes.Load(at + 28u);
 		if (n) {
 			for (uint i = 0; i < n; i++) {
 				const uint triangle_at = (triangle_base + first + i) * 44u;
 				if (triangles.Load(triangle_at + 36u) == source) continue;
 				const float distance = rt_hit(origin, direction, triangle_at);
-				if (distance > 0.0f && distance < closest) {
+				// Equal-distance hits retain the original right-first leaf order.
+				if (distance > 0.0f && (distance < closest ||
+					(distance == closest && (first > closest_leaf ||
+					(first == closest_leaf && i < closest_triangle))))) {
 					closest = distance;
+					closest_leaf = first;
+					closest_triangle = i;
 					colour = triangles.Load(triangle_at + 40u);
 					found = true;
 				}
 			}
 		} else if (count + 2u <= 64u) {
-			pending[count++] = nodes.Load(at + 32u);
-			pending[count++] = nodes.Load(at + 36u);
+			const uint left = nodes.Load(at + 32u), right = nodes.Load(at + 36u);
+			float left_near, right_near;
+			const bool left_hit = rt_box(origin, direction, inverse, (node_base + left) * 40u, closest, left_near);
+			const bool right_hit = rt_box(origin, direction, inverse, (node_base + right) * 40u, closest, right_near);
+			if (left_hit && right_hit) {
+				const bool left_first = left_near < right_near;
+				pending[count] = left_first ? right : left;
+				pending_near[count++] = left_first ? right_near : left_near;
+				pending[count] = left_first ? left : right;
+				pending_near[count++] = left_first ? left_near : right_near;
+			} else if (left_hit || right_hit) {
+				pending[count] = left_hit ? left : right;
+				pending_near[count++] = left_hit ? left_near : right_near;
+			}
 		}
 	}
 	return found;

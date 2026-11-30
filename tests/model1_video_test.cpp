@@ -61,6 +61,8 @@ struct model1_video_test
 		struct failing_gpu : gpu3d {
 			bool called = false;
 			bool target_called = false, target_result = false;
+			bool expect_empty_scene = false;
+			bool expect_empty_first_batch = false;
 			uint32_t expected_flags = 0;
 			const char *name() const override { return "test"; }
 			bool supports_raytrace_shadows() const override { return true; }
@@ -69,7 +71,20 @@ struct model1_video_test
 			bool draw_raytrace_target(const gpu3d_poly *, size_t count, const gpu3d_span *, size_t, size_t,
 				int, int, int, int, int, const gpu3d_raytrace &rt) override {
 				target_called = true;
-				assert(count > 0 && rt.receiver_count > 0 && rt.batch_count > 0);
+				assert(count > 0 && rt.batch_count > 0);
+				if (expect_empty_scene) {
+					assert(rt.receiver_count == 0 && rt.node_count == 0 && rt.triangle_count == 0);
+					assert(rt.receiver_indices[0] == UINT32_MAX && rt.batches[0].node_count == 0);
+					return target_result;
+				}
+				assert(rt.receiver_count > 0);
+				if (expect_empty_first_batch) {
+					assert(count == 2 && rt.batch_count == 2 && rt.receiver_count == 1);
+					assert(rt.receiver_indices[0] == UINT32_MAX);
+					assert(rt.batches[0].node_count == 0 && rt.batches[1].node_count > 0);
+					assert(rt.receivers[rt.receiver_indices[1]].batch == 1);
+					return target_result;
+				}
 				if (expected_flags)
 					assert(rt.receivers[rt.receiver_indices[0]].flags == expected_flags);
 				return target_result;
@@ -153,6 +168,30 @@ struct model1_video_test
 		m.next_batch();
 		m.gpu3d_end(bitmap);
 		assert(gpu.target_called && !gpu.called);
+		q.rt_reflection = 0;
+		gpu.target_called = false;
+		gpu.expect_empty_scene = true;
+		m.gpu3d_begin(bitmap);
+		m.m_rt_triangles = {{{0, -6, 5}, {6, -6, 5}, {6, 6, 5}, 3, 0x123456}};
+		m.m_quadind[0] = &q;
+		m.record_quads(m.m_view.get(), 1);
+		m.next_batch();
+		m.gpu3d_end(bitmap);
+		assert(gpu.target_called && !gpu.called);
+		gpu.target_called = false;
+		gpu.expect_empty_scene = false;
+		gpu.expect_empty_first_batch = true;
+		m.gpu3d_begin(bitmap);
+		m.m_rt_triangles = {{{0, -6, 5}, {6, -6, 5}, {6, 6, 5}, 3, 0x123456}};
+		m.m_quadind[0] = &q;
+		m.record_quads(m.m_view.get(), 1);
+		m.next_batch();
+		q.rt_reflection = RT_WATER;
+		m.m_rt_triangles = {{{0, -6, 5}, {6, -6, 5}, {6, 6, 5}, 4, 0xabcdef}};
+		m.record_quads(m.m_view.get(), 1);
+		m.next_batch();
+		m.gpu3d_end(bitmap);
+		assert(gpu.target_called && !gpu.called);
 		struct unsupported_gpu : gpu3d {
 			const char *name() const override { return "unsupported test"; }
 			bool draw(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
@@ -197,7 +236,23 @@ struct model1_video_test
 		assert(nearest && nearest->distance == 1 && nearest->source == 1 && nearest->color == 3);
 		nearest = layered_scene.nearest({0, 0, 0}, {0, 0, 1}, 1);
 		assert(nearest && nearest->distance == 2 && nearest->source == 2 && nearest->color == 6);
+		std::vector<model1_raytrace::triangle> coincident;
+		for (uint32_t i = 0; i < 16; i++)
+			coincident.push_back({{-32, -1, 2}, {32 + float(i), -1, 2}, {0, 1, 2}, i, i});
+		const model1_raytrace::bvh coincident_scene(coincident);
+		nearest = coincident_scene.nearest({0, 0, 0}, {0, 0, 1}, UINT32_MAX);
+		assert(nearest && nearest->source == 8 && nearest->color == 8);
 		assert(model1_raytrace::vr_water_surface(0x49198, 0x315, {0, -1, 0}));
+		for (uint16_t pen : {0x275, 0x277, 0x278})
+			assert(model1_raytrace::vr_water_surface(0x22353, pen, {0, -1, 0}));
+		for (uint16_t pen : {0x259, 0x25a, 0x25b})
+			assert(model1_raytrace::vr_water_surface(0x35210, pen, {0, -1, 0}));
+		assert(!model1_raytrace::vr_water_surface(0x35210, 0x258, {0, -1, 0}));
+		assert(!model1_raytrace::vr_water_surface(0x35210, 0x25c, {0, -1, 0}));
+		assert(!model1_raytrace::vr_water_surface(0x35210, 0x259, {1, 0, 0}));
+		assert(!model1_raytrace::vr_water_surface(0x22353, 0x276, {0, -1, 0}));
+		assert(!model1_raytrace::vr_water_surface(0x22353, 0x275, {1, 0, 0}));
+		assert(!model1_raytrace::vr_water_surface(0x150004, 0x278, {0, -1, 0}));
 		for (uint16_t pen : {0x2bb, 0x2bc, 0x2bd, 0x2be, 0x316, 0x317})
 			assert(model1_raytrace::vr_water_surface(0x55db1, pen, {0, -1, 0}));
 		assert(!model1_raytrace::vr_water_surface(0x49198, 0x315, {1, 0, 0}));

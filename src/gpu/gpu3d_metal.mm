@@ -158,16 +158,15 @@ struct rt_node { packed_float3 minimum, maximum; uint first, count, left, right;
 struct rt_triangle { packed_float3 a, b, c; uint source, colour; };
 struct rt_batch { packed_float3 light; uint node_base, triangle_base, node_count; };
 
-bool rt_box(float3 origin, float3 direction, const device rt_node &n)
+bool rt_box(float3 origin, float3 direction, float3 inverse, const device rt_node &n, float far_t, thread float &near_t)
 {
-	float near_t = 0.0f, far_t = 3.402823466e+38f;
+	near_t = 0.0f;
 	for (int axis = 0; axis < 3; axis++) {
 		if (abs(direction[axis]) < 1e-8f) {
 			if (origin[axis] < n.minimum[axis] || origin[axis] > n.maximum[axis]) return false;
 		} else {
-			const float inverse = precise::divide(1.0f, direction[axis]);
-			const float a = (n.minimum[axis] - origin[axis]) * inverse;
-			const float b = (n.maximum[axis] - origin[axis]) * inverse;
+			const float a = (n.minimum[axis] - origin[axis]) * inverse[axis];
+			const float b = (n.maximum[axis] - origin[axis]) * inverse[axis];
 			near_t = max(near_t, min(a, b));
 			far_t = min(far_t, max(a, b));
 			if (near_t > far_t) return false;
@@ -198,11 +197,13 @@ bool rt_occluded(float3 origin, const device rt_batch &batch, uint source,
 {
 	if (!batch.node_count || !all(isfinite(origin))) return false;
 	const float3 direction = float3(batch.light);
+	const float3 inverse = precise::divide(float3(1.0f), direction);
 	uint pending[64], count = 1;
 	pending[0] = 0;
 	while (count) {
 		const device rt_node &n = nodes[batch.node_base + pending[--count]];
-		if (!rt_box(origin, direction, n)) continue;
+		float near_t;
+		if (!rt_box(origin, direction, inverse, n, 3.402823466e+38f, near_t)) continue;
 		if (n.count) {
 			for (uint i = 0; i < n.count; i++) {
 				const device rt_triangle &t = triangles[batch.triangle_base + n.first + i];
@@ -220,27 +221,49 @@ bool rt_reflection(float3 origin, float3 direction, const device rt_batch &batch
 	const device rt_node *nodes, const device rt_triangle *triangles, thread uint &colour)
 {
 	if (!batch.node_count || !all(isfinite(origin)) || !all(isfinite(direction))) return false;
+	const float3 inverse = precise::divide(float3(1.0f), direction);
 	float closest = 3.402823466e+38f;
 	bool found = false;
+	uint closest_leaf = 0, closest_triangle = 0;
 	uint pending[64], count = 1;
+	float pending_near[64], root_near;
+	if (!rt_box(origin, direction, inverse, nodes[batch.node_base], closest, root_near)) return false;
 	pending[0] = 0;
+	pending_near[0] = root_near;
 	while (count) {
-		const device rt_node &n = nodes[batch.node_base + pending[--count]];
-		if (!rt_box(origin, direction, n)) continue;
+		--count;
+		if (pending_near[count] > closest) continue;
+		const device rt_node &n = nodes[batch.node_base + pending[count]];
 		if (n.count) {
 			for (uint i = 0; i < n.count; i++) {
 				const device rt_triangle &t = triangles[batch.triangle_base + n.first + i];
 				if (t.source == source) continue;
 				const float distance = rt_hit(origin, direction, t);
-				if (distance > 0 && distance < closest) {
+				// Equal-distance hits retain the original right-first leaf order.
+				if (distance > 0 && (distance < closest ||
+					(distance == closest && (n.first > closest_leaf ||
+					(n.first == closest_leaf && i < closest_triangle))))) {
 					closest = distance;
+					closest_leaf = n.first;
+					closest_triangle = i;
 					colour = t.colour;
 					found = true;
 				}
 			}
 		} else if (count + 2 <= 64) {
-			pending[count++] = n.left;
-			pending[count++] = n.right;
+			float left_near, right_near;
+			const bool left_hit = rt_box(origin, direction, inverse, nodes[batch.node_base + n.left], closest, left_near);
+			const bool right_hit = rt_box(origin, direction, inverse, nodes[batch.node_base + n.right], closest, right_near);
+			if (left_hit && right_hit) {
+				const bool left_first = left_near < right_near;
+				pending[count] = left_first ? n.right : n.left;
+				pending_near[count++] = left_first ? right_near : left_near;
+				pending[count] = left_first ? n.left : n.right;
+				pending_near[count++] = left_first ? left_near : right_near;
+			} else if (left_hit || right_hit) {
+				pending[count] = left_hit ? n.left : n.right;
+				pending_near[count++] = left_hit ? left_near : right_near;
+			}
 		}
 	}
 	return found;

@@ -247,7 +247,9 @@ uint32_t reflection_color(uint32_t color, uint32_t reflected, uint32_t strength)
 
 bool vr_water_surface(uint32_t object, uint16_t pen, glm::vec3 normal)
 {
-	return object < 0x80000 && ((pen >= 0x315 && pen <= 0x317) ||
+	return object < 0x80000 && ((pen >= 0x259 && pen <= 0x25b) ||
+		pen == 0x275 || pen == 0x277 || pen == 0x278 ||
+		(pen >= 0x315 && pen <= 0x317) ||
 		(pen >= 0x2bb && pen <= 0x2be)) && normal.y < 0 &&
 		normal.y * normal.y >= 0.64f * glm::dot(normal, normal);
 }
