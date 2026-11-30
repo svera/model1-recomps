@@ -1592,6 +1592,11 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	game::object_effects effect;
 	if (m_gameplay.object && !m_probing) effect = m_gameplay.object(owner, tex_adr, poly_adr, size, poly_data);
 	if (effect.hidden) return;
+	const bool relight_seating = m_rt_collect &&
+		(object_polygon == 0x8168 || object_polygon == 0x101c0 ||
+		 object_polygon == 0x16210 || object_polygon == 0x1c2f6) &&
+		rt_shadows_enabled() && !foreground && !effect.material && !effect.colour &&
+		(owner < 0x400000 || owner >= 0x410000);
 	// Start and checkpoint banners have 32 animation frames; faces 100 onward are lettering.
 	const bool banner = m_rt_collect &&
 		((object_polygon >= 0x180004 && object_polygon <= 0x18ac17 &&
@@ -1913,6 +1918,15 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			 (pen >= 0x28c && pen <= 0x28f) || (pen >= 0x2b2 && pen <= 0x2b3) ||
 			 (pen >= 0x361 && pen <= 0x362)) &&
 			vn_model.y < 0 && vn_model.y * vn_model.y >= 0.64f * glm::dot(vn_model, vn_model);
+		const auto material_of = [&](uint16_t material) {
+			if (effect.material) material = effect.material(material);
+			// Beginner's seating uses pre-darkened blue/yellow panels under the roofs.
+			if (relight_seating && vn_model.y < 0) {
+				if ((material & 0x3ff) == 0x21b) material = (material & 0xfc00) | 0x21d;
+				else if ((material & 0x3ff) == 0x21e) material = (material & 0xfc00) | 0x21c;
+			}
+			return material;
+		};
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
 		unsigned lighting_evaluations = 0;
 #endif
@@ -1935,8 +1949,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			cquad.rt_source = uint32_t(m_rt_triangles.size() / 2);
 			uint32_t rt_colour = 0;
 			if (rt_reflections_enabled() && tex_adr >= 0x40000) {
-				uint16_t material = m_tgp_ram[tex_adr - 0x40000];
-				if (effect.material) material = effect.material(material);
+				const uint16_t material = material_of(m_tgp_ram[tex_adr - 0x40000]);
 				const uint16_t rt_pen = material & 0x3ff;
 				const int raw = m_paletteram16[0x1000 | rt_pen];
 				rt_colour = uint32_t(pal5bit(raw & 31) << 16) |
@@ -2021,7 +2034,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			}
 			uint16_t tex_data = m_tgp_ram[tex_adr - 0x40000];
 			if (unset_pen && tex_data == 0xffff) tex_data = uint16_t(0xfc00 | unset_pen);   // (see above; still unlit)
-			if (effect.material) tex_data = effect.material(tex_data);
+			tex_data = material_of(tex_data);
 			// Unlit materials use full intensity; an interpolated face only needs its two endpoint shades.
 			int lumval = 255, lum_from = -1, lum_to = -1;
 			if (!(tex_data & 0x400)) {

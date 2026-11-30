@@ -732,6 +732,76 @@ struct model1_video_test
 		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
 	}
 
+	static void raytrace_stand_seating()
+	{
+		const float object[] = {
+			-2, -0.63f, 8, 2, 0.63f, 8,
+			0, 0.3004f, -0.9538f, 0, -2, -0.63f, 12, 2, 0.63f, 12
+		};
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		regions.polygons.resize((0x1c2f6 + 16) * sizeof(uint32_t));
+		for (uint32_t address : {0x8168, 0x101c0, 0x16210, 0x1c2f6, 0x19a6}) {
+			std::memcpy(regions.polygons.data() + address * sizeof(uint32_t), object, sizeof object);
+			const uint32_t flags = 0x4901;
+			std::memcpy(regions.polygons.data() + (address + 6) * sizeof(uint32_t), &flags, sizeof flags);
+		}
+		model1 m(std::move(regions));
+		m.m_gameplay.object = {};
+		m.m_view->scale = 1;
+		m.m_view->ayyc = 1;
+		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
+		m.m_view->set_viewport(248, 192, 0, 495, 0, 383);
+		m.m_view->set_zoom(128, 128);
+		m.set_raytrace_reflections(true);
+		m.m_view->lightparams[0].a = 1;
+		for (int c = 0; c < 32; ++c)
+			for (int channel : {0, 0x2000, 0x4000})
+				m.m_color_xlat[(c << 8) | 0x3f | channel] = c << 3;
+		for (const auto [pen, raw] : {std::pair{0x21b, 0xace4}, {0x21c, 0x9231},
+				{0x21d, 0xc5c4}, {0x21e, 0x9129}, {0x21f, 0x99c9}, {0x220, 0xa400}, {0x221, 0xc630}})
+			m.m_paletteram16[0x1000 | pen] = raw;
+		const auto colour = [&](uint32_t address, uint16_t pen, uint32_t owner = 1, bool offscreen = false) {
+			m.m_pointpt = m.m_pointbase = m.m_pointdb.get();
+			m.m_quadpt = m.m_quadbase = m.m_quaddb.get();
+			m.m_rt_triangles.clear();
+			m.m_view->translation[9] = offscreen ? 200 : 0;
+			m.m_tgp_ram[0] = pen;
+			float depth = 0;
+			m.push_object(0x40000, address, 1, depth, owner);
+			assert(m.m_rt_triangles.size() == (m.m_rt_collect ? 2 : 0));
+			if (offscreen) {
+				assert(m.m_quadpt == m.m_quadbase);
+				return m.m_rt_triangles[0].color;
+			}
+			assert(m.m_quadpt - m.m_quadbase == 1);
+			if (m.m_rt_collect) assert(m.m_rt_triangles[0].color == uint32_t(m.m_quadbase[0].col));
+			return uint32_t(m.m_quadbase[0].col);
+		};
+		m.m_rt_collect = true;
+		for (uint32_t address : {0x8168, 0x101c0, 0x16210, 0x1c2f6})
+			for (const auto [shaded, exposed] : {std::pair{0x21b, 0x21d}, {0x21e, 0x21c}}) {
+				m.set_raytrace_shadows(false);
+				const uint32_t original = colour(address, shaded);
+				m.set_raytrace_shadows(true);
+				const uint32_t expected = colour(address, exposed);
+				assert(expected != original && colour(address, shaded) == expected);
+				assert(colour(address, shaded, 0x400d00) == original);
+				assert(colour(0x19a6, shaded) == original);
+				m.m_rt_collect = false;
+				assert(colour(address, shaded) == original);
+				m.m_rt_collect = true;
+				const uint32_t offscreen = colour(address, exposed, 1, true);
+				assert(colour(address, shaded, 1, true) == offscreen);
+			}
+		for (uint16_t pen : {0x21c, 0x21d, 0x21f, 0x220, 0x221}) {
+			m.set_raytrace_shadows(false);
+			const uint32_t original = colour(0x16210, pen);
+			m.set_raytrace_shadows(true);
+			assert(colour(0x16210, pen) == original);
+		}
+	}
+
 	static void road_marking_depth()
 	{
 		model1::regions regions{};
@@ -6034,6 +6104,11 @@ struct model1_video_test
 int main(int argc, char **argv)
 {
 	model1_video_test::world_space_camera_motion();
+	if (argc > 1 && std::string(argv[1]) == "--raytrace-stands") {
+		model1_video_test::raytrace_stand_seating();
+		puts("Ray-tracing stand seating tests passed");
+		return 0;
+	}
 	if (argc > 1 && std::string(argv[1]) == "--road-marking-depth") {
 		model1_video_test::road_marking_depth();
 		puts("Road-marking depth tests passed");

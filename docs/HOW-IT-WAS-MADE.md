@@ -78,6 +78,16 @@ without the bias, camera pitch can put their maximum depth just behind the aspha
 which then paints over them. Only the emitted face's sort key changes: geometry and
 the inherited flat-depth register remain untouched. The nonvisual regression is
 `build/bin/model1_video_test --road-marking-depth`.
+
+Beginner's grandstand seating also contains pre-darkened blue (`21b`) and yellow
+(`21e`) panels beneath its roofs. With ray-traced shadows active, the four stand-bearing
+course meshes (`8168`, `101c0`, `16210`, `1c2f6`) use the existing exposed blue (`21d`)
+and yellow (`21c`) materials for those seating surfaces instead. The roofs then cast
+the actual shadows, without double-darkening the panels. The green seats, navy walls,
+roofs and geometry remain unchanged; reflections alone preserve the arcade materials.
+The remapping also applies to off-screen BVH face colours. Its nonvisual regression is
+`build/bin/model1_video_test --raytrace-stands`.
+
 The lettering on the animated start and checkpoint banners is likewise rasterized normally
 but excluded from ray tracing; the banner fabric and supports remain in the BVH.
 
