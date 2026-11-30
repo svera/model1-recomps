@@ -65,12 +65,19 @@ occluded pixel is darkened while the existing polygon order remains in place.
 The car's original stippled shadow is a separate model at polygon address `12a822`.
 Its moiré faces are omitted in the ray-traced world pass, avoiding a second shadow
 under each car; other moiré faces remain. White road paint is part of the track mesh,
-not a separate object: the three courses use palette entries `243`, `2b0` and `344`.
+not a separate object: the three courses use palette entries `243`, `2b0` and `344`,
+with Beginner also using white-line variants `24e` and `24f`, and `23d` on its bridges.
 Their skid marks are also track-mesh faces, using entries `28c`–`28f`, `2b2`–`2b3`
 and `361`–`362`. For static world faces using these entries and a predominantly
 upward-facing normal, the renderer keeps the normal rasterized colour but excludes
 the face from both shadow rays and the BVH. The ownership and normal checks avoid
 treating car parts or vertical scenery as road markings.
+Independently of ray tracing, these markings receive a `0.05` model-unit sort-depth
+bias, scaled by the object transform. The pit-exit skids sit slightly above the road;
+without the bias, camera pitch can put their maximum depth just behind the asphalt,
+which then paints over them. Only the emitted face's sort key changes: geometry and
+the inherited flat-depth register remain untouched. The nonvisual regression is
+`build/bin/model1_video_test --road-marking-depth`.
 The lettering on the animated start and checkpoint banners is likewise rasterized normally
 but excluded from ray tracing; the banner fabric and supports remain in the BVH.
 

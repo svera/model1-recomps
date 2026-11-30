@@ -1905,10 +1905,11 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		unsigned clip_out = 0;
 		bool projected = false;
 		// VR's road paint and skid marks use these course-specific palette entries.
-		const uint16_t pen = m_rt_collect && tex_adr >= 0x40000 ? m_tgp_ram[tex_adr - 0x40000] & 0x3ff : 0xffff;
-		const bool road_marking = m_rt_collect && !foreground && !effect.material && !effect.colour &&
+		const uint16_t pen = m_regions.title == game::id{"vr"} && tex_adr >= 0x40000
+			? m_tgp_ram[tex_adr - 0x40000] & 0x3ff : 0xffff;
+		const bool road_marking = !foreground && !effect.material && !effect.colour &&
 			(owner < 0x400000 || owner >= 0x410000) &&
-			(pen == 0x243 || pen == 0x2b0 || pen == 0x344 ||
+			(pen == 0x23d || pen == 0x243 || pen == 0x24e || pen == 0x24f || pen == 0x2b0 || pen == 0x344 ||
 			 (pen >= 0x28c && pen <= 0x28f) || (pen >= 0x2b2 && pen <= 0x2b3) ||
 			 (pen >= 0x361 && pen <= 0x362)) &&
 			vn_model.y < 0 && vn_model.y * vn_model.y >= 0.64f * glm::dot(vn_model, vn_model);
@@ -1968,6 +1969,13 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			default:
 				cquad.z = 0.0;
 				break;
+		}
+		if (road_marking) {
+			// The raised decals can sort just behind their asphalt when the camera pitches.
+			// Bias only the drawn face, not the flat-depth register inherited by later faces.
+			glm::vec3 offset = glm::normalize(vn_model) * 0.05f;
+			m_view->transform_vector(offset);
+			cquad.z -= glm::length(offset);
 		}
 		// The car's original stippled shadow is a separate model, not part of its body.
 		if (rt_shadows_enabled() && m_rt_collect && object_polygon == 0x12a822 && (flags & 0x00002000))

@@ -696,7 +696,7 @@ struct model1_video_test
 		assert(push(0x800000, 0x400d00) == 1);
 		const uint32_t opaque_flags = 0x4901;
 		std::memcpy(poly + 6, &opaque_flags, sizeof opaque_flags);
-		for (uint16_t pen : {0x243, 0x2b0, 0x344}) {
+		for (uint16_t pen : {0x23d, 0x243, 0x24e, 0x24f, 0x2b0, 0x344}) {
 			m.m_tgp_ram[0] = pen;
 			assert(push(0x800000, 1) == 1);
 			assert(m.m_quaddb[0].rt_source == UINT32_MAX && m.m_rt_triangles.empty());
@@ -730,6 +730,75 @@ struct model1_video_test
 		poly[7] = 1; poly[8] = 0;
 		assert(push(0x800000, 1) == 1);
 		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
+	}
+
+	static void road_marking_depth()
+	{
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		model1 m(std::move(regions));
+		m.m_gameplay.object = {};
+		m.m_view->scale = 1;
+		m.m_view->ayyc = 1;
+		m.m_view->set_viewport(248, 192, 0, 495, 0, 383);
+		m.m_view->set_zoom(128, 128);
+		float *poly = reinterpret_cast<float *>(m.m_poly_ram.get());
+		const float road[] = {
+			-2, 0, 8, 2, 0, 8,
+			0, 0, -1, 0, -2, 0, 18, 2, 0, 18
+		};
+		std::copy(std::begin(road), std::end(road), poly);
+		std::copy(std::begin(road), std::end(road), poly + 16);
+		const uint32_t flags = 0x4901;
+		std::memcpy(poly + 6, &flags, sizeof flags);
+		std::memcpy(poly + 22, &flags, sizeof flags);
+		for (int vertex : {1, 4, 11, 14}) poly[16 + vertex] = -0.02f;
+		m.m_tgp_ram[0] = 0x400 | 0x242;
+		const auto push = [&](uint32_t owner = 1) {
+			m.m_pointpt = m.m_pointbase = m.m_pointdb.get();
+			m.m_quadpt = m.m_quadbase = m.m_quaddb.get();
+			m.m_rt_triangles.clear();
+			float depth = 0;
+			m.push_object(0x40000, 0x800000, 1, depth, 1);
+			m.push_object(0x40001, 0x800010, 1, depth, owner);
+			assert(m.m_quadpt - m.m_quadbase == 2);
+			const auto &mark = m.m_quadbase[1];
+			const float geometric_depth = std::max({mark.p[0]->z, mark.p[1]->z, mark.p[2]->z, mark.p[3]->z});
+			assert(depth == geometric_depth);
+			m.sort_quads();
+			return geometric_depth;
+		};
+		for (bool collect : {false, true})
+			for (float pitch : {-0.2f, 0.0f, 0.2f})
+				for (float scale : {0.5f, 1.0f, 2.0f}) {
+					m.m_rt_collect = collect;
+					auto &t = m.m_view->translation;
+					t[0] = scale;
+					t[4] = t[8] = scale * std::cos(pitch);
+					t[5] = scale * std::sin(pitch);
+					t[7] = -t[5];
+					for (uint16_t pen : {0x23d, 0x243, 0x24e, 0x24f, 0x2b0, 0x344, 0x28c, 0x28f, 0x2b2, 0x361}) {
+						m.m_tgp_ram[1] = 0x400 | pen;
+						push();
+						assert(m.m_quadind[0] == &m.m_quadbase[0]);
+						assert(m.m_quadind[1] == &m.m_quadbase[1]);
+						assert(m.m_quadbase[1].rt_source == UINT32_MAX);
+					}
+				}
+		m.m_tgp_ram[1] = 0x400 | 0x28c;
+		const auto unbiased = [&](uint32_t owner = 1) {
+			const float depth = push(owner);
+			assert(depth == m.m_quadbase[1].z);
+		};
+		unbiased(0x400d00);
+		poly[23] = 1; poly[24] = 0;
+		unbiased();
+		poly[23] = 0; poly[24] = -1;
+		m.m_tgp_ram[1] = 0x400 | 0x242;
+		unbiased();
+		m.m_tgp_ram[1] = 0x400 | 0x28c;
+		m.m_regions.title = game::id{"vf"};
+		unbiased();
 	}
 
 	static void raytrace_banners()
@@ -5965,6 +6034,11 @@ struct model1_video_test
 int main(int argc, char **argv)
 {
 	model1_video_test::world_space_camera_motion();
+	if (argc > 1 && std::string(argv[1]) == "--road-marking-depth") {
+		model1_video_test::road_marking_depth();
+		puts("Road-marking depth tests passed");
+		return 0;
+	}
 	if (argc > 1 && std::string(argv[1]) == "--raytrace-switch") {
 		model1_video_test::raytrace_switch();
 		puts("Ray-tracing switch tests passed");
