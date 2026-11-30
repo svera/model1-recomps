@@ -3,7 +3,7 @@ plugins {
 }
 
 def repo = file('../../..')
-def sdl = new File(repo, 'build/deps/SDL3-3.4.18')
+def sdl = new File(repo, 'build/deps/SDL-openxr')
 def generatedAssets = new File(repo, 'build/android/common-assets')
 def generatedGameAssets = new File(repo, 'build/android/game-assets')
 def androidVersionCode = System.getenv('ANDROID_VERSION_CODE')

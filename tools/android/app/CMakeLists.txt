@@ -3,7 +3,7 @@ project(model1_android LANGUAGES C CXX ASM)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 get_filename_component(REPO "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
-set(SDL_SOURCE "${REPO}/build/deps/SDL3-3.4.18")
+set(SDL_SOURCE "${REPO}/build/deps/SDL-openxr")
 set(FT_SOURCE "${REPO}/build/deps/freetype-2.14.3")
 if(NOT EXISTS "${SDL_SOURCE}/CMakeLists.txt" OR NOT EXISTS "${FT_SOURCE}/CMakeLists.txt")
     message(FATAL_ERROR "SDL and FreeType sources are missing. Run tools/android/build.sh.")
@@ -34,6 +34,7 @@ set(SDL_SHARED ON CACHE BOOL "" FORCE)
 set(SDL_STATIC OFF CACHE BOOL "" FORCE)
 set(SDL_TESTS OFF CACHE BOOL "" FORCE)
 set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(SDL_GPU_OPENXR ON CACHE BOOL "" FORCE)
 add_subdirectory("${SDL_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}/sdl")
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -74,6 +75,7 @@ if(M1_ALWAYS_FRAME_TIMINGS)
 endif()
 target_include_directories(main PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${CMAKE_CURRENT_LIST_DIR}/src/main/cpp"
+    "${SDL_SOURCE}/src/video/khronos"
     "${REPO}/third_party/glm" "${REPO}/src/core/shim_include"
     "${REPO}/third_party/musashi" "${REPO}/build/musashi"
     "${REPO}/third_party/rmlui/Include" "${REPO}/third_party/rmlui/Backends"

@@ -33,9 +33,10 @@ jobs:
           . tools/release/deps.sh
           mkdir -p "$DEPS"
           release_fetch \
-            "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VERSION/SDL3-$SDL_VERSION.tar.gz" \
-            SDL3.tar.gz "$SDL_SHA256"
-          tar xzf "$DEPS/SDL3.tar.gz" -C "$DEPS"
+            "https://github.com/libsdl-org/SDL/archive/$SDL_VERSION.tar.gz" \
+            SDL-openxr.tar.gz "$SDL_SHA256"
+          tar xzf "$DEPS/SDL-openxr.tar.gz" -C "$DEPS"
+          mv "$DEPS/SDL-$SDL_VERSION" "$SDL_SRC"
           cmake -S "$SDL_SRC" -B build/sdl3-ci -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl3" \

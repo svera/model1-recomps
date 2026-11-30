@@ -46,6 +46,9 @@ Every game includes:
 - **Sound:** adjust the audio levels.
 - Saved settings and the arcade's own difficulty options.
 - Packages for macOS, Windows and Steam Deck / Linux; experimental Android builds.
+- On Meta Quest, Android builds can use the installed OpenXR runtime for stereo
+  presentation. The app keeps the normal flat-screen path when no OpenXR runtime
+  is available; set `M1_OPENXR=0` to force that path for diagnostics.
 
 Open the menu with **Esc**, **View / Select**, or the Android **Menu** touch button.
 Higher graphics settings need a faster system;
@@ -110,6 +113,11 @@ Non-Steam Game and set **Start In** to the extracted **VirtuaRacing** folder.
 
 **Android:** install the APK, import both ROM archives in the launcher, then use
 the on-screen **Start** button or press **Start** on a controller.
+
+**OpenXR on Meta Quest (experimental):** install the APK through the Quest
+runtime's normal Android app flow. The app advertises the Khronos and Quest VR
+categories and automatically uses OpenXR when the runtime is present. Existing
+game controls remain active; OpenXR controller bindings are not required.
 
 ### Controls
 

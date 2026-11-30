@@ -813,6 +813,18 @@ void model1::set_free_cam_pose(const free_cam_pose &pose)
 			- m_free_cam_matrix[row * 3 + 2] * m_free_cam_pose.position[2];
 }
 
+void model1::set_xr_view(const float *matrix)
+{
+	if (!matrix) return;
+	std::copy_n(matrix, 12, m_view->xr_view);
+	m_view->xr_view_enabled = true;
+}
+
+void model1::clear_xr_view()
+{
+	m_view->xr_view_enabled = false;
+}
+
 void model1::resize_frame()
 {
 	const int w = (SCREEN_W + 2 * m_ext) * m_scale, h = SCREEN_H * m_scale;

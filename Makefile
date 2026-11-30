@@ -209,7 +209,7 @@ RML_SRC = $(wildcard third_party/rmlui/Source/Core/*.cpp third_party/rmlui/Sourc
 ANDROID_GAME ?= vr
 .PHONY: android-sources
 android-sources:
-	@printf '%s\n' src/host/main.cpp src/host/menu.cpp src/games/$(ANDROID_GAME)/host.cpp $(ROMSET) \
+	@printf '%s\n' src/host/main.cpp src/host/menu.cpp src/host/openxr_android.cpp src/games/$(ANDROID_GAME)/host.cpp $(ROMSET) \
 		src/games/$(ANDROID_GAME)/romset.cpp src/host/stb_image_impl.cpp $(CORE) $(MACHINE) $(SOUND) \
 		$(RT) $(NATIVE) $(RML_SRC) src/rt/rec_table_none.cpp src/rt/coro_arm64.S \
 		src/gpu/gpu3d_sdlgpu.cpp third_party/sljit/sljitLir.c third_party/z80/z80.c \

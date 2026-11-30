@@ -183,6 +183,12 @@ void model1::view_t::transform_point(point_t *p) const
 	float zz = translation[2] * q.x + translation[5] * q.y + translation[8] * q.z + translation[11] + vzz;
 	p->x = ayyc * xx - ayys * zz;
 	p->z = ayys * xx + ayyc * zz;
+	if (xr_view_enabled) {
+		const float x = p->x, y = p->y, z = p->z;
+		p->x = xr_view[0] * x + xr_view[3] * y + xr_view[6] * z + xr_view[9];
+		p->y = xr_view[1] * x + xr_view[4] * y + xr_view[7] * z + xr_view[10];
+		p->z = xr_view[2] * x + xr_view[5] * y + xr_view[8] * z + xr_view[11];
+	}
 }
 
 void model1::view_t::transform_vector(glm::vec3& p) const
@@ -192,6 +198,13 @@ void model1::view_t::transform_vector(glm::vec3& p) const
 	glm::vec3 row2(translation[1], translation[4], translation[7]);
 	glm::vec3 row3(translation[2], translation[5], translation[8]);
 	p = glm::vec3(glm::dot(q, row1), glm::dot(q, row2), glm::dot(q, row3));
+	if (xr_view_enabled) {
+		const glm::vec3 q2 = p;
+		p = glm::vec3(
+			glm::dot(q2, glm::vec3(xr_view[0], xr_view[3], xr_view[6])),
+			glm::dot(q2, glm::vec3(xr_view[1], xr_view[4], xr_view[7])),
+			glm::dot(q2, glm::vec3(xr_view[2], xr_view[5], xr_view[8])));
+	}
 	//p->set_x(translation[0] * q.x() + translation[3] * q.y() + translation[6] * q.z());
 	//p->set_y(translation[1] * q.x() + translation[4] * q.y() + translation[7] * q.z());
 	//p->set_z(translation[2] * q.x() + translation[5] * q.y() + translation[8] * q.z());

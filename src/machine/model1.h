@@ -231,6 +231,8 @@ public:
 	void free_cam_reset();
 	void free_cam_move(float forward, float right, float up, float yaw, float pitch);
 	void set_free_cam_pose(const free_cam_pose &pose);
+	void set_xr_view(const float *matrix);
+	void clear_xr_view();
 	void set_rear_view(bool on) { m_rear_view = on; }
 	bool rear_view() const { return m_rear_view && !m_free_cam; }
 	// Antialiasing's Low: the 3D's edges smoothed after it's drawn (edge_aa.cpp), at the render
@@ -1147,6 +1149,8 @@ private:
 		float a_bottom = 0, a_top = 0, a_left = 0, a_right = 0;
 		float vxx = 0, vyy = 0, vzz = 0, ayy = 0, ayyc = 0, ayys = 0;
 		float translation[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+		float xr_view[12] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
+		bool xr_view_enabled = false;
 		glm::vec3 light;
 		lightparam_t lightparams[256];
 		bool spec_enable = false;

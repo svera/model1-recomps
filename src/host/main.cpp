@@ -24,6 +24,9 @@
 #include "lan_name.h"
 #include "cabinet_display.h"
 #include "window_fullscreen.h"
+#ifdef __ANDROID__
+#include "openxr_android.h"
+#endif
 #include "../machine/parallel.h"
 #include "../rt/rec_rt.h"
 #ifdef M1_NATIVE
@@ -4950,6 +4953,29 @@ int main(int argc, char **argv)
 	if (!getenv("M1_HIDDEN")) SDL_RaiseWindow(win);
 	int focus_checks = 600;   // about 5 s: going fullscreen on a Mac moves to a new Space, which takes a while
 	SDL_Renderer *ren = nullptr;
+	SDL_GPUDevice *xr_device = nullptr;
+#ifdef __ANDROID__
+	XrInstance xr_instance = XR_NULL_HANDLE;
+	XrSystemId xr_system = XR_NULL_SYSTEM_ID;
+	std::unique_ptr<openxr_android> xr;
+	const bool xr_requested = !getenv("M1_OPENXR") || strcmp(getenv("M1_OPENXR"), "0");
+	if (xr_requested) {
+		if (!SDL_OpenXR_LoadLibrary()) {
+			fprintf(stderr, "OpenXR unavailable; using the flat-screen Android path: %s\n", SDL_GetError());
+		} else {
+			SDL_PropertiesID props = SDL_CreateProperties();
+			SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_ENABLE_BOOLEAN, true);
+			SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_INSTANCE_POINTER, &xr_instance);
+			SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_SYSTEM_ID_POINTER, &xr_system);
+			SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_APPLICATION_NAME_STRING, host_title());
+			SDL_SetNumberProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_APPLICATION_VERSION_NUMBER, 1);
+			xr_device = SDL_CreateGPUDeviceWithProperties(props);
+			SDL_DestroyProperties(props);
+			if (!xr_device)
+				fprintf(stderr, "OpenXR unavailable; using the flat-screen Android path: %s\n", SDL_GetError());
+		}
+	}
+#endif
 	// Why the pictures or the 3D are on the CPU when the setting isn't CPU: said on screen, not only in the log (a
 	// player whose GPU couldn't be used just saw a slow game). cpu_why_new: not said yet.
 	std::string cpu_why;
@@ -5010,7 +5036,7 @@ int main(int argc, char **argv)
 	// (Windows: Vulkan first on any card, unless Graphics driver is Direct3D 12; SDL_GPU_DRIVER chooses over both)
 	const bool vk_first = !getenv("SDL_GPU_DRIVER") && cfg.graphics == 0 && gpu3d_prefer_vulkan();
 	bool ren_vk = false;   // (the gpu renderer started on Vulkan, chosen first)
-	if (cfg.renderer3d != 0 && !getenv("SDL_RENDER_DRIVER") && !getenv("M1_NO_GPU_RENDERER") && !marker_crashed(gpu_marker)) {
+	if (!xr_device && cfg.renderer3d != 0 && !getenv("SDL_RENDER_DRIVER") && !getenv("M1_NO_GPU_RENDERER") && !marker_crashed(gpu_marker)) {
 		leave_marker(gpu_marker);
 		// (Windows: Vulkan first, Direct3D 12 if it won't start, gpu3d_prefer_vulkan)
 		if (vk_first) {
@@ -5024,8 +5050,28 @@ int main(int argc, char **argv)
 		if (!ren) fprintf(stderr, "SDL's gpu renderer: %s (SDL's usual renderer instead)\n", SDL_GetError());
 	}
 #endif
+	if (!ren) {
+#ifdef __ANDROID__
+		if (xr_device) {
+			SDL_PropertiesID props = SDL_CreateProperties();
+			SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, win);
+			SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, "gpu");
+			SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_GPU_DEVICE_POINTER, xr_device);
+			ren = SDL_CreateRendererWithProperties(props);
+			SDL_DestroyProperties(props);
+		}
+#endif
+	}
 	if (!ren) ren = SDL_CreateRenderer(win, nullptr);
 	if (!ren) return fail("Couldn't start the graphics");
+#ifdef __ANDROID__
+	if (xr_device) {
+		xr = std::make_unique<openxr_android>();
+		if (!xr->init(xr_device, xr_instance, xr_system))
+			return fail(xr->error());
+		fprintf(stderr, "OpenXR: stereo session initialized\n");
+	}
+#endif
 	SDL_SetRenderVSync(ren, 1);          // one picture per refresh of the screen (smooth motion fills them)
 	SDL_Texture *tex = nullptr;
 	auto aa_now = [&] { return m.render_scale() / std::max(1, cfg.scale); };   // the antialiasing in use
@@ -7353,6 +7399,36 @@ int main(int argc, char **argv)
 		display_trace.log("picture/filter draw returned; menu render begin", win);
 		menu.render();
 		display_trace.log("menu render returned", win);
+#ifdef __ANDROID__
+		if (xr) {
+			// XR supplies an eye pose in the local reference space. Model 1's
+			// renderer accepts the same row-major inverse transform for each eye.
+			// The flat-screen image is restored after the stereo submission.
+			if (!xr->frame(ren, tex, [&](int, const XrPosef &pose) {
+				const float x = pose.orientation.x, y = pose.orientation.y;
+				const float z = pose.orientation.z, w = pose.orientation.w;
+				const float right[3] = {1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)};
+				const float up[3] = {2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)};
+				const float fwd[3] = {2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)};
+				const float px = pose.position.x, py = pose.position.y, pz = pose.position.z;
+				const float view[12] = {
+					right[0], up[0], fwd[0], right[1], up[1], fwd[1],
+					right[2], up[2], fwd[2],
+					-(right[0] * px + right[1] * py + right[2] * pz),
+					-(up[0] * px + up[1] * py + up[2] * pz),
+					-(fwd[0] * px + fwd[1] * py + fwd[2] * pz)};
+				m.set_xr_view(view);
+				m.redraw();
+				upload();
+			})) {
+				fprintf(stderr, "OpenXR: frame submission failed: %s\n", xr->error());
+				running = false;
+			}
+			m.clear_xr_view();
+			m.redraw();
+			upload();
+		}
+#endif
 		for (uint64_t i = 0; i < record_frames_due && recorder.active(); i++) {
 			if (!recorder.write_frame(ren)) {
 				fprintf(stderr, "record: %s\n", recorder.error().c_str());
