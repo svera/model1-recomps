@@ -15,6 +15,7 @@ namespace model1_raytrace {
 
 namespace {
 constexpr uint32_t LEAF_TRIANGLES = 8;
+constexpr double MAX_REFIT_COST_RATIO = 2.0;
 
 bool finite(const glm::vec3 &v)
 {
@@ -24,6 +25,15 @@ bool finite(const glm::vec3 &v)
 glm::vec3 centroid(const triangle &t)
 {
 	return t.a / 3.0f + t.b / 3.0f + t.c / 3.0f;
+}
+
+bool valid_triangle(const triangle &t, glm::vec3 &center)
+{
+	if (!finite(t.a) || !finite(t.b) || !finite(t.c)) return false;
+	const glm::vec3 normal = glm::cross(t.b - t.a, t.c - t.a);
+	const float area = glm::dot(normal, normal);
+	center = centroid(t);
+	return std::isfinite(area) && area > 1e-12f && finite(center);
 }
 
 bool hit_box(const glm::vec3 &origin, const ray_direction &direction,
@@ -77,20 +87,20 @@ ray_direction::ray_direction(glm::vec3 direction) : value(direction), inverse(0)
 	}
 }
 
-bvh::bvh(std::span<const triangle> triangles)
+bvh::bvh(std::span<const triangle> triangles) : m_input_count(triangles.size())
 {
 	m_triangles.reserve(triangles.size());
 	m_centroids.reserve(triangles.size());
 	m_bounds.reserve(triangles.size());
-	for (const triangle &t : triangles) {
-		if (!finite(t.a) || !finite(t.b) || !finite(t.c)) continue;
-		const glm::vec3 normal = glm::cross(t.b - t.a, t.c - t.a);
-		const float area = glm::dot(normal, normal);
-		const glm::vec3 center = centroid(t);
-		if (!std::isfinite(area) || area <= 1e-12f || !finite(center)) continue;
+	m_input_indices.reserve(triangles.size());
+	for (size_t i = 0; i < triangles.size(); i++) {
+		const triangle &t = triangles[i];
+		glm::vec3 center;
+		if (!valid_triangle(t, center)) continue;
 		m_triangles.push_back(t);
 		m_centroids.push_back(center);
 		m_bounds.push_back({glm::min(t.a, glm::min(t.b, t.c)), glm::max(t.a, glm::max(t.b, t.c))});
+		m_input_indices.push_back(uint32_t(i));
 	}
 	if (m_triangles.empty()) return;
 	m_order.resize(m_triangles.size());
@@ -98,24 +108,84 @@ bvh::bvh(std::span<const triangle> triangles)
 	m_nodes.resize(std::bit_ceil((m_triangles.size() + LEAF_TRIANGLES - 1) / LEAF_TRIANGLES) * 2 - 1);
 	if (m_triangles.size() < 8192) {
 		build_node(0, 0, uint32_t(m_order.size()));
-		return;
-	}
-	struct job { uint32_t index, first, count; };
-	std::vector<job> jobs{{0, 0, uint32_t(m_order.size())}};
-	for (int level = 0; level < 3; level++) {
-		std::vector<job> next;
-		for (const job &j : jobs) {
-			if (!split_node(j.index, j.first, j.count)) continue;
-			const uint32_t left_count = j.count / 2;
-			next.push_back({2 * j.index + 1, j.first, left_count});
-			next.push_back({2 * j.index + 2, j.first + left_count, j.count - left_count});
+	} else {
+		struct job { uint32_t index, first, count; };
+		std::vector<job> jobs{{0, 0, uint32_t(m_order.size())}};
+		for (int level = 0; level < 3; level++) {
+			std::vector<job> next(jobs.size() * 2);
+			// Each job partitions its own triangle range and writes a distinct node.
+			parallel_jobs(int(jobs.size()), [&](int i) {
+				const job &j = jobs[i];
+				if (!split_node(j.index, j.first, j.count)) return;
+				const uint32_t left_count = j.count / 2;
+				next[2 * i] = {2 * j.index + 1, j.first, left_count};
+				next[2 * i + 1] = {2 * j.index + 2, j.first + left_count, j.count - left_count};
+			});
+			next.erase(std::remove_if(next.begin(), next.end(), [](const job &j) { return !j.count; }), next.end());
+			jobs = std::move(next);
 		}
-		jobs = std::move(next);
+		parallel_jobs(int(jobs.size()), [&](int i) {
+			const job &j = jobs[i];
+			build_node(j.index, j.first, j.count);
+		});
 	}
-	parallel_jobs(int(jobs.size()), [&](int i) {
-		const job &j = jobs[i];
-		build_node(j.index, j.first, j.count);
-	});
+	m_build_cost = cost();
+}
+
+bool bvh::update(std::span<const triangle> triangles)
+{
+	if (refit(triangles)) return true;
+	*this = bvh(triangles);
+	return false;
+}
+
+bool bvh::refit(std::span<const triangle> triangles)
+{
+	if (triangles.size() != m_input_count || m_nodes.empty()) return false;
+	size_t valid = 0;
+	for (size_t i = 0; i < triangles.size(); i++) {
+		const triangle &t = triangles[i];
+		glm::vec3 center;
+		if (!valid_triangle(t, center)) continue;
+		if (valid == m_input_indices.size() || m_input_indices[valid] != i) return false;
+		m_triangles[valid] = t;
+		m_bounds[valid] = {glm::min(t.a, glm::min(t.b, t.c)), glm::max(t.a, glm::max(t.b, t.c))};
+		valid++;
+	}
+	if (valid != m_input_indices.size()) return false;
+	for (size_t i = m_nodes.size(); i-- > 0;) {
+		node &n = m_nodes[i];
+		if (n.count) {
+			n.minimum = glm::vec3(std::numeric_limits<float>::max());
+			n.maximum = glm::vec3(std::numeric_limits<float>::lowest());
+			for (uint32_t j = n.first; j < n.first + n.count; j++) {
+				const bounds &b = m_bounds[m_order[j]];
+				n.minimum = glm::min(n.minimum, b.minimum);
+				n.maximum = glm::max(n.maximum, b.maximum);
+			}
+		} else if (n.left) {
+			n.minimum = glm::min(m_nodes[n.left].minimum, m_nodes[n.right].minimum);
+			n.maximum = glm::max(m_nodes[n.left].maximum, m_nodes[n.right].maximum);
+		}
+	}
+	return cost() <= m_build_cost * MAX_REFIT_COST_RATIO;
+}
+
+double bvh::cost() const
+{
+	// Normalize the surface-area heuristic by the root so uniform scene scaling does not force a rebuild.
+	const auto area = [](const node &n) {
+		const double x = double(n.maximum.x) - n.minimum.x;
+		const double y = double(n.maximum.y) - n.minimum.y;
+		const double z = double(n.maximum.z) - n.minimum.z;
+		return x * y + y * z + z * x;
+	};
+	if (m_nodes.empty()) return 0;
+	const double root_area = area(m_nodes[0]);
+	double total = 0;
+	for (const node &n : m_nodes)
+		if (n.count || n.left) total += area(n) * (n.count ? n.count : 1);
+	return root_area > 0 ? total / root_area : 0;
 }
 
 bool bvh::split_node(uint32_t index, uint32_t first, uint32_t count)
@@ -223,7 +293,8 @@ void bvh::append_gpu(std::vector<gpu3d_rt_node> &nodes, std::vector<gpu3d_rt_tri
 			n.first, n.count, n.left, n.right});
 	for (uint32_t index : m_order) {
 		const triangle &t = m_triangles[index];
-		triangles.push_back({{t.a.x, t.a.y, t.a.z}, {t.b.x, t.b.y, t.b.z}, {t.c.x, t.c.y, t.c.z}, t.source, t.color});
+		triangles.push_back({{t.a.x, t.a.y, t.a.z}, {t.b.x, t.b.y, t.b.z},
+			{t.c.x, t.c.y, t.c.z}, t.source, t.color});
 	}
 }
 

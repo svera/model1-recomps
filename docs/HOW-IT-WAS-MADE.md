@@ -71,6 +71,8 @@ and `361`–`362`. For static world faces using these entries and a predominantl
 upward-facing normal, the renderer keeps the normal rasterized colour but excludes
 the face from both shadow rays and the BVH. The ownership and normal checks avoid
 treating car parts or vertical scenery as road markings.
+The lettering on the animated start and checkpoint banners is likewise rasterized normally
+but excluded from ray tracing; the banner fabric and supports remain in the BVH.
 
 Rebuilding the BVH and tracing at render resolution can be expensive. It only sees
 geometry submitted in the same viewport batch: objects
@@ -94,6 +96,51 @@ the shadow colour once per span. These changes do not reduce shadow resolution o
 remove casters. The row pool also handles the BVH build serially when only one thread
 is available.
 
+Up to four viewport-batch BVHs are retained between pictures. When the input count
+and valid-triangle slots match, the renderer updates every triangle's camera-space
+vertices, source and colour and refits the existing leaf and parent bounds. It
+rebuilds when the input or validity changes, or when the refitted tree's normalized
+surface-area cost exceeds twice its last build cost. Additional batches use temporary
+trees. CPU tracing and the GPU's exported data use the same updated tree; moving
+objects and camera changes are not assumed to be static.
+In single 3x SDL_GPU Metal readback runs on an Apple M5 Max, Beginner race frames
+7400-7500 with Full shadows and reflections measured `run_frame` median/p95 of
+16.005/21.881 ms before reuse and 10.990/15.905 ms after. A separate instrumented
+run refitted 50 of 100 sampled updates; changes in triangle validity or count
+required rebuilds. These short runs include CPU work and exclude desktop presentation,
+so results vary with scene and hardware.
+
+Temporary profiling of the same Metal readback path at 3x, with both effects Full,
+found median rebuild/refit times of 1.60/0.30 ms for Beginner frames 7400-7500;
+the GPU fence wait was 3.76 ms median and includes queued GPU work and readback,
+not just ray traversal. In that sample, 31 of 50 rebuilds followed changed triangle
+validity and 19 followed changed input counts. The upper BVH levels now split their
+disjoint subtrees in parallel as well. Across two paired runs, median rebuild time
+fell from 1.61 to 1.43 ms for those race frames and from 1.59 to 1.44 ms for
+bridge frames 10800-10850. Four- and sixteen-triangle leaves changed coincident-hit
+selection and did not consistently improve these scenes, so leaves remain at eight.
+These are short instrumented, scene-specific measurements, not GPU-only timings.
+
+A prototype compacted visible receiver tiles and dispatched rays only for those
+tiles, while retaining a full-screen composition pass. On the same machine and
+race window, two paired runs with both effects at Half measured median `run_frame`
+times of 7.765/7.759 ms without compaction and 7.966/8.059 ms with it. Full-mode
+results did not show a consistent gain. The extra passes were therefore not kept;
+the existing shader already avoids tracing pixels without receivers. These short
+readback measurements do not establish results for other scenes or GPUs.
+
+For SDL_GPU readback, the last completed ray-traced 3D result is reused when the
+entire draw's polygons, spans, ray data, dimensions and quality settings are
+byte-for-byte unchanged. It is still composited over the current CPU background.
+Changed geometry or settings cause a fresh submission and readback. The shared
+desktop texture path already avoids readback and does not use this cache.
+On the same Apple M5 Max, two 3x Metal readback runs of Beginner frames 7400-7500
+with both effects Full had mean `run_frame` times of 9.561/8.842 ms before and
+6.664/6.122 ms after; p95 was 12.065/11.647 ms before and 12.077/10.274 ms after.
+At Half, one run measured 7.854 ms before and 5.911 ms after. These short runs
+include CPU work, benefit from repeated draws and exclude desktop presentation;
+they do not predict performance on other scenes, render paths or GPUs.
+
 On the local Apple M5 Max, `model1run`'s 201 scripted Beginner racing frames
 4000–4200 at 4:3 had these `run_frame` times (interpreter, default row-pool size):
 
@@ -115,7 +162,7 @@ unshadowed baseline.
 ### GPU prototype
 
 The SDL_GPU and alternate macOS Metal 3D backends can trace these shadows in a compute shader.
-The CPU still builds each batch's BVH, but now exports its nodes, ordered triangles,
+The CPU builds or refits each batch's BVH and exports its nodes, ordered triangles,
 light and perspective-correct receiver data along with the recorded polygons. After
 the normal GPU passes identify the final solid polygon at each pixel, the shader
 traces only that visible receiver and applies its shadow before the existing moiré
@@ -126,12 +173,33 @@ not hardware ray tracing. The CPU retains each batch's geometry and light so a
 failed GPU draw can replay it with CPU shadows.
 `M1_RT_SHADOWS=1 M1_RT_GPU=1 build/bin/model1_video_test --raytrace-gpu-batches`
 checks per-batch data and the target/readback/CPU fallback routing without a GPU.
+`make test-gpu-raytrace` uses an SDL_GPU device to check production shader ray
+results against CPU BVH queries, including ignored faces and overlapping geometry.
+The SDL_GPU shader tests the three BVH box slabs together, explicitly handling
+near-parallel rays. In two alternating 3x Metal readback runs on an Apple M5 Max,
+Beginner frames 7400-7500 with both effects at Full had `run_frame` median/p95
+of 9.991/12.449 and 10.025/12.835 ms before this change, versus 8.242/10.140
+and 8.138/10.361 ms after. These short runs include CPU work and exclude desktop
+presentation; the result is scene- and hardware-dependent.
 
-In the desktop game, enable **Display > Quality > Ray-traced shadows** (Off by
-default). The setting is saved and shared between local cabinets. It uses the GPU
-when the selected 3D renderer supports it. The environment variables
+In the desktop game, set **Display > Quality > Ray-traced shadows** to Half or
+Full to enable it (Off by default). The setting is saved and shared between local
+cabinets. It uses the GPU when the selected 3D renderer supports it. The environment variables
 `M1_RT_SHADOWS=1` and `M1_RT_GPU=1` remain available for headless tools; a saved
 desktop setting takes precedence.
+
+Half reuses one
+shadow sample within a 2x2 pixel block of a single visible polygon, tracing
+different polygon owners separately at boundaries. Shadows may look blockier or
+lose small details; reflection resolution remains independent. CPU fallback
+reuses samples per polygon and raster worker, including overdraw, so worker
+boundaries can require extra rays. The setting is saved and shared between local
+cabinets. GPU pass overhead can outweigh the savings in some scenes. For headless
+`model1run` tests, `M1_RT_SHADOW_RESOLUTION=full` or `half` selects the mode.
+In single 3x SDL_GPU Metal readback runs on an Apple M5 Max, Beginner race
+frames 7400-7500 with shadows enabled and reflections off measured `run_frame`
+median/p95 of 8.358/9.421 ms at Full and 7.675/9.399 ms at Half. These short
+runs include CPU work and exclude desktop presentation; results vary by scene.
 
 If the selected backend does not support the prototype, shadows remain on the CPU;
 with GPU 3D disabled, the CPU path is used as well. The alternate Metal backend is
@@ -163,11 +231,26 @@ run here; appearance and performance are not established for every scene or plat
 ## Virtua Racing ray-traced reflections
 
 **Display > Quality > Ray-traced reflections** is a separate, Off-by-default
-experiment, saved and shared between local cabinets. It can be enabled independently
-of traced shadows. In headless Virtua Racing tools, use `M1_RT_REFLECTIONS=1`;
+experiment with Half and Full options, saved and shared between local cabinets.
+It can be enabled independently of traced shadows. In headless Virtua Racing tools, use `M1_RT_REFLECTIONS=1`;
 `M1_RT_GPU=1` selects GPU tracing, otherwise the CPU is used. A saved desktop
 setting takes precedence. If the selected GPU backend cannot trace, the CPU fallback
 can be very slow.
+
+Half reuses one
+reflection sample within each 2x2 pixel block of a single visible polygon, while
+different polygon owners at a block boundary are traced separately. It can reduce
+reflection detail and produce blockiness, without changing the shadow resolution
+setting. CPU fallback reuses samples per polygon and raster worker, including
+overdraw; worker boundaries can require extra rays. GPU pass overhead and small
+or fragmented reflective surfaces can limit or outweigh the benefit. The setting
+is saved and shared between local cabinets. For headless `model1run` tests,
+`M1_RT_REFLECTION_RESOLUTION=full` or `half` selects the mode.
+In single 3x SDL_GPU Metal readback runs on an Apple M5 Max, Beginner frames
+7400–7450 measured `run_frame` median/p95 of 8.154/9.248 ms at Full and
+8.182/11.728 ms at Half; bridge frames 10800–10850 measured 11.564/16.235 ms
+and 8.774/9.812 ms respectively. These short runs include CPU work and exclude
+desktop presentation, so they do not establish a general speedup.
 
 The same per-viewport BVH carries a colour for each triangle. On identified water
 and painted car faces, the rasterizer reconstructs the perspective-correct position

@@ -14,7 +14,7 @@
 // textures (gpu3d::draw_target), keyed for the GPU's putting the picture together.
 //
 // Built once per kernel (-D K_CLEAR, K_ROWS, K_SOLID, K_SHADOW, K_PIXELS, K_TARGET,
-// K_RT_PIXELS, K_RT_TARGET) by tools/gpu/shaders.sh
+// K_RT_HALF, K_RT_PIXELS, K_RT_TARGET) by tools/gpu/shaders.sh
 // into src/gpu/gpu3d_shaders.h; resources in SDL_GPU's layout for compute (read-only storage
 // buffers t0.. space 0, read-write u0.. space 1, uniforms b0 space 2).
 //
@@ -103,7 +103,14 @@ void main(uint3 t : SV_DispatchThreadID)
 }
 #endif
 
-#if defined(K_RT_PIXELS) || defined(K_RT_TARGET)
+#if defined(K_RT_HALF)
+ByteAddressBuffer owner : register(t0, space0);
+ByteAddressBuffer receivers : register(t1, space0);
+ByteAddressBuffer batches : register(t2, space0);
+ByteAddressBuffer nodes : register(t3, space0);
+ByteAddressBuffer triangles : register(t4, space0);
+RWByteAddressBuffer indices : register(u0, space1);
+#elif defined(K_RT_PIXELS) || defined(K_RT_TARGET)
 ByteAddressBuffer polys : register(t0, space0);
 ByteAddressBuffer owner : register(t1, space0);
 ByteAddressBuffer shade : register(t2, space0);
@@ -112,26 +119,25 @@ ByteAddressBuffer receivers : register(t4, space0);
 ByteAddressBuffer batches : register(t5, space0);
 ByteAddressBuffer nodes : register(t6, space0);
 ByteAddressBuffer triangles : register(t7, space0);
+#endif
 
+#if defined(K_RT_HALF) || defined(K_RT_PIXELS) || defined(K_RT_TARGET)
 float3 load3(ByteAddressBuffer b, uint at) { return asfloat(b.Load3(at)); }
 float2 load2(ByteAddressBuffer b, uint at) { return asfloat(b.Load2(at)); }
 
 bool rt_box(float3 origin, float3 direction, float3 inverse, uint at, float far_t, out float near_t)
 {
 	const float3 minimum = load3(nodes, at), maximum = load3(nodes, at + 12u);
+	const bool3 parallel = abs(direction) < 1e-8f;
 	near_t = 0.0f;
-	[unroll] for (int axis = 0; axis < 3; axis++) {
-		if (abs(direction[axis]) < 1e-8f) {
-			if (origin[axis] < minimum[axis] || origin[axis] > maximum[axis]) return false;
-		} else {
-			const float a = (minimum[axis] - origin[axis]) * inverse[axis];
-			const float b = (maximum[axis] - origin[axis]) * inverse[axis];
-			near_t = max(near_t, min(a, b));
-			far_t = min(far_t, max(a, b));
-			if (near_t > far_t) return false;
-		}
-	}
-	return far_t > 1e-4f;
+	if (any(and(parallel, or(origin < minimum, origin > maximum)))) return false;
+	const float3 a = (minimum - origin) * inverse, b = (maximum - origin) * inverse;
+	const float3 lo = min(a, b), hi = max(a, b);
+	const float3 near_planes = float3(parallel.x ? 0.0f : lo.x, parallel.y ? 0.0f : lo.y, parallel.z ? 0.0f : lo.z);
+	const float3 far_planes = float3(parallel.x ? far_t : hi.x, parallel.y ? far_t : hi.y, parallel.z ? far_t : hi.z);
+	near_t = max(0.0f, max(near_planes.x, max(near_planes.y, near_planes.z)));
+	far_t = min(far_t, min(far_planes.x, min(far_planes.y, far_planes.z)));
+	return near_t <= far_t && far_t > 1e-4f;
 }
 
 float rt_hit(float3 origin, float3 direction, uint at)
@@ -232,7 +238,8 @@ bool rt_reflection(float3 origin, float3 direction, uint batch_at, uint source, 
 	return found;
 }
 
-uint rt_colour(uint colour, uint polygon, float2 pixel)
+uint rt_colour(uint colour, uint polygon, float2 pixel, bool reuse_reflection, bool reuse_shadow,
+	bool no_shadow, bool no_reflection, inout bool cached_shadow, inout bool cached_hit, inout uint cached_colour)
 {
 	const uint receiver_index = LD(indices, polygon);
 	if (receiver_index == 0xffffffffu) return colour;
@@ -240,10 +247,12 @@ uint rt_colour(uint colour, uint polygon, float2 pixel)
 	const uint source = receivers.Load(receiver_at + 152u);
 	const uint batch_at = receivers.Load(receiver_at + 156u) * 24u;
 	const uint flags = receivers.Load(receiver_at + 160u);
-	bool shadow_done = !(flags & 1u), reflection_done = !(flags & 6u);
-	bool shadowed = false, reflected = false;
-	uint hit_colour = 0u;
+	bool shadow_done = !(flags & 1u) || no_shadow || reuse_shadow;
+	bool reflection_done = !(flags & 6u) || no_reflection || reuse_reflection;
+	bool shadowed = reuse_shadow && cached_shadow, reflected = reuse_reflection && cached_hit;
+	uint hit_colour = reuse_reflection ? cached_colour : 0u;
 	for (uint i = 0; i < 2; i++) {
+		if (shadow_done && reflection_done) break;
 		const uint at = receiver_at + i * 76u;
 		const float inverse_area = asfloat(receivers.Load(at + 72u));
 		if (!inverse_area) continue;
@@ -270,6 +279,9 @@ uint rt_colour(uint colour, uint polygon, float2 pixel)
 		}
 		if (shadow_done && reflection_done) break;
 	}
+	cached_shadow = shadowed;
+	cached_hit = reflected;
+	cached_colour = hit_colour;
 	if (shadowed) {
 		uint shaded = colour & 0xff000000u;
 		[unroll] for (uint shift = 0; shift <= 16u; shift += 8u)
@@ -286,12 +298,57 @@ uint rt_colour(uint colour, uint polygon, float2 pixel)
 	}
 	return colour;
 }
+
+bool rt_same_owner(uint x, uint y, uint width, uint height, uint first_y, uint last_y)
+{
+	uint first = 0u;
+	bool have_first = false;
+	for (uint dy = 0; dy < 2u; dy++) for (uint dx = 0; dx < 2u; dx++) {
+		const uint px = x + dx, py = y + dy;
+		if (px >= width || py >= height || py < first_y || py > last_y) continue;
+		const uint o = LD(owner, py * width + px);
+		if (have_first && o != first) return false;
+		first = o;
+		have_first = true;
+	}
+	return have_first && first != 0u;
+}
+#endif
+
+#ifdef K_RT_HALF
+cbuffer k : register(b0, space2) { uint k_W; uint k_H; uint k_y0; uint k_y1; uint k_count; uint k_mode; };
+[numthreads(8, 8, 1)]
+void main(uint3 g : SV_DispatchThreadID)
+{
+	const uint half_w = (k_W + 1u) / 2u, half_h = (k_H + 1u) / 2u;
+	if (g.x >= half_w || g.y >= half_h) return;
+	const uint x = g.x * 2u, y = g.y * 2u;
+	uint result = 0u;
+	const uint sample_y = max(y, k_y0);
+	if (sample_y < y + 2u && sample_y <= k_y1 && sample_y < k_H) {
+		const uint o = LD(owner, sample_y * k_W + x);
+		const uint index = o ? LD(indices, o - 1u) : 0xffffffffu;
+		const uint flags = index != 0xffffffffu ? receivers.Load(index * 164u + 160u) : 0u;
+		const bool sample_reflection = (flags & 6u) && (k_mode & 1u);
+		const bool sample_shadow = (flags & 1u) && (k_mode & 2u);
+		if ((sample_reflection || sample_shadow) && rt_same_owner(x, y, k_W, k_H, k_y0, k_y1)) {
+			bool hit = false, shadowed = false;
+			uint colour = 0u;
+			rt_colour(0u, o - 1u, float2(x, sample_y) + 0.5f, false, false,
+				!sample_shadow, !sample_reflection, shadowed, hit, colour);
+			// Each effect has a validity bit and a result bit; the low 24 bits hold the hit colour.
+			result = (sample_reflection ? 0x80000000u : 0u) | (hit ? 0x40000000u : 0u) |
+				(sample_shadow ? 0x20000000u : 0u) | (shadowed ? 0x10000000u : 0u) | (colour & 0x00ffffffu);
+		}
+	}
+	ST(indices, k_count + g.y * half_w + g.x, result);
+}
 #endif
 
 #ifdef K_RT_PIXELS
 RWByteAddressBuffer res : register(u0, space1);
 RWByteAddressBuffer kind : register(u1, space1);
-cbuffer k : register(b0, space2) { uint k_W; uint k_y0; uint k_rows; uint k_pad0; };
+cbuffer k : register(b0, space2) { uint k_W; uint k_y0; uint k_rows; uint k_half; uint k_count; };
 [numthreads(8, 8, 1)]
 void main(uint3 g : SV_DispatchThreadID)
 {
@@ -304,7 +361,15 @@ void main(uint3 g : SV_DispatchThreadID)
 		const uint at = y * k_W + x, o = LD(owner, at), s = LD(shade, at);
 		if (!o && s == 0xffffffffu) continue;
 		uint c = 0u;
-		if (o) c = rt_colour(polys.Load<poly>((o - 1u) * sizeof(poly)).colour, o - 1u, float2(x, y) + 0.5f);
+		if (o) {
+			const uint cached = k_half ? LD(indices, k_count + (y / 2u) * ((k_W + 1u) / 2u) + x / 2u) : 0u;
+			bool hit = (cached & 0x40000000u) != 0u;
+			bool shadowed = (cached & 0x10000000u) != 0u;
+			uint hit_colour = cached & 0x00ffffffu;
+			c = rt_colour(polys.Load<poly>((o - 1u) * sizeof(poly)).colour, o - 1u,
+				float2(x, y) + 0.5f, (cached & 0x80000000u) != 0u, (cached & 0x20000000u) != 0u,
+				false, false, shadowed, hit, hit_colour);
+		}
 		uint kd = 1u;
 		if (s != 0xffffffffu) {
 			const uint h = (polys.Load<poly>(s * sizeof(poly)).colour >> 1) & 0x7f7f7fu;
@@ -320,7 +385,7 @@ void main(uint3 g : SV_DispatchThreadID)
 
 #ifdef K_RT_TARGET
 [[vk::image_format("rgba8")]] RWTexture2D<unorm float4> target : register(u0, space1);
-cbuffer k : register(b0, space2) { uint k_W; uint k_H; uint k_y0; uint k_y1; };
+cbuffer k : register(b0, space2) { uint k_W; uint k_H; uint k_y0; uint k_y1; uint k_half; uint k_count; };
 float3 rt_rgb(uint c) { return float3((c >> 16) & 255u, (c >> 8) & 255u, c & 255u) / 255.0f; }
 [numthreads(8, 8, 1)]
 void main(uint3 g : SV_DispatchThreadID)
@@ -330,7 +395,15 @@ void main(uint3 g : SV_DispatchThreadID)
 	if (g.y >= k_y0 && g.y <= k_y1) {
 		const uint at = g.y * k_W + g.x, o = LD(owner, at), s = LD(shade, at);
 		uint c = 0u;
-		if (o) c = rt_colour(polys.Load<poly>((o - 1u) * sizeof(poly)).colour, o - 1u, float2(g.xy) + 0.5f);
+		if (o) {
+			const uint cached = k_half ? LD(indices, k_count + (g.y / 2u) * ((k_W + 1u) / 2u) + g.x / 2u) : 0u;
+			bool hit = (cached & 0x40000000u) != 0u;
+			bool shadowed = (cached & 0x10000000u) != 0u;
+			uint hit_colour = cached & 0x00ffffffu;
+			c = rt_colour(polys.Load<poly>((o - 1u) * sizeof(poly)).colour, o - 1u,
+				float2(g.xy) + 0.5f, (cached & 0x80000000u) != 0u, (cached & 0x20000000u) != 0u,
+				false, false, shadowed, hit, hit_colour);
+		}
 		if (s == 0xffffffffu) {
 			if (o) out_colour = float4(rt_rgb(c), 0.0f);
 		} else {

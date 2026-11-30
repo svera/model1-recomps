@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <array>
 #include <optional>
 #include <span>
@@ -28,6 +29,31 @@ struct hit
 	uint32_t color;
 };
 
+template <class Result>
+class sample_cache
+{
+public:
+	explicit sample_cache(int width) : m_columns((width + 1) / 2) {}
+
+	template <class Trace>
+	const Result &sample(int x, int y, Trace &&trace)
+	{
+		entry &e = m_columns[static_cast<std::size_t>(x / 2)];
+		if (e.row != y / 2) {
+			e.row = y / 2;
+			e.result = trace();
+		}
+		return e.result;
+	}
+
+private:
+	struct entry { int row = -1; Result result{}; };
+	std::vector<entry> m_columns;
+};
+
+using half_reflection_cache = sample_cache<std::optional<hit>>;
+using half_shadow_cache = sample_cache<bool>;
+
 struct ray_direction
 {
 	explicit ray_direction(glm::vec3 direction);
@@ -40,6 +66,7 @@ class bvh
 {
 public:
 	explicit bvh(std::span<const triangle> triangles);
+	bool update(std::span<const triangle> triangles);
 	bool occluded(glm::vec3 origin, glm::vec3 direction, uint32_t ignore_source) const;
 	bool occluded(glm::vec3 origin, const ray_direction &direction, uint32_t ignore_source) const;
 	std::optional<hit> nearest(glm::vec3 origin, glm::vec3 direction, uint32_t ignore_source) const;
@@ -55,9 +82,14 @@ private:
 
 	bool split_node(uint32_t index, uint32_t first, uint32_t count);
 	void build_node(uint32_t index, uint32_t first, uint32_t count);
+	bool refit(std::span<const triangle> triangles);
+	double cost() const;
+	size_t m_input_count = 0;
+	double m_build_cost = 0;
 	std::vector<triangle> m_triangles;
 	std::vector<glm::vec3> m_centroids;
 	std::vector<bounds> m_bounds;
+	std::vector<uint32_t> m_input_indices;
 	std::vector<uint32_t> m_order;
 	std::vector<node> m_nodes;
 };

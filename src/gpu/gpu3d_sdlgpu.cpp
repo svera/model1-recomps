@@ -37,7 +37,7 @@ public:
 	~gpu3d_sdlgpu() override
 	{
 		wait_targets();
-		for (SDL_GPUComputePipeline *p : { m_clear, m_rows, m_solid, m_shadow, m_pixels, m_target, m_rt_pixels, m_rt_target }) if (p) SDL_ReleaseGPUComputePipeline(m_dev, p);
+		for (SDL_GPUComputePipeline *p : { m_clear, m_rows, m_solid, m_shadow, m_pixels, m_target, m_rt_half, m_rt_pixels, m_rt_target }) if (p) SDL_ReleaseGPUComputePipeline(m_dev, p);
 		for (SDL_GPUTexture *t : m_tg) SDL_ReleaseGPUTexture(m_dev, t);
 		for (SDL_GPUBuffer *b : { m_pbuf, m_sbuf, m_jp, m_jb, m_owner, m_depth, m_shade, m_res, m_kind,
 			m_rt_indices, m_rt_receivers, m_rt_batches, m_rt_nodes, m_rt_triangles }) if (b) SDL_ReleaseGPUBuffer(m_dev, b);
@@ -96,8 +96,9 @@ public:
 	{
 		if (!m_rt_prepared) {
 			m_rt_prepared = true;
+			m_rt_half = make(K(rt_half), 5, 1, 8, 8);
 			m_rt_pixels = make(K(rt_pixels), 8, 2, 8, 8);
-			if (m_rt_pixels && m_target) m_rt_target = make(K(rt_target), 8, 0, 8, 8, 1);
+			if (supports_raytrace_shadows() && m_target) m_rt_target = make(K(rt_target), 8, 0, 8, 8, 1);
 		}
 		return supports_raytrace_shadows();
 	}
@@ -112,7 +113,8 @@ public:
 	bool draw_raytrace(const gpu3d_poly *polys, size_t count, const gpu3d_span *spans, size_t nspans, size_t rowspans,
 		uint32_t *px, size_t bytes, int w, int h, int y0, int y1, const gpu3d_raytrace &rt, double *gpu_ms) override
 	{
-		if (!m_rt_pixels || w <= 0 || h <= 0 || bytes < size_t(w) * h * 4) return false;
+		if (!supports_raytrace_shadows() || (rt.receiver_count && (rt.reflections_half || rt.shadows_half) && !m_rt_half) ||
+			w <= 0 || h <= 0 || bytes < size_t(w) * h * 4) return false;
 		return run(polys, count, spans, nspans, rowspans, px, w, h, y0, y1, gpu_ms, -1, &rt);
 	}
 
@@ -151,11 +153,19 @@ public:
 	bool draw_raytrace_target(const gpu3d_poly *polys, size_t count, const gpu3d_span *spans, size_t nspans, size_t rowspans,
 		int w, int h, int y0, int y1, int t, const gpu3d_raytrace &rt) override
 	{
-		if (!m_rt_target) return false;
+		if (!m_rt_target || (rt.receiver_count && (rt.reflections_half || rt.shadows_half) && !m_rt_half)) return false;
 		return draw_target_impl(polys, count, spans, nspans, rowspans, w, h, y0, y1, t, &rt);
 	}
 
 private:
+	struct readback_key
+	{
+		int width, height, y0, y1;
+		size_t poly_count, span_count, rowspan_count;
+		uint32_t half_mode;
+		bool operator==(const readback_key &) const = default;
+	};
+
 	bool draw_target_impl(const gpu3d_poly *polys, size_t count, const gpu3d_span *spans, size_t nspans, size_t rowspans,
 		int w, int h, int y0, int y1, int t, const gpu3d_raytrace *rt)
 	{
@@ -199,20 +209,42 @@ private:
 		const uint32_t cs = uint32_t(nspans * sizeof(gpu3d_span)), jb = uint32_t(std::max<size_t>(m_jobpoly.size(), 1) * 4);
 		const uint32_t resb = len * 4, kindb = rows_n * words * 4;
 		const bool tracing = !none && rt && rt->receiver_count;
+		const uint32_t half_mode = tracing ? (rt->reflections_half ? 1u : 0u) | (rt->shadows_half ? 2u : 0u) : 0u;
 		size_t rt_sizes[5] = {}, rt_offsets[5] = {};
+		const bool cacheable = tracing && !to_target && test_repeat == 1;
+		const readback_key cache_key = {w, h, y0, y1, count, nspans, rowspans, half_mode};
+		const void *cache_sources[7] = {};
+		size_t cache_sizes[7] = {};
 		size_t upload_bytes = size_t(pb) + cs + size_t(jb) * 2;
+		if (!to_target && !tracing) m_readback_valid = false;
 		if (tracing) {
 			rt_sizes[0] = count * sizeof(uint32_t);
 			rt_sizes[1] = rt->receiver_count * sizeof(gpu3d_rt_receiver);
 			rt_sizes[2] = rt->batch_count * sizeof(gpu3d_rt_batch);
 			rt_sizes[3] = rt->node_count * sizeof(gpu3d_rt_node);
 			rt_sizes[4] = rt->triangle_count * sizeof(gpu3d_rt_triangle);
+			if (cacheable) {
+				// The downloaded 3D result is independent of the CPU background it is composited over.
+				const void *sources[7] = {polys, spans, rt->receiver_indices, rt->receivers, rt->batches, rt->nodes, rt->triangles};
+				const size_t sizes[7] = {count * sizeof(gpu3d_poly), cs, rt_sizes[0], rt_sizes[1], rt_sizes[2], rt_sizes[3], rt_sizes[4]};
+				bool same = m_readback_valid && m_readback_key == cache_key;
+				for (int i = 0; i < 7; i++) {
+					cache_sources[i] = sources[i]; cache_sizes[i] = sizes[i];
+					same = same && m_readback_inputs[i].size() == sizes[i] &&
+						(!sizes[i] || !memcmp(m_readback_inputs[i].data(), sources[i], sizes[i]));
+				}
+				if (same) return finish_readback(px, w, y0, rows_n, words, resb);
+			}
 			for (int i = 0; i < 5; i++) {
 				rt_offsets[i] = upload_bytes;
 				upload_bytes += rt_sizes[i];
 			}
+			if (!to_target) m_readback_valid = false;
 			if (upload_bytes > UINT32_MAX / 3u * 2u) { fprintf(stderr, "gpu3d sdl_gpu: shadow data exceeds upload limit\n"); return false; }
-			if (!grow(m_rt_indices, m_rt_indices_n, uint32_t(rt_sizes[0]), false) ||
+			// Keep the cache after the indices: SDL_GPU permits only eight read-only buffers.
+			const size_t cache_bytes = half_mode ? size_t((w + 1) / 2) * ((h + 1) / 2) * 4 : 0;
+			if (rt_sizes[0] + cache_bytes > UINT32_MAX / 3u * 2u) { fprintf(stderr, "gpu3d sdl_gpu: ray-tracing cache exceeds buffer limit\n"); return false; }
+			if (!grow(m_rt_indices, m_rt_indices_n, uint32_t(rt_sizes[0] + cache_bytes), true) ||
 				!grow(m_rt_receivers, m_rt_receivers_n, uint32_t(rt_sizes[1]), false) ||
 				!grow(m_rt_batches, m_rt_batches_n, uint32_t(rt_sizes[2]), false) ||
 				!grow(m_rt_nodes, m_rt_nodes_n, uint32_t(rt_sizes[3]), false) ||
@@ -303,6 +335,17 @@ private:
 					dispatch1(c, ns * 8);   // (8 threads a span, gpu3d.hlsl's L)
 					SDL_EndGPUComputePass(c);
 				}
+				if (half_mode) {
+					SDL_GPUStorageBufferReadWriteBinding bw = {}; bw.buffer = m_rt_indices;
+					SDL_GPUComputePass *c = SDL_BeginGPUComputePass(cb, nullptr, 0, &bw, 1);
+					SDL_BindGPUComputePipeline(c, m_rt_half);
+					SDL_GPUBuffer *ro[5] = { m_owner, m_rt_receivers, m_rt_batches, m_rt_nodes, m_rt_triangles };
+					SDL_BindGPUComputeStorageBuffers(c, 0, ro, 5);
+					const uint32_t k[8] = { W, uint32_t(h), uint32_t(y0), uint32_t(y1), uint32_t(count), half_mode, 0, 0 };
+					SDL_PushGPUComputeUniformData(cb, 0, k, sizeof k);
+					SDL_DispatchGPUCompute(c, ((W + 1) / 2 + 7) / 8, ((uint32_t(h) + 1) / 2 + 7) / 8, 1);
+					SDL_EndGPUComputePass(c);
+				}
 				if (!to_target) {
 					SDL_GPUStorageBufferReadWriteBinding bw[2] = {};
 					bw[0].buffer = m_res; bw[1].buffer = m_kind;
@@ -310,8 +353,8 @@ private:
 					SDL_BindGPUComputePipeline(c, tracing ? m_rt_pixels : m_pixels);
 					SDL_GPUBuffer *ro[8] = { m_pbuf, m_owner, m_shade, m_rt_indices, m_rt_receivers, m_rt_batches, m_rt_nodes, m_rt_triangles };
 					SDL_BindGPUComputeStorageBuffers(c, 0, ro, tracing ? 8 : 3);
-					const uint32_t k[4] = { W, uint32_t(y0), rows_n, 0 };
-					SDL_PushGPUComputeUniformData(cb, 0, k, sizeof k);
+					const uint32_t k[8] = { W, uint32_t(y0), rows_n, half_mode, uint32_t(count), 0, 0, 0 };
+					SDL_PushGPUComputeUniformData(cb, 0, k, tracing ? sizeof k : 4 * sizeof(uint32_t));
 					SDL_DispatchGPUCompute(c, (words + 7) / 8, (rows_n + 7) / 8, 1);
 					SDL_EndGPUComputePass(c);
 				}
@@ -327,8 +370,9 @@ private:
 			SDL_BindGPUComputePipeline(c, tracing ? m_rt_target : m_target);
 			SDL_GPUBuffer *ro[8] = { m_pbuf, m_owner, m_shade, m_rt_indices, m_rt_receivers, m_rt_batches, m_rt_nodes, m_rt_triangles };
 			SDL_BindGPUComputeStorageBuffers(c, 0, ro, tracing ? 8 : 3);
-			const uint32_t k[4] = { uint32_t(w), uint32_t(h), none ? 1u : uint32_t(y0), none ? 0u : uint32_t(y1) };
-			SDL_PushGPUComputeUniformData(cb, 0, k, sizeof k);
+			const uint32_t k[8] = { uint32_t(w), uint32_t(h), none ? 1u : uint32_t(y0), none ? 0u : uint32_t(y1),
+				half_mode, uint32_t(count), 0, 0 };
+			SDL_PushGPUComputeUniformData(cb, 0, k, tracing ? sizeof k : 4 * sizeof(uint32_t));
 			SDL_DispatchGPUCompute(c, (uint32_t(w) + 7) / 8, (uint32_t(h) + 7) / 8, 1);
 			SDL_EndGPUComputePass(c);
 			m_fence[target] = SDL_SubmitGPUCommandBufferAndAcquireFence(cb);
@@ -344,15 +388,32 @@ private:
 			SDL_DownloadFromGPUBuffer(cp, &r, &l);
 			SDL_EndGPUCopyPass(cp);
 		}
+		if (cacheable) {
+			m_readback_key = cache_key;
+			for (int i = 0; i < 7; i++) {
+				m_readback_inputs[i].resize(cache_sizes[i]);
+				if (cache_sizes[i]) memcpy(m_readback_inputs[i].data(), cache_sources[i], cache_sizes[i]);
+			}
+		}
 		SDL_GPUFence *fe = SDL_SubmitGPUCommandBufferAndAcquireFence(cb);
 		if (!fe) { fprintf(stderr, "gpu3d sdl_gpu: submit: %s\n", SDL_GetError()); return false; }
 		const bool ok = SDL_WaitForGPUFences(m_dev, true, &fe, 1);
 		SDL_ReleaseGPUFence(m_dev, fe);
 		if (!ok) { fprintf(stderr, "gpu3d sdl_gpu: a picture failed (%s)\n", SDL_GetError()); return false; }
 		if (gpu_ms) *gpu_ms = std::chrono::duration<double, std::milli>(clk::now() - t0).count();
+		m_readback_valid = cacheable;
+		return finish_readback(px, w, y0, rows_n, words, resb);
+	}
+
+	bool finish_readback(uint32_t *px, int w, int y0, uint32_t rows_n, uint32_t words, uint32_t resb)
+	{
 		// the results into the picture, on every core
 		const uint8_t *d = (const uint8_t *)SDL_MapGPUTransferBuffer(m_dev, m_down, false);
-		if (!d) return false;
+		if (!d) {
+			m_readback_valid = false;
+			fprintf(stderr, "gpu3d sdl_gpu: map readback: %s\n", SDL_GetError());
+			return false;
+		}
 		const uint32_t *res = (const uint32_t *)d;
 		const uint32_t *kind = (const uint32_t *)(d + resb);
 		parallel_rows(int(rows_n), [&](int a, int b) {
@@ -418,7 +479,7 @@ private:
 	char m_name[64] = "sdl_gpu";
 	bool m_software = false, m_rt_prepared = false;
 	SDL_GPUComputePipeline *m_clear = nullptr, *m_rows = nullptr, *m_solid = nullptr, *m_shadow = nullptr, *m_pixels = nullptr, *m_target = nullptr;
-	SDL_GPUComputePipeline *m_rt_pixels = nullptr, *m_rt_target = nullptr;
+	SDL_GPUComputePipeline *m_rt_half = nullptr, *m_rt_pixels = nullptr, *m_rt_target = nullptr;
 	std::vector<SDL_GPUTexture *> m_tg;
 	std::vector<SDL_GPUFence *> m_fence;   // each target's last picture
 	int m_tw = 0, m_th = 0;
@@ -429,6 +490,9 @@ private:
 	uint32_t m_rt_indices_n = 0, m_rt_receivers_n = 0, m_rt_batches_n = 0, m_rt_nodes_n = 0, m_rt_triangles_n = 0;
 	SDL_GPUTransferBuffer *m_up = nullptr, *m_down = nullptr;
 	uint32_t m_up_n = 0, m_down_n = 0;
+	readback_key m_readback_key = {};
+	std::vector<uint8_t> m_readback_inputs[7];
+	bool m_readback_valid = false;
 	std::vector<uint32_t> m_jobpoly, m_jobbase;
 };
 

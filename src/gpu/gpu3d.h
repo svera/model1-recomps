@@ -64,6 +64,8 @@ struct gpu3d_raytrace
 	size_t node_count;
 	const gpu3d_rt_triangle *triangles;
 	size_t triangle_count;
+	bool reflections_half = false;
+	bool shadows_half = false;
 };
 
 class gpu3d

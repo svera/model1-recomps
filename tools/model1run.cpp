@@ -62,6 +62,16 @@ int main(int argc, char **argv)
 	int every = argc > 3 ? atoi(argv[3]) : 60;
 	std::string out = argc > 4 ? argv[4] : "build/frames";
 	model1 m(load_regions(dir, title));
+	if (const char *resolution = getenv("M1_RT_REFLECTION_RESOLUTION")) {
+		if (!strcmp(resolution, "full")) m.set_raytrace_reflections_half(false);
+		else if (!strcmp(resolution, "half")) m.set_raytrace_reflections_half(true);
+		else { fprintf(stderr, "M1_RT_REFLECTION_RESOLUTION must be full or half\n"); return 1; }
+	}
+	if (const char *resolution = getenv("M1_RT_SHADOW_RESOLUTION")) {
+		if (!strcmp(resolution, "full")) m.set_raytrace_shadows_half(false);
+		else if (!strcmp(resolution, "half")) m.set_raytrace_shadows_half(true);
+		else { fprintf(stderr, "M1_RT_SHADOW_RESOLUTION must be full or half\n"); return 1; }
+	}
 #if M1_RUN_METAL || M1_RUN_SDLGPU
 	std::unique_ptr<gpu3d> gpu;
 	if (const char *rt_gpu = getenv("M1_RT_GPU"); rt_gpu && !strcmp(rt_gpu, "1")) {

@@ -194,6 +194,14 @@ $(BIN)/model1run-sdlgpu: $(filter-out $(OBJ)/tools/model1run.o,$(MODEL1RUN_OBJS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS) $(SDL_LIBS) $(LAN_LIBS)
 
+$(OBJ)/tests/gpu_raytrace_test.o: CXXFLAGS += $(SDL_CFLAGS)
+$(BIN)/gpu_raytrace_test: $(OBJ)/tests/gpu_raytrace_test.o $(OBJ)/src/machine/model1_raytrace.o $(OBJ)/src/gpu/gpu3d_sdlgpu.o
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(SDL_LIBS)
+test-gpu-raytrace: $(BIN)/gpu_raytrace_test
+	$(BIN)/gpu_raytrace_test
+.PHONY: test-gpu-raytrace
+
 # RmlUi (MIT): the in-game menu. Its core and the SDL backend, built with FreeType.
 RML_SRC = $(wildcard third_party/rmlui/Source/Core/*.cpp third_party/rmlui/Source/Core/*/*.cpp) \
 	third_party/rmlui/Backends/RmlUi_Platform_SDL.cpp third_party/rmlui/Backends/RmlUi_Renderer_SDL.cpp
@@ -308,6 +316,7 @@ test-model1-video: $(BIN)/model1_video_test
 	$(BIN)/model1_video_test
 	$(BIN)/model1_video_test --raytrace-switch
 	$(BIN)/model1_video_test --raytrace-bvh
+	$(BIN)/model1_video_test --raytrace-banner
 	M1_RT_SHADOWS=1 $(BIN)/model1_video_test --raytrace-render
 	M1_RT_SHADOWS=1 M1_RT_GPU=1 $(BIN)/model1_video_test --raytrace-gpu-batches
 .PHONY: test-model1-video

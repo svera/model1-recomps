@@ -13,6 +13,19 @@
 namespace game::vr {
 namespace {
 
+const char *raytrace_quality(const std::optional<bool> &enabled, bool half)
+{
+	return !enabled.value_or(false) ? "Off" : half ? "Half" : "Full";
+}
+
+void change_raytrace_quality(std::optional<bool> &enabled, bool &half, int direction)
+{
+	const int current = !enabled.value_or(false) ? 0 : half ? 1 : 2;
+	const int next = (current + direction + 3) % 3;
+	enabled = next != 0;
+	if (next) half = next == 1;
+}
+
 class local_link final : public local_cabinet_link
 {
 public:
@@ -117,6 +130,14 @@ public:
 			if (it->second == "on" || it->second == "off") reflections = it->second == "on";
 			else fprintf(stderr, "VR: invalid raytrace_reflections '%s'; expected on or off\n", it->second.c_str());
 		}
+		if (const auto it = settings.find("reflection_resolution"); it != settings.end()) {
+			if (it->second == "full" || it->second == "half") reflection_half = it->second == "half";
+			else fprintf(stderr, "VR: invalid reflection_resolution '%s'; expected full or half\n", it->second.c_str());
+		}
+		if (const auto it = settings.find("shadow_resolution"); it != settings.end()) {
+			if (it->second == "full" || it->second == "half") shadow_half = it->second == "half";
+			else fprintf(stderr, "VR: invalid shadow_resolution '%s'; expected full or half\n", it->second.c_str());
+		}
 		if (const auto coins = settings.find("arcade_coins"); coins != settings.end()) {
 			int value;
 			const auto &text = coins->second;
@@ -135,6 +156,8 @@ public:
 			set_lod(ctx->machine, lod);
 			if (raytrace) ctx->machine.set_raytrace_shadows(*raytrace);
 			if (reflections) ctx->machine.set_raytrace_reflections(*reflections);
+			ctx->machine.set_raytrace_reflections_half(reflection_half);
+			ctx->machine.set_raytrace_shadows_half(shadow_half);
 		}
 	}
 
@@ -142,7 +165,9 @@ public:
 	{
 		return {{"draw_distance", extended ? "extended" : "arcade"}, {"lod", lod ? "on" : "off"},
 			{"raytrace_shadows", raytrace.value_or(false) ? "on" : "off"},
-			{"raytrace_reflections", reflections.value_or(false) ? "on" : "off"}};
+			{"raytrace_reflections", reflections.value_or(false) ? "on" : "off"},
+			{"reflection_resolution", reflection_half ? "half" : "full"},
+			{"shadow_resolution", shadow_half ? "half" : "full"}};
 	}
 
 	void save_settings(FILE *f) const override
@@ -151,6 +176,8 @@ public:
 		fprintf(f, "lod = %s\n", lod ? "on" : "off");
 		fprintf(f, "raytrace_shadows = %s\n", raytrace.value_or(false) ? "on" : "off");
 		fprintf(f, "raytrace_reflections = %s\n", reflections.value_or(false) ? "on" : "off");
+		fprintf(f, "reflection_resolution = %s\n", reflection_half ? "half" : "full");
+		fprintf(f, "shadow_resolution = %s\n", shadow_half ? "half" : "full");
 		if (arcade_coin >= 0) fprintf(f, "arcade_coins = %d\n", arcade_coin);
 	}
 
@@ -169,6 +196,8 @@ public:
 		else raytrace = context.machine.rt_shadows_enabled();
 		if (reflections) context.machine.set_raytrace_reflections(*reflections);
 		else reflections = context.machine.rt_reflections_enabled();
+		context.machine.set_raytrace_reflections_half(reflection_half);
+		context.machine.set_raytrace_shadows_half(shadow_half);
 	}
 
 	std::vector<menu_item> display_quality_menu_items() override
@@ -187,18 +216,20 @@ public:
 				set_lod(ctx->machine, lod);
 				ctx->settings_changed();
 			} },
-			{ "Ray-traced shadows", "Experimental per-pixel shadows. Uses the GPU when the 3D renderer supports it; otherwise uses the CPU and can be very slow.",
-			[this] { return raytrace.value_or(false) ? "On" : "Off"; },
-			[this](int) {
-				raytrace = !raytrace.value_or(false);
+			{ "Ray-traced shadows", "Experimental hard shadows. Half traces fewer rays with less detail. Uses the GPU when supported; the CPU fallback can be very slow.",
+			[this] { return raytrace_quality(raytrace, shadow_half); },
+			[this](int d) {
+				change_raytrace_quality(raytrace, shadow_half, d);
 				ctx->machine.set_raytrace_shadows(*raytrace);
+				ctx->machine.set_raytrace_shadows_half(shadow_half);
 				ctx->settings_changed();
 			} },
-			{ "Ray-traced reflections", "Experimental water and car-body reflections. Uses the GPU when supported; the CPU fallback can be very slow.",
-			[this] { return reflections.value_or(false) ? "On" : "Off"; },
-			[this](int) {
-				reflections = !reflections.value_or(false);
+			{ "Ray-traced reflections", "Experimental water and car-body reflections. Half traces fewer rays with less detail. Uses the GPU when supported; the CPU fallback can be very slow.",
+			[this] { return raytrace_quality(reflections, reflection_half); },
+			[this](int d) {
+				change_raytrace_quality(reflections, reflection_half, d);
 				ctx->machine.set_raytrace_reflections(*reflections);
+				ctx->machine.set_raytrace_reflections_half(reflection_half);
 				ctx->settings_changed();
 			} } };
 	}
@@ -466,6 +497,8 @@ private:
 	bool lod = false;
 	std::optional<bool> raytrace;
 	std::optional<bool> reflections;
+	bool reflection_half = false;
+	bool shadow_half = false;
 	bool default_blue_pending = false;
 	camera_cycle cameras;
 	int arcade_coin = -1;

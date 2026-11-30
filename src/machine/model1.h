@@ -830,6 +830,10 @@ public:
 	bool rt_shadows_enabled() const;
 	void set_raytrace_reflections(bool on) { m_rt_reflections_setting = on; }
 	bool rt_reflections_enabled() const;
+	void set_raytrace_reflections_half(bool half) { m_rt_reflections_half = half; }
+	bool rt_reflections_half() const { return m_rt_reflections_half; }
+	void set_raytrace_shadows_half(bool half) { m_rt_shadows_half = half; }
+	bool rt_shadows_half() const { return m_rt_shadows_half; }
 	// The host's renderer is on the 3D's GPU device (SDL's "gpu" renderer): pictures put together in
 	// parts have their 3D drawn straight into its textures (gpu_parts::d3_target), not into frame().
 	void set_gpu3d_target(bool on) { m_g3_target = on; }
@@ -1152,9 +1156,14 @@ private:
 	bool rt_gpu_enabled() const;
 	std::optional<bool> m_rt_shadows_setting;
 	std::optional<bool> m_rt_reflections_setting;
+	bool m_rt_reflections_half = false;
+	bool m_rt_shadows_half = false;
 	glm::vec3 rt_light(view_t *view) const;
 	bool m_rt_collect = false;
 	std::vector<model1_raytrace::triangle> m_rt_triangles;
+	std::vector<model1_raytrace::bvh> m_rt_scenes;
+	size_t m_rt_scene_index = 0;
+	model1_raytrace::bvh &rt_scene(std::optional<model1_raytrace::bvh> &temporary);
 	std::unique_ptr<point_t[]> m_pointdb;
 	point_t *m_pointpt = nullptr;
 	std::unique_ptr<quad_t[]> m_quaddb;

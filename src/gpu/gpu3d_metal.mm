@@ -270,13 +270,17 @@ bool rt_reflection(float3 origin, float3 direction, const device rt_batch &batch
 }
 
 uint rt_colour(uint colour, float2 pixel, const device rt_receiver &receiver, const device rt_batch *batches,
-	const device rt_node *nodes, const device rt_triangle *triangles)
+	const device rt_node *nodes, const device rt_triangle *triangles,
+	bool reuse_reflection, bool reuse_shadow, bool no_shadow, bool no_reflection,
+	thread bool &cached_shadow, thread bool &cached_hit, thread uint &cached_colour)
 {
 	const device rt_batch &batch = batches[receiver.batch];
-	bool shadow_done = !(receiver.flags & 1u), reflection_done = !(receiver.flags & 6u);
-	bool shadowed = false, reflected = false;
-	uint hit_colour = 0;
+	bool shadow_done = !(receiver.flags & 1u) || no_shadow || reuse_shadow;
+	bool reflection_done = !(receiver.flags & 6u) || no_reflection || reuse_reflection;
+	bool shadowed = reuse_shadow && cached_shadow, reflected = reuse_reflection && cached_hit;
+	uint hit_colour = reuse_reflection ? cached_colour : 0;
 	for (int i = 0; i < 2; i++) {
+		if (shadow_done && reflection_done) break;
 		const device rt_face &f = receiver.faces[i];
 		if (!f.inverse_area) continue;
 		const float2 p = pixel - float2(f.screen), a = float2(f.a), b = float2(f.b);
@@ -302,6 +306,9 @@ uint rt_colour(uint colour, float2 pixel, const device rt_receiver &receiver, co
 		}
 		if (shadow_done && reflection_done) break;
 	}
+	cached_shadow = shadowed;
+	cached_hit = reflected;
+	cached_colour = hit_colour;
 	if (shadowed) {
 		uint shaded = colour & 0xff000000u;
 		for (uint shift = 0; shift <= 16; shift += 8)
@@ -319,20 +326,65 @@ uint rt_colour(uint colour, float2 pixel, const device rt_receiver &receiver, co
 	return colour;
 }
 
+kernel void k_rt_half(uint2 g [[thread_position_in_grid]], constant uint4 &k [[buffer(0)]],
+	const device uint *indices [[buffer(2)]], const device rt_receiver *receivers [[buffer(3)]],
+	const device rt_batch *batches [[buffer(4)]], const device rt_node *nodes [[buffer(5)]],
+	const device uint *owner [[buffer(6)]], const device rt_triangle *triangles [[buffer(7)]],
+	device uint *cache [[buffer(10)]])
+{
+	const uint half_w = (k.x + 1) / 2, end_y = k.y + k.z;
+	if (g.x >= half_w || g.y >= (end_y + 1) / 2) return;
+	const uint x = g.x * 2u, y = g.y * 2u;
+	uint result = 0;
+	const uint sample_y = max(y, k.y);
+	if (sample_y < y + 2u && sample_y < end_y) {
+		const uint first = owner[sample_y * k.x + x];
+		const uint index = first ? indices[first - 1] : 0xffffffffu;
+		const uint flags = index != 0xffffffffu ? receivers[index].flags : 0u;
+		const bool sample_reflection = (flags & 6u) && (k.w & 1u);
+		const bool sample_shadow = (flags & 1u) && (k.w & 2u);
+		bool same = true;
+		if (sample_reflection || sample_shadow) {
+			for (uint dy = 0; dy < 2u; dy++) for (uint dx = 0; dx < 2u; dx++) {
+				const uint px = x + dx, py = y + dy;
+				if (px >= k.x || py < k.y || py >= end_y) continue;
+				if (owner[py * k.x + px] != first) same = false;
+			}
+		} else {
+			same = false;
+		}
+		if (same) {
+			bool hit = false, shadowed = false;
+			uint colour = 0;
+			rt_colour(0, float2(x, sample_y) + 0.5f, receivers[index], batches, nodes, triangles,
+				false, false, !sample_shadow, !sample_reflection, shadowed, hit, colour);
+			result = (sample_reflection ? 0x80000000u : 0u) | (hit ? 0x40000000u : 0u) |
+				(sample_shadow ? 0x20000000u : 0u) | (shadowed ? 0x10000000u : 0u) | (colour & 0x00ffffffu);
+		}
+	}
+	cache[g.y * half_w + g.x] = result;
+}
+
 kernel void k_rt_pixels(uint2 g [[thread_position_in_grid]], constant uint4 &k [[buffer(0)]],
 	const device poly *polys [[buffer(1)]], const device uint *indices [[buffer(2)]],
 	const device rt_receiver *receivers [[buffer(3)]], const device rt_batch *batches [[buffer(4)]],
 	const device rt_node *nodes [[buffer(5)]], const device uint *owner [[buffer(6)]],
 	const device rt_triangle *triangles [[buffer(7)]], const device uint *shade [[buffer(8)]],
-	device uint *px [[buffer(9)]])
+	device uint *px [[buffer(9)]], const device uint *cache [[buffer(10)]])
 {
 	if (g.x >= k.x || g.y >= k.z) return;
 	const uint y = g.y + k.y, at = y * k.x + g.x;
 	const uint o = owner[at], s = shade[at];
 	if (!o && s == 0xffffffffu) return;
 	uint c = o ? polys[o - 1].colour : px[at];
-	if (o && indices[o - 1] != 0xffffffffu)
-		c = rt_colour(c, float2(g.x, y) + 0.5f, receivers[indices[o - 1]], batches, nodes, triangles);
+	if (o && indices[o - 1] != 0xffffffffu) {
+		const uint cached = k.w ? cache[(y / 2) * ((k.x + 1) / 2) + g.x / 2] : 0;
+		bool hit = (cached & 0x40000000u) != 0;
+		bool shadowed = (cached & 0x10000000u) != 0;
+		uint colour = cached & 0x00ffffffu;
+		c = rt_colour(c, float2(g.x, y) + 0.5f, receivers[indices[o - 1]], batches, nodes, triangles,
+			(cached & 0x80000000u) != 0, (cached & 0x20000000u) != 0, false, false, shadowed, hit, colour);
+	}
 	if (s != 0xffffffffu) {
 		const uint h = (polys[s].colour >> 1) & 0x7f7f7fu;
 		c = (!o && c == KEY) ? (SHADOW_KEY | h) : (MOIRE_MARK | (((c >> 1) & 0x7f7f7fu) + h));
@@ -394,8 +446,10 @@ public:
 				if (lib) {
 					id<MTLFunction> f = [lib newFunctionWithName:@"k_rt_pixels"];
 					if (f) m_k_rt_pixels = [m_dev newComputePipelineStateWithFunction:f error:&err];
+					f = [lib newFunctionWithName:@"k_rt_half"];
+					if (f) m_k_rt_half = [m_dev newComputePipelineStateWithFunction:f error:&err];
 				}
-				if (!m_k_rt_pixels) fprintf(stderr, "gpu3d metal: ray-tracing shader: %s\n", err ? err.localizedDescription.UTF8String : "?");
+				if (!m_k_rt_pixels || !m_k_rt_half) fprintf(stderr, "gpu3d metal: ray-tracing shader: %s\n", err ? err.localizedDescription.UTF8String : "?");
 			}
 		}
 		return supports_raytrace_shadows();
@@ -455,11 +509,14 @@ private:
 		if (!put(m_pbuf, polys, count * sizeof(gpu3d_poly)) || !put(m_sbuf, nullptr, (nspans + rowspans) * sizeof(gpu3d_span))
 			|| !put(m_jp, m_jobpoly.data(), m_jobpoly.size() * 4) || !put(m_jb, m_jobbase.data(), m_jobbase.size() * 4)) return false;
 		const bool tracing = rt && rt->receiver_count;
+		const uint32_t half_mode = tracing ? (rt->reflections_half ? 1u : 0u) | (rt->shadows_half ? 2u : 0u) : 0u;
+		if (half_mode && !m_k_rt_half) return false;
 		if (tracing && (!put(m_rt_indices, rt->receiver_indices, count * sizeof(uint32_t)) ||
 			!put(m_rt_receivers, rt->receivers, rt->receiver_count * sizeof(gpu3d_rt_receiver)) ||
 			!put(m_rt_batches, rt->batches, rt->batch_count * sizeof(gpu3d_rt_batch)) ||
 			!put(m_rt_nodes, rt->nodes, rt->node_count * sizeof(gpu3d_rt_node)) ||
-			!put(m_rt_triangles, rt->triangles, rt->triangle_count * sizeof(gpu3d_rt_triangle)))) return false;
+			!put(m_rt_triangles, rt->triangles, rt->triangle_count * sizeof(gpu3d_rt_triangle)) ||
+			!put(m_rt_cache, nullptr, half_mode ? size_t((w + 1) / 2) * ((h + 1) / 2) * 4 : 16))) return false;
 		if (spans) memcpy(m_sbuf.contents, spans, nspans * sizeof(gpu3d_span));
 		const auto t0 = std::chrono::steady_clock::now();
 		id<MTLCommandBuffer> cb = [m_queue commandBuffer];
@@ -509,7 +566,8 @@ private:
 					[ce setBuffer:m_shade offset:0 atIndex:8];
 					[ce setBuffer:m_pxbuf offset:0 atIndex:9];
 				}
-				const uint32_t k[4] = { W, uint32_t(y0), uint32_t(y1 - y0 + 1), 0 };
+				const uint32_t k[4] = { W, uint32_t(y0), uint32_t(y1 - y0 + 1),
+					half_mode };
 				id<MTLComputePipelineState> pixels = tracing ? m_k_rt_pixels : m_k_pixels;
 				if (tracing) {
 					[ce setBuffer:m_rt_indices offset:0 atIndex:2];
@@ -517,9 +575,18 @@ private:
 					[ce setBuffer:m_rt_batches offset:0 atIndex:4];
 					[ce setBuffer:m_rt_nodes offset:0 atIndex:5];
 					[ce setBuffer:m_rt_triangles offset:0 atIndex:7];
+					[ce setBuffer:m_rt_cache offset:0 atIndex:10];
+				}
+				[ce setBytes:k length:sizeof k atIndex:0];
+				if (k[3]) {
+					[ce setComputePipelineState:m_k_rt_half];
+					const NSUInteger tw = m_k_rt_half.threadExecutionWidth;
+					const NSUInteger th = std::max<NSUInteger>(1, m_k_rt_half.maxTotalThreadsPerThreadgroup / tw);
+					[ce dispatchThreadgroups:MTLSizeMake(((W + 1) / 2 + tw - 1) / tw,
+						((uint32_t(y1) + 2) / 2 + th - 1) / th, 1) threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+					[ce memoryBarrierWithScope:MTLBarrierScopeBuffers];
 				}
 				[ce setComputePipelineState:pixels];
-				[ce setBytes:k length:sizeof k atIndex:0];
 				const NSUInteger tw = pixels.threadExecutionWidth, th = std::max<NSUInteger>(1, pixels.maxTotalThreadsPerThreadgroup / tw);
 				[ce dispatchThreadgroups:MTLSizeMake((W + tw - 1) / tw, (k[2] + th - 1) / th, 1) threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
 			}
@@ -548,11 +615,11 @@ private:
 	id<MTLDevice> m_dev;
 	id<MTLCommandQueue> m_queue = nil;
 	id<MTLComputePipelineState> m_k_rows = nil, m_k_solid = nil, m_k_shadow = nil, m_k_pixels = nil;
-	id<MTLComputePipelineState> m_k_rt_pixels = nil;
+	id<MTLComputePipelineState> m_k_rt_pixels = nil, m_k_rt_half = nil;
 	MTLCompileOptions *m_compile_options = nil;
 	bool m_rt_prepared = false;
 	id<MTLBuffer> m_pxbuf = nil, m_owner = nil, m_shade = nil, m_depth = nil, m_pbuf = nil, m_sbuf = nil, m_jp = nil, m_jb = nil;
-	id<MTLBuffer> m_rt_indices = nil, m_rt_receivers = nil, m_rt_batches = nil, m_rt_nodes = nil, m_rt_triangles = nil;
+	id<MTLBuffer> m_rt_indices = nil, m_rt_receivers = nil, m_rt_batches = nil, m_rt_nodes = nil, m_rt_triangles = nil, m_rt_cache = nil;
 	void *m_px = nullptr;
 	size_t m_px_bytes = 0;
 	std::vector<uint32_t> m_jobpoly, m_jobbase;
