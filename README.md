@@ -24,8 +24,9 @@ Every game includes:
 
 - Sharper graphics, with widescreen and ultrawide views (up to 32:9) that don't stretch the HUD.
 - **Display:** **Picture** has screen shape, frame rate, fullscreen and free camera; **Quality**
-  has render scale, antialiasing, LOD, draw distance and background filtering; **Screen filter
+  has render scale, antialiasing, LOD and draw distance; **Screen filter
   and colours** has screen filters, CRT colours, brightness and gamma.
+- **Display > Screen filter and colours > CRT colours / Brightness / Gamma:** adjust the picture's colours and tones without changing the menus. These require SDL's GPU renderer (Metal on macOS, Vulkan or Direct3D 12 elsewhere); unsupported renderers show “not with this renderer”. Defaults leave the original picture unchanged.
 - **Display > Quality > LOD:** Off (default) keeps the most detailed models at every distance; On restores
   the arcade's simpler distant models.
 - **Display > Quality > Draw distance:** Full (default) draws beyond the arcade's original limits; Arcade
@@ -145,11 +146,19 @@ automatically migrate to Standard. Saved Linear settings remain Arcade.
 
 ### Game-specific settings
 
-- **Display:** adjust antialiasing and background filtering.
-- **Display > Screen filter and colours > CRT colours / Brightness / Gamma:** adjust the picture's colours and tones without changing the menus. These require SDL's GPU renderer (Metal on macOS, Vulkan or Direct3D 12 elsewhere); unsupported renderers show “not with this renderer”. Defaults leave the original picture unchanged.
+- **Display > Quality > Ray-traced shadows:** experimental hard shadows, Off by default. Choose Half or Full to enable; Half trades detail for fewer shadow rays. Uses the GPU when the selected 3D renderer supports it; otherwise the CPU path can be very slow. See [how it was made](docs/HOW-IT-WAS-MADE.md#virtua-racing-ray-traced-shadows) for limitations.
+- **Display > Quality > Ray-traced reflections:** experimental reflections on Beginner and Expert water and car paint, Off by default. Choose Half or Full to enable; Half trades detail for fewer reflection rays. GPU tracing is preferred; CPU fallback can be very slow. See [how it was made](docs/HOW-IT-WAS-MADE.md#virtua-racing-ray-traced-reflections) for limitations.
 - **Game:** choose your car color, language, course, and difficulty.
   With two players, Language is directly under Game and applies to both players
   and the Live Monitor. Player submenus keep car color, difficulty and service settings.
+
+### Ray tracing comparison
+
+Beginner's bridge with ray-traced shadows and reflections disabled and enabled.
+
+| RT shadows and reflections off | RT shadows and reflections on |
+| --- | --- |
+| <img src="assets/games/vr/screenshots/ray-tracing-off.png" alt="Beginner bridge with ray tracing off: no bridge shadows on the road or reflections on the water" width="450"> | <img src="assets/games/vr/screenshots/ray-tracing-on.png" alt="Beginner bridge with ray tracing on: bridge shadows across the road and reflections on the water" width="450"> |
 
 ### Local multiplayer
 

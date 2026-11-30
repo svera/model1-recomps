@@ -44,6 +44,31 @@ enum gpu3d_flag : uint32_t
 };
 struct gpu3d_span { uint32_t poly; int32_t y, xa, xb; };   // pixels xa..xb of row y (none: xa > xb)
 
+struct gpu3d_rt_face
+{
+	float points[3][3], screen[2], a[2], b[2], normal[3], inverse_area;
+};
+enum gpu3d_rt_flags : uint32_t { RT_SHADOW = 1, RT_WATER = 2, RT_CAR = 4 };
+struct gpu3d_rt_receiver { gpu3d_rt_face faces[2]; uint32_t source, batch, flags; };
+struct gpu3d_rt_node { float minimum[3], maximum[3]; uint32_t first, count, left, right; };
+enum gpu3d_rt_material : uint32_t { RT_SINGLE_SIDED = 1u << 24 };
+struct gpu3d_rt_triangle { float a[3], b[3], c[3]; uint32_t source, colour; }; // RGB plus RT_SINGLE_SIDED
+struct gpu3d_rt_batch { float light[3]; uint32_t node_base, triangle_base, node_count; };
+struct gpu3d_raytrace
+{
+	const uint32_t *receiver_indices;
+	const gpu3d_rt_receiver *receivers;
+	size_t receiver_count;
+	const gpu3d_rt_batch *batches;
+	size_t batch_count;
+	const gpu3d_rt_node *nodes;
+	size_t node_count;
+	const gpu3d_rt_triangle *triangles;
+	size_t triangle_count;
+	bool reflections_half = false;
+	bool shadows_half = false;
+};
+
 class gpu3d
 {
 public:
@@ -56,6 +81,10 @@ public:
 	// the picture as it was (the caller draws it).
 	virtual bool draw(const gpu3d_poly *polys, size_t count, const gpu3d_span *spans, size_t nspans, size_t rowspans,
 		uint32_t *px, size_t bytes, int w, int h, int y0, int y1, double *gpu_ms = nullptr) = 0;
+	virtual bool supports_raytrace_shadows() const { return false; }
+	virtual bool prepare_raytrace_shadows() { return supports_raytrace_shadows(); }
+	virtual bool draw_raytrace(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
+		uint32_t *, size_t, int, int, int, int, const gpu3d_raytrace &, double *) { return false; }
 	int test_repeat = 1;   // tests: each picture's passes run n times (a slow GPU)
 
 	// Into a texture of the host's renderer instead (SDL_GPU on the renderer's own device): nothing
@@ -71,6 +100,9 @@ public:
 	virtual bool draw_target(const gpu3d_poly *polys, size_t count, const gpu3d_span *spans, size_t nspans, size_t rowspans,
 		int w, int h, int y0, int y1, int t)
 	{ (void)polys; (void)count; (void)spans; (void)nspans; (void)rowspans; (void)w; (void)h; (void)y0; (void)y1; (void)t; return false; }
+	virtual bool supports_raytrace_targets() const { return false; }
+	virtual bool draw_raytrace_target(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
+		int, int, int, int, int, const gpu3d_raytrace &) { return false; }
 };
 
 // Metal (gpu3d_metal.mm, Apple only): on `mtl_device` (an id<MTLDevice>), the system's default when

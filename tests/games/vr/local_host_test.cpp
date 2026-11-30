@@ -5,6 +5,7 @@
 #include "../../../src/host/regions.h"
 #include "../../../src/rt/native.h"
 #include "../../../src/host/cabinet_display.h"
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 
@@ -106,8 +107,95 @@ int main(int argc, char **argv)
 	bool pc_mode = true;
 	host_context context{.machine = machine, .pc_mode = pc_mode};
 	bool runtime_reset = false;
+	int settings_changes = 0;
+	context.settings_changed = [&] { ++settings_changes; };
 	context.restart_cpu_runtime = [&] { runtime_reset = true; };
 	host->start(context);
+	auto quality = host->display_quality_menu_items();
+	auto shadow = std::find_if(quality.begin(), quality.end(), [](const menu_item &item) { return item.label == "Ray-traced shadows"; });
+	auto reflection = std::find_if(quality.begin(), quality.end(), [](const menu_item &item) { return item.label == "Ray-traced reflections"; });
+	assert(std::none_of(quality.begin(), quality.end(), [](const menu_item &item) {
+		return item.label == "Shadow resolution" || item.label == "Reflection resolution" || item.label == "Adaptive ray sampling";
+	}));
+	assert(host->shared_display_settings().count("raytrace_adaptive") == 0);
+	assert(shadow != quality.end() && shadow->value() == "Off" && !machine.rt_shadows_enabled());
+	assert(reflection != quality.end() && reflection->value() == "Off" && !machine.rt_reflections_enabled());
+	shadow->change(1);
+	assert(shadow->value() == "Half" && machine.rt_shadows_enabled() && machine.rt_shadows_half() &&
+		!machine.rt_reflections_enabled() && settings_changes == 1);
+	assert(host->shared_display_settings().at("raytrace_shadows") == "on");
+	assert(host->shared_display_settings().at("shadow_resolution") == "half");
+	shadow->change(1);
+	assert(shadow->value() == "Full" && machine.rt_shadows_enabled() && !machine.rt_shadows_half());
+	shadow->change(1);
+	assert(shadow->value() == "Off" && !machine.rt_shadows_enabled());
+	shadow->change(-1);
+	assert(shadow->value() == "Full" && machine.rt_shadows_enabled() && !machine.rt_shadows_half());
+	shadow->change(-1);
+	assert(shadow->value() == "Half" && machine.rt_shadows_enabled() && machine.rt_shadows_half());
+	shadow->change(-1);
+	assert(shadow->value() == "Off" && !machine.rt_shadows_enabled() && settings_changes == 6);
+	reflection->change(-1);
+	assert(reflection->value() == "Full" && machine.rt_reflections_enabled() && !machine.rt_reflections_half());
+	reflection->change(-1);
+	assert(reflection->value() == "Half" && machine.rt_reflections_enabled() && machine.rt_reflections_half() &&
+		!machine.rt_shadows_enabled() && settings_changes == 8);
+	reflection->change(-1);
+	assert(reflection->value() == "Off" && !machine.rt_reflections_enabled());
+	reflection->change(1);
+	assert(reflection->value() == "Half" && machine.rt_reflections_enabled() && machine.rt_reflections_half());
+	reflection->change(1);
+	assert(reflection->value() == "Full" && machine.rt_reflections_enabled() && !machine.rt_reflections_half());
+	reflection->change(1);
+	assert(reflection->value() == "Off" && !machine.rt_reflections_enabled() && settings_changes == 12);
+	host->load_settings({{"raytrace_shadows", "on"}, {"shadow_resolution", "half"},
+		{"raytrace_reflections", "on"}, {"reflection_resolution", "full"}});
+	assert(shadow->value() == "Half" && machine.rt_shadows_enabled() && machine.rt_shadows_half());
+	assert(reflection->value() == "Full" && machine.rt_reflections_enabled() && !machine.rt_reflections_half());
+	host->load_settings({{"shadow_resolution", "invalid"}, {"reflection_resolution", "invalid"}});
+	assert(shadow->value() == "Half" && reflection->value() == "Full");
+	reflection->change(-1);
+	assert(reflection->value() == "Half" && machine.rt_reflections_half() && machine.rt_shadows_half());
+	assert(host->shared_display_settings().at("raytrace_reflections") == "on");
+	assert(host->shared_display_settings().at("reflection_resolution") == "half");
+	FILE *saved = tmpfile();
+	assert(saved);
+	host->save_settings(saved);
+	rewind(saved);
+	bool shadow_saved_on = false, reflection_saved_on = false;
+	bool resolution_saved_half = false, shadow_resolution_saved_half = false;
+	char line[128];
+	while (fgets(line, sizeof line, saved))
+		if (std::string(line) == "raytrace_shadows = on\n") shadow_saved_on = true;
+		else if (std::string(line) == "raytrace_reflections = on\n") reflection_saved_on = true;
+		else if (std::string(line) == "reflection_resolution = half\n") resolution_saved_half = true;
+		else if (std::string(line) == "shadow_resolution = half\n") shadow_resolution_saved_half = true;
+	fclose(saved);
+	assert(shadow_saved_on && reflection_saved_on && resolution_saved_half && shadow_resolution_saved_half);
+	host->load_settings({{"raytrace_shadows", "off"}});
+	assert(shadow->value() == "Off" && !machine.rt_shadows_enabled());
+	host->load_settings({{"raytrace_shadows", "on"}});
+	assert(shadow->value() == "Half" && machine.rt_shadows_enabled());
+	host->load_settings({{"raytrace_reflections", "off"}});
+	assert(reflection->value() == "Off" && !machine.rt_reflections_enabled());
+	host->load_settings({{"raytrace_reflections", "on"}});
+	assert(reflection->value() == "Half" && machine.rt_reflections_enabled());
+	auto restored = make_game_host();
+	restored->load_settings({{"raytrace_shadows", "on"}, {"raytrace_reflections", "on"}});
+	auto old_quality = restored->display_quality_menu_items();
+	auto old_shadow = std::find_if(old_quality.begin(), old_quality.end(), [](const menu_item &item) { return item.label == "Ray-traced shadows"; });
+	auto old_reflection = std::find_if(old_quality.begin(), old_quality.end(), [](const menu_item &item) { return item.label == "Ray-traced reflections"; });
+	assert(old_shadow != old_quality.end() && old_shadow->value() == "Full");
+	assert(old_reflection != old_quality.end() && old_reflection->value() == "Full");
+	restored->load_settings(host->shared_display_settings());
+	model1::regions restored_regions;
+	restored_regions.title = game::vr::ID;
+	restored_regions.maincpu.resize(0x1000000);
+	model1 restored_machine(std::move(restored_regions));
+	host_context restored_context{.machine = restored_machine, .pc_mode = pc_mode};
+	restored->start(restored_context);
+	assert(restored_machine.rt_shadows_enabled() && restored_machine.rt_reflections_enabled() &&
+		restored_machine.rt_reflections_half() && restored_machine.rt_shadows_half());
 	for (int port : {1, 2}) {
 		std::fill(std::begin(machine.m_inputs), std::end(machine.m_inputs), uint8_t(0xff));
 		machine.m_inputs[port] &= uint8_t(~game::vr::CAMERA_REAR_INPUT);

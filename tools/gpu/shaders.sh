@@ -13,7 +13,7 @@ set -e
 cd "$(dirname "$0")/../.."
 OUT=build/shaders
 mkdir -p $OUT
-KERNELS="clear rows solid shadow pixels target"
+KERNELS="clear rows solid shadow pixels target rt_half rt_pixels rt_target"
 FLAGS="-T cs_6_0 -E main -HV 2021 -O3"
 PS_FLAGS="-T ps_6_0 -E main -HV 2021 -O3"   # (-Gis, IEEE strictness, for DXIL: SPIR-V's would need Vulkan 1.2; `precise` does it there)
 if [ -n "$NO_DXC" ]; then

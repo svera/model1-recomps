@@ -10,10 +10,15 @@
 #include <array>
 #include "../src/host/scene_sync.h"
 #include "../src/rt/rec_rt.h"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <csignal>
 #include <cstdlib>
+#include <numeric>
+#if M1_RUN_SDLGPU
+#include <SDL3/SDL.h>
+#endif
 
 static uint32_t g_ring[256];
 static unsigned g_ring_pos;
@@ -57,6 +62,45 @@ int main(int argc, char **argv)
 	int every = argc > 3 ? atoi(argv[3]) : 60;
 	std::string out = argc > 4 ? argv[4] : "build/frames";
 	model1 m(load_regions(dir, title));
+	if (const char *resolution = getenv("M1_RT_REFLECTION_RESOLUTION")) {
+		if (!strcmp(resolution, "full")) m.set_raytrace_reflections_half(false);
+		else if (!strcmp(resolution, "half")) m.set_raytrace_reflections_half(true);
+		else { fprintf(stderr, "M1_RT_REFLECTION_RESOLUTION must be full or half\n"); return 1; }
+	}
+	if (const char *resolution = getenv("M1_RT_SHADOW_RESOLUTION")) {
+		if (!strcmp(resolution, "full")) m.set_raytrace_shadows_half(false);
+		else if (!strcmp(resolution, "half")) m.set_raytrace_shadows_half(true);
+		else { fprintf(stderr, "M1_RT_SHADOW_RESOLUTION must be full or half\n"); return 1; }
+	}
+#if M1_RUN_METAL || M1_RUN_SDLGPU
+	std::unique_ptr<gpu3d> gpu;
+	if (const char *rt_gpu = getenv("M1_RT_GPU"); rt_gpu && !strcmp(rt_gpu, "1")) {
+		const char *shadows = getenv("M1_RT_SHADOWS");
+		const char *reflections = getenv("M1_RT_REFLECTIONS");
+		if ((!shadows || strcmp(shadows, "1")) && (!reflections || strcmp(reflections, "1"))) {
+			fprintf(stderr, "M1_RT_GPU requires M1_RT_SHADOWS=1 or M1_RT_REFLECTIONS=1\n");
+			return 1;
+		}
+		if (title != game::id{"vr"}) {
+			fprintf(stderr, "M1_RT_GPU requires --game vr\n");
+			return 1;
+		}
+#if M1_RUN_METAL
+		gpu = gpu3d_create_metal();
+#else
+		if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "M1_RT_GPU: SDL initialization failed: %s\n", SDL_GetError()); return 1; }
+		gpu = gpu3d_create_sdlgpu();
+#endif
+		if (!gpu) { fprintf(stderr, "M1_RT_GPU: GPU initialization failed\n"); return 1; }
+		m.set_gpu3d(gpu.get());
+		m.set_gpu3d_on(true);
+	}
+#else
+	if (const char *rt_gpu = getenv("M1_RT_GPU"); rt_gpu && !strcmp(rt_gpu, "1")) {
+		fprintf(stderr, "M1_RT_GPU: use model1run-sdlgpu or model1run-metal\n");
+		return 1;
+	}
+#endif
 	const std::unique_ptr<tool_game> game_part = make_tool_game(title, m);
 	const auto &io = game::get_io_profile(title);
 	std::array<bool, 8> pinned{};   // analog channels set here, which the scripted play leaves alone
@@ -147,6 +191,8 @@ int main(int argc, char **argv)
 		play = game::make_auto_play(title, opt.scenario, getenv("M1_SEED") ? uint32_t(atoi(getenv("M1_SEED"))) : 12345, false);
 		if (!play) { fprintf(stderr, "%s has no scenario \"%s\"\n", game::get(title).display_name.data(), opt.scenario.c_str()); return 2; }
 	}
+	const bool profile_frames = getenv("M1_PROFILE_FRAMES") != nullptr;
+	std::vector<double> frame_times;
 	for (int f = 1; f <= frames; f++) {
 		if (play) {
 			const game::script_inputs in = play->frame(f, m);
@@ -157,8 +203,11 @@ int main(int argc, char **argv)
 				}
 			for (int p = 0; p < 3; p++) m.m_inputs[p] = uint8_t(~in.pressed[p]);
 		}
-		m.run_frame();
 		const bool keep = in_clip(f);
+		const auto frame_start = profile_frames && keep ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+		m.run_frame();
+		if (profile_frames && keep)
+			frame_times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frame_start).count());
 		const size_t npx = size_t(m.frame_w()) * m.frame_h();
 		const bool was_holding = sync.holding();
 		const bool showing = sync.show(m);
@@ -185,6 +234,14 @@ int main(int argc, char **argv)
 		}
 	}
 	if (raw) fclose(raw);
+	if (profile_frames) {
+		if (frame_times.empty()) { fprintf(stderr, "M1_PROFILE_FRAMES: no frames in the selected clips\n"); return 1; }
+		const double mean = std::accumulate(frame_times.begin(), frame_times.end(), 0.0) / frame_times.size();
+		std::sort(frame_times.begin(), frame_times.end());
+		const auto percentile = [&](size_t percent) { return frame_times[(frame_times.size() * percent + 99) / 100 - 1]; };
+		fprintf(stderr, "run_frame: %zu frames, mean %.3f ms, p50 %.3f ms, p95 %.3f ms\n",
+			frame_times.size(), mean, percentile(50), percentile(95));
+	}
 	if (wav) {
 		FILE *w = fopen(wav, "wb");
 		uint32_t n = uint32_t(audio.size() * 2), rate = m1audio::OUT_RATE;
