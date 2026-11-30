@@ -20,6 +20,7 @@ struct triangle
 	glm::vec3 a, b, c;
 	uint32_t source;
 	uint32_t color = 0;
+	bool single_sided = false;
 };
 
 struct hit

@@ -214,7 +214,13 @@ bool rt_reflection(float3 origin, float3 direction, uint batch_at, uint source, 
 					closest = distance;
 					closest_leaf = first;
 					closest_triangle = i;
-					colour = triangles.Load(triangle_at + 40u);
+					const uint material = triangles.Load(triangle_at + 40u);
+					const float3 a = asfloat(triangles.Load3(triangle_at));
+					const float3 b = asfloat(triangles.Load3(triangle_at + 12u));
+					const float3 c = asfloat(triangles.Load3(triangle_at + 24u));
+					const bool underside = (material & 0x01000000u) &&
+						dot(cross(b - a, c - a), direction) > 0.0f;
+					colour = underside ? 0x202020u : material & 0x00ffffffu;
 					found = true;
 				}
 			}

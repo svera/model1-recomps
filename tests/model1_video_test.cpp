@@ -287,6 +287,27 @@ struct model1_video_test
 		assert(reflected_triangles.size() == 2);
 		for (const auto &t : reflected_triangles)
 			assert(t.colour == (t.source == 11 ? 0x112233u : 0xaabbccu));
+		const std::array deck_triangles{
+			model1_raytrace::triangle{{-1, -1, 2}, {1, -1, 2}, {0, 1, 2}, 1, 0xabcdef, true},
+			model1_raytrace::triangle{{-1, -1, 4}, {1, -1, 4}, {0, 1, 4}, 2, 0xff0000}
+		};
+		model1_raytrace::bvh deck(deck_triangles);
+		auto underside = deck.nearest({0, 0, 0}, {0, 0, 1}, UINT32_MAX);
+		assert(underside && underside->source == 1 && underside->color == 0x202020);
+		auto top = deck.nearest({0, 0, 3}, {0, 0, -1}, UINT32_MAX);
+		assert(top && top->source == 1 && top->color == 0xabcdef);
+		assert(deck.occluded({0, 0, 0}, {0, 0, 1}, UINT32_MAX));
+		auto two_sided = deck_triangles;
+		two_sided[0].single_sided = false;
+		assert(deck.update(two_sided));
+		underside = deck.nearest({0, 0, 0}, {0, 0, 1}, UINT32_MAX);
+		assert(underside && underside->color == 0xabcdef);
+		assert(deck.update(deck_triangles));
+		reflected_nodes.clear();
+		reflected_triangles.clear();
+		deck.append_gpu(reflected_nodes, reflected_triangles);
+		for (const auto &t : reflected_triangles)
+			assert(t.colour == (t.source == 1 ? 0xabcdefu | RT_SINGLE_SIDED : 0xff0000u));
 		std::vector<model1_raytrace::triangle> layers;
 		for (uint32_t z = 1; z <= 64; z++)
 			layers.push_back({{-1, -1, float(z)}, {1, -1, float(z)}, {0, 1, float(z)}, z, z * 3});
@@ -779,6 +800,19 @@ struct model1_video_test
 		push(first + 1, faces, true);
 		assert(m.m_rt_triangles.size() == faces * 2);
 		assert(m.m_quaddb[100].rt_source == 100);
+		assert(std::none_of(m.m_rt_triangles.begin(), m.m_rt_triangles.end(),
+			[](const auto &t) { return t.single_sided; }));
+		const uint32_t single_sided_flags = flags & ~0x4000u;
+		std::memcpy(m.m_regions.polygons.data() + (unrelated + 6) * sizeof(uint32_t),
+			&single_sided_flags, sizeof single_sided_flags);
+		m.m_pointpt = m.m_pointdb.get();
+		m.m_quadpt = m.m_quaddb.get();
+		m.m_rt_triangles.clear();
+		float depth = 0;
+		m.push_object(0x40000, unrelated, faces, depth);
+		assert(m.m_rt_triangles.size() == faces * 2);
+		assert(m.m_rt_triangles[0].single_sided && m.m_rt_triangles[1].single_sided);
+		assert(!m.m_rt_triangles[2].single_sided);
 	}
 
 	static void raytrace_banners_rom(const char *dir)

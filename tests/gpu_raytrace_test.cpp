@@ -47,6 +47,10 @@ int main()
 		{{-10, -10, -1}, {10, -10, -1}, {0, 10, -1}, 2, 0xabcdef},
 		{{-10, -10, -1}, {10, -10, -1}, {0, 10, -1}, 2, 0x778899},
 		{{-10, -10, -3}, {10, -10, -3}, {0, 10, -3}, 3, 0x456789},
+		{{-60, -10, -1}, {-50, 10, -1}, {-40, -10, -1}, 4, 0xabcdef, true},
+		{{-60, -10, -3}, {-40, -10, -3}, {-50, 10, -3}, 5, 0xff0000},
+		{{-90, -10, -1}, {-70, -10, -1}, {-80, 10, -1}, 6, 0xabcdef, true},
+		{{-120, -10, -1}, {-110, 10, -1}, {-100, -10, -1}, 7, 0xabcdef},
 	};
 	for (uint32_t i = 0; i < 8193; i++) {
 		const float x = 30 + float(i % 128) * 3, y = float(i / 128) * 3;
@@ -78,7 +82,9 @@ int main()
 	std::array<gpu3d_rt_batch, count> batches{};
 	std::array<uint32_t, count> expected{};
 	for (uint32_t i = 0; i < count; i++) {
-		const glm::vec3 origin = i < 8 ? glm::vec3{0, 0, 1} : glm::vec3{48 + float(i % 5), float(i % 3) * 0.25f, 1};
+		const glm::vec3 origin = i < 8 ? glm::vec3{0, 0, 1} :
+			i >= 29 ? glm::vec3{-110 + float(i - 29) * 30, 0, 1} :
+			glm::vec3{48 + float(i % 5), float(i % 3) * 0.25f, 1};
 		const glm::vec3 normal = i < 8 ? normals[i] : glm::normalize(glm::normalize(origin) - glm::vec3{0, 0, -1});
 		const glm::vec3 light = i < 8 ? lights[i] :
 			glm::vec3{i % 2 ? 5e-9f : -5e-9f, 0, 1};
@@ -111,6 +117,9 @@ int main()
 	require((expected[1] & 0xf0000000u) == 0xe0000000u, "fixture: ignored shadow caster");
 	require(expected[2] == 0xf0456789u, "fixture: ignored nearest reflection");
 	require((expected[5] & 0x40000000u) == 0, "fixture: reflection miss");
+	require((expected[29] & 0x00ffffffu) == 0xabcdef, "fixture: two-sided back material");
+	require((expected[30] & 0x00ffffffu) == 0xabcdef, "fixture: single-sided front material");
+	require((expected[31] & 0x00ffffffu) == 0x202020, "fixture: opaque single-sided underside");
 
 	const void *data[] = {owners.data(), receivers.data(), batches.data(), nodes.data(), gpu_triangles.data(), indices.data()};
 	const uint32_t sizes[] = {sizeof owners, sizeof receivers, sizeof batches, uint32_t(nodes.size() * sizeof nodes[0]),

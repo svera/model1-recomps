@@ -1945,8 +1945,9 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 				else if (car_body && model1_raytrace::vr_car_paint(rt_pen, body_paint))
 					cquad.rt_reflection = RT_CAR;
 			}
-			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour});
-			m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour});
+			const bool single_sided = !(flags & 0x00004000);
+			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided});
+			m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour, single_sided});
 		}
 
 		if (!(flags & 0x00004000) && view_determinant(old_p1, old_p0, p0) > 0)

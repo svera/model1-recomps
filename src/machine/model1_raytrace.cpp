@@ -275,8 +275,11 @@ std::optional<hit> bvh::nearest(glm::vec3 origin, glm::vec3 direction, uint32_t 
 				const triangle &t = m_triangles[m_order[i]];
 				float distance;
 				if (t.source != ignore_source && hit_triangle(origin, direction, t, &distance) &&
-					(!closest || distance < closest->distance))
-					closest = hit{distance, t.source, t.color};
+					(!closest || distance < closest->distance)) {
+					const bool underside = t.single_sided &&
+						glm::dot(glm::cross(t.b - t.a, t.c - t.a), direction) > 0;
+					closest = hit{distance, t.source, underside ? 0x202020u : t.color};
+				}
 			}
 		} else if (count + 2 <= pending.size()) {
 			pending[count++] = n.left;
@@ -294,7 +297,8 @@ void bvh::append_gpu(std::vector<gpu3d_rt_node> &nodes, std::vector<gpu3d_rt_tri
 	for (uint32_t index : m_order) {
 		const triangle &t = m_triangles[index];
 		triangles.push_back({{t.a.x, t.a.y, t.a.z}, {t.b.x, t.b.y, t.b.z},
-			{t.c.x, t.c.y, t.c.z}, t.source, t.color});
+			{t.c.x, t.c.y, t.c.z}, t.source, (t.color & 0x00ffffffu) |
+				(t.single_sided ? RT_SINGLE_SIDED : 0u)});
 	}
 }
 

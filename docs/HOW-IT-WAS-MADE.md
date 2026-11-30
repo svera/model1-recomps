@@ -277,7 +277,11 @@ is experimental and may miss other water or paint variants. Only geometry submit
 in the same viewport batch is reflected; the 2D sky, HUD, road markings excluded
 from the shadow BVH, and objects the game did not submit are not reflected. A miss
 leaves the original colour. Visible hit faces use their rasterized colour; faces
-culled before shading use an approximate palette colour. Reflections do not trace
+culled before shading use an approximate palette colour. A back-side hit on a
+single-sided surface stays opaque and uses a dark neutral underside, so water
+below a bridge does not show the road's
+top material. This approximates undersides absent from the original mesh;
+explicitly two-sided faces retain their shared material. Reflections do not trace
 multiple bounces or use hardware ray tracing and can show self-intersection,
 visibility, or colour artifacts.
 

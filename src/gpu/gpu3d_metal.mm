@@ -246,7 +246,9 @@ bool rt_reflection(float3 origin, float3 direction, const device rt_batch &batch
 					closest = distance;
 					closest_leaf = n.first;
 					closest_triangle = i;
-					colour = t.colour;
+					const bool underside = (t.colour & 0x01000000u) &&
+						dot(cross(float3(t.b) - float3(t.a), float3(t.c) - float3(t.a)), direction) > 0;
+					colour = underside ? 0x202020u : t.colour & 0x00ffffffu;
 					found = true;
 				}
 			}
