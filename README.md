@@ -152,6 +152,14 @@ automatically migrate to Standard. Saved Linear settings remain Arcade.
   With two players, Language is directly under Game and applies to both players
   and the Live Monitor. Player submenus keep car color, difficulty and service settings.
 
+### Ray tracing comparison
+
+Beginner's bridge with ray-traced shadows and reflections disabled and enabled.
+
+| RT shadows and reflections off | RT shadows and reflections on |
+| --- | --- |
+| <img src="assets/games/vr/screenshots/ray-tracing-off.png" alt="Beginner bridge with ray tracing off: no bridge shadows on the road or reflections on the water" width="450"> | <img src="assets/games/vr/screenshots/ray-tracing-on.png" alt="Beginner bridge with ray tracing on: bridge shadows across the road and reflections on the water" width="450"> |
+
 ### Local multiplayer
 
 Virtua Racing starts in solo play and supports up to four local players.
