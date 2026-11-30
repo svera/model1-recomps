@@ -981,6 +981,20 @@ struct model1_video_test
 						m.m_rt_triangles[i + 1].source == i / 2);
 			}
 		}
+		// The start-line traffic lights draw normally but cast no ray-traced shadow.
+		m.m_rt_shadows_setting = true;
+		m.m_pointpt = m.m_pointdb.get();
+		m.m_quadpt = m.m_quaddb.get();
+		m.m_rt_triangles.clear();
+		float depth = 0;
+		m.push_object(0x40000, 0x106ec4, 5500, depth);
+		assert(m.m_rt_triangles.empty());
+		m.m_rt_shadows_setting = false;
+		m.m_pointpt = m.m_pointdb.get();
+		m.m_quadpt = m.m_quaddb.get();
+		depth = 0;
+		m.push_object(0x40000, 0x106ec4, 5500, depth);
+		assert(!m.m_rt_triangles.empty());
 	}
 
 	static void wingwar_arcade_parts()
@@ -3301,6 +3315,67 @@ struct model1_video_test
 		}
 	}
 
+	static void expert_billboard_motion(const char *dir)
+	{
+		model1 m(load_regions(dir, game::id{ "vr" }));
+		m.reset();
+		for (int f = 0; f < 900; f++) m.run_frame();
+		assert(game::vr::set_machine_setting(m, game::vr::machine_setting::course_select, 3));
+		m.reset();
+		m.set_smooth(true);
+		auto mat = [](const float *v) {
+			glm::mat4 r(1);
+			for (int c = 0; c < 3; c++) for (int k = 0; k < 3; k++) r[c][k] = v[c * 3 + k];
+			for (int k = 0; k < 3; k++) r[3][k] = v[9 + k];
+			return r;
+		};
+		int checked = 0;
+		float largest_turn = 0;
+		for (int f = 1; f <= 1800; f++) {
+			m.run_frame();
+			const auto &a = m.m_logic[0], &b = m.m_logic[1];
+			if (!a.has_camera || !b.has_camera || b.frame != m.frame_number() - 1) continue;
+			const glm::mat4 ia = glm::inverse(mat(a.camera.data())), ib = glm::inverse(mat(b.camera.data()));
+			const glm::quat qa = glm::normalize(glm::quat_cast(glm::mat3(mat(a.camera.data()))));
+			const glm::quat qb = glm::normalize(glm::quat_cast(glm::mat3(mat(b.camera.data()))));
+			m.blend_slots(a, b, .5);
+			if (m.m_blend_cut) continue;
+			for (size_t i = 0; i < b.slots.size(); i++) {
+				const auto &s = b.slots[i];
+				if (s.polys.empty() || s.polys[0] != 0x10d039) continue;
+				assert(s.owner >= 0x407900 && s.owner < 0x410000 && !s.camera_follow);
+				const glm::mat4 world = ib * mat(s.mat);
+				for (const auto &old : a.slots)
+					if (old.owner == s.owner && !old.polys.empty() && old.polys[0] == s.polys[0]) {
+						const glm::mat4 old_world = ia * mat(old.mat);
+						assert(glm::length(glm::vec3(old_world[3] - world[3])) < .01f);
+						assert(m.m_blend_ok[i]);
+						for (float u : { 0.0f, .25f, .5f, .75f, .99f }) {
+							m.blend_slots(a, b, u);
+							glm::mat4 camera = glm::mat4_cast(glm::slerp(qa, qb, u));
+							camera[3] = glm::vec4(-glm::mat3(camera) * glm::mix(glm::vec3(ia[3]), glm::vec3(ib[3]), u), 1);
+							const glm::mat4 expected = camera * world;
+							for (int c = 0; c < 3; c++)
+								for (int r = 0; r < 3; r++)
+									if (std::fabs(m.m_blend[i][c * 3 + r] - expected[c][r]) >= .001f) {
+										fprintf(stderr, "billboard frame %d u %g matrix %d,%d %.5f != %.5f old-world %.5f new-world %.5f\n",
+											f, u, c, r, m.m_blend[i][c * 3 + r], expected[c][r], old_world[c][r], world[c][r]);
+										assert(false);
+									}
+							for (int r = 0; r < 3; r++)
+								assert(std::fabs(m.m_blend[i][9 + r] - expected[3][r]) < .01f);
+						}
+						largest_turn = std::max(largest_turn, 2 * std::acos(std::clamp(std::fabs(glm::dot(qa, qb)), 0.0f, 1.0f)));
+						checked++;
+						break;
+					}
+			}
+		}
+		printf("Expert billboard: %d paired lists follow the interpolated world camera (largest turn %.3f degrees)\n",
+			checked, glm::degrees(largest_turn));
+		assert(checked > 10 && largest_turn > .001f);
+	}
+
 	static void acropolis_boats(const char *dir, bool native, bool smooth, bool lod)
 	{
 		model1 arcade(load_regions(dir, game::id{ "vr" })), m(load_regions(dir, game::id{ "vr" }));
@@ -4405,7 +4480,7 @@ struct model1_video_test
 		m.cpu().reg_ptr()[19] = 0x401700;
 		m.cpu().reg_ptr()[25] = 0x40a300;
 		m.cpu().reg_ptr()[31] = 0x500100;
-		for (uint32_t caller : { 0xffddd4, 0xffddeb, 0xffde6e, 0xffdedc, 0xffdf42, 0xffcec9, 0xff8470 }) {
+		for (uint32_t caller : { 0xffb607, 0xffddd4, 0xffddeb, 0xffde6e, 0xffdedc, 0xffdf42, 0xffcec9, 0xff8470 }) {
 			m.write32(0x500100, caller);
 			m.list_written(0, 8);
 			assert(m.m_list_owner[0][8] == (caller == 0xff8470 ? 0x401700 : 0x40a300));
@@ -6103,6 +6178,10 @@ struct model1_video_test
 
 int main(int argc, char **argv)
 {
+	if (argc > 2 && std::string(argv[2]) == "--expert-billboard") {
+		model1_video_test::expert_billboard_motion(argv[1]);
+		return 0;
+	}
 	model1_video_test::world_space_camera_motion();
 	if (argc > 1 && std::string(argv[1]) == "--raytrace-stands") {
 		model1_video_test::raytrace_stand_seating();

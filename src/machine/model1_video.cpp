@@ -1603,6 +1603,8 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		  (object_polygon - 0x180004) % 0x58d == 0) ||
 		 (object_polygon >= 0x18b1a4 && object_polygon <= 0x1b45f1 &&
 		  (object_polygon - 0x18b1a4) % 0x533 == 0));
+	// The start-line traffic lights are drawn but must not occlude light.
+	const bool start_lights = rt_shadows_enabled() && object_polygon == 0x106ec4;
 	bool car_body = false;
 	uint16_t body_paint = 0xffff;
 	if (m_rt_collect && rt_reflections_enabled() && m_regions.maincpu.size() >= 0xfd4a45 &&
@@ -1942,7 +1944,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		if (m_probing) goto next;
 
 		if (m_rt_collect && !foreground && !(flags & 0x00002000) && !road_marking &&
-			!(banner && i >= 100)) {
+			!(banner && i >= 100) && !start_lights) {
 			const auto point = [](const point_t *p) { return glm::vec3(p->x, p->y, p->z); };
 			const glm::vec3 a = point(cquad.p[0]), b = point(cquad.p[1]);
 			const glm::vec3 c = point(cquad.p[2]), d = point(cquad.p[3]);
