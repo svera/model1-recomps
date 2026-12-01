@@ -1,4 +1,5 @@
 #include "model1.h"
+#include "model1_raytrace.h"
 #include "android_frame_trace.h"
 #include <set>
 #include <mutex>
@@ -7,6 +8,7 @@
 #include <bit>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 // license:BSD-3-Clause
 // copyright-holders:Olivier Galibert
 
@@ -31,6 +33,54 @@ constexpr int GEOMETRY_QUADS = 1000000;
 constexpr int GEOMETRY_POINTS = GEOMETRY_QUADS * 2;
 thread_local int model1::s_cur_quad = 0;
 thread_local bool model1::s_cur_mshadow = false;
+
+bool model1::rt_shadows_enabled() const
+{
+	static const bool enabled = [] {
+		const char *value = std::getenv("M1_RT_SHADOWS");
+		return value && !std::strcmp(value, "1");
+	}();
+	return m_rt_shadows_setting.value_or(enabled) && m_video->raytrace;
+}
+
+bool model1::rt_reflections_enabled() const
+{
+	static const bool enabled = [] {
+		const char *value = std::getenv("M1_RT_REFLECTIONS");
+		return value && !std::strcmp(value, "1");
+	}();
+	return m_rt_reflections_setting.value_or(enabled) && m_video->raytrace;
+}
+
+bool model1::rt_gpu_enabled() const
+{
+	static const bool requested = [] {
+		const char *value = std::getenv("M1_RT_GPU");
+		return value && !std::strcmp(value, "1");
+	}();
+	const bool active = rt_shadows_enabled() || rt_reflections_enabled();
+	const bool use_gpu = m_rt_shadows_setting.value_or(false) || m_rt_reflections_setting.value_or(false) || requested;
+	if (!active || !use_gpu || !m_gpu3d || !m_gpu3d_on) return false;
+	if (m_gpu3d->prepare_raytrace_shadows()) return true;
+	static const bool warned = [this] {
+		fprintf(stderr, "ray tracing: %s has no GPU tracing support; using the CPU\n", m_gpu3d->name());
+		return true;
+	}();
+	(void)warned;
+	return false;
+}
+
+bool model1::gpu3d_on() const
+{
+	return m_gpu3d && m_gpu3d_on && (!(rt_shadows_enabled() || rt_reflections_enabled()) || rt_gpu_enabled());
+}
+
+static thread_local const model1_raytrace::bvh *t_rt_scene = nullptr;
+static thread_local const model1_raytrace::receiver *t_rt_receiver = nullptr;
+static thread_local uint32_t t_rt_flags = 0;
+static thread_local model1_raytrace::half_reflection_cache *t_rt_reflection_cache = nullptr;
+static thread_local model1_raytrace::half_shadow_cache *t_rt_shadow_cache = nullptr;
+
 // The polygons are drawn in row bands, several at once (draw_quads): each band notes its own
 // shaded rows (merged after) and only plots its own rows of a wireframe line, which is clipped
 // against the whole view as before so its pixels don't change.
@@ -190,6 +240,26 @@ void model1::draw_hline(bitmap_rgb32 &bitmap, int x1, int x2, int y, int color)
 {
 	if (t_sink) { t_sink->push_back({ t_sink_poly, y, x1, x2 }); return; }
 	uint32_t *const base = &bitmap.pix(y);
+	if (t_rt_receiver && t_rt_scene) {
+		const uint32_t shadow_color = model1_raytrace::shadow_color(uint32_t(color));
+		for (int x = x1; x <= x2; x++) {
+			const float px = float(x) + 0.5f, py = float(y) + 0.5f;
+			uint32_t shaded = uint32_t(color);
+			if (t_rt_flags & RT_SHADOW) {
+				const auto trace = [&] { return t_rt_receiver->shadowed(*t_rt_scene, px, py); };
+				if (t_rt_shadow_cache ? t_rt_shadow_cache->sample(x, y, trace) : trace())
+					shaded = shadow_color;
+			}
+			if (t_rt_flags & (RT_WATER | RT_CAR)) {
+				const auto trace = [&] { return t_rt_receiver->reflected(*t_rt_scene, px, py); };
+				const auto hit = t_rt_reflection_cache ? t_rt_reflection_cache->sample(x, y, trace) : trace();
+				if (hit)
+					shaded = model1_raytrace::reflection_color(shaded, hit->color, (t_rt_flags & RT_WATER) ? 96 : 64);
+			}
+			base[x] = shaded;
+		}
+		return;
+	}
 	while(x1 <= x2)
 	{
 		base[x1] = color;
@@ -794,9 +864,84 @@ void model1::draw_quads(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 	view->y2 = save_y2;
 }
 
-// The CPU's drawing of the list (m_quadind's first `count`) within the view's clip
-void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count)
+glm::vec3 model1::rt_light(view_t *view) const
 {
+	glm::vec3 rt_light(-(view->ayyc * view->light.x - view->ayys * view->light.z),
+		-view->light.y, -(view->ayys * view->light.x + view->ayyc * view->light.z));
+	if (rear_view())
+		rt_light = 2.0f * glm::dot(rt_light, m_rear_view_up) * m_rear_view_up - rt_light;
+	if (m_free_cam) {
+		const auto &m = m_free_cam_matrix;
+		rt_light = {m[0] * rt_light.x + m[1] * rt_light.y + m[2] * rt_light.z,
+			m[3] * rt_light.x + m[4] * rt_light.y + m[5] * rt_light.z,
+			m[6] * rt_light.x + m[7] * rt_light.y + m[8] * rt_light.z};
+	}
+	const float light_length = glm::length(rt_light);
+	return std::isfinite(light_length) && light_length > 1e-6f ? rt_light / light_length : glm::vec3(0);
+}
+
+model1_raytrace::bvh &model1::rt_scene(std::optional<model1_raytrace::bvh> &temporary)
+{
+	constexpr size_t max_cached_scenes = 4;
+	const size_t index = m_rt_scene_index++;
+	if (index >= max_cached_scenes) {
+		temporary.emplace(m_rt_triangles);
+		return *temporary;
+	}
+	if (index == m_rt_scenes.size()) m_rt_scenes.emplace_back(m_rt_triangles);
+	else m_rt_scenes[index].update(m_rt_triangles);
+	return m_rt_scenes[index];
+}
+
+// The CPU's drawing of the list (m_quadind's first `count`) within the view's clip
+void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count, const glm::vec3 *light_override)
+{
+	std::optional<model1_raytrace::bvh> temporary_scene;
+	model1_raytrace::bvh *scene = nullptr;
+	const glm::vec3 light = light_override ? *light_override : rt_light(view);
+	const bool needs_scene = rt_shadows_enabled() || (rt_reflections_enabled() &&
+		std::any_of(m_quadind.get(), m_quadind.get() + count, [](const quad_t *q) {
+			return q->rt_reflection && q->rt_source != UINT32_MAX && !(q->col & MOIRE);
+		}));
+	if (needs_scene && !m_rt_triangles.empty()) {
+		scene = &rt_scene(temporary_scene);
+	}
+	const auto draw_quad = [&](view_t *v, const quad_t &q) {
+		if (!scene || q.rt_source == UINT32_MAX || (q.col & MOIRE) ||
+			(!rt_shadows_enabled() && !q.rt_reflection)) {
+			fill_quad(bitmap, v, q);
+			return;
+		}
+		if (!m_gameplay.wireframe) {
+			bool above = true, below = true;
+			for (const point_t *p : q.p) {
+				above &= p->s.y < v->y1 && p->fy < float(v->y1) - 1;
+				below &= p->s.y > v->y2 && p->fy > float(v->y2) + 1;
+			}
+			if (above || below) return;
+		}
+		std::array<glm::vec3, 4> points;
+		std::array<glm::vec2, 4> screen;
+		for (int k = 0; k < 4; k++) {
+			points[k] = {q.p[k]->x, q.p[k]->y, q.p[k]->z};
+			screen[k] = {q.p[k]->fx, q.p[k]->fy};
+		}
+		const model1_raytrace::receiver receiver(points, screen, light, q.rt_source);
+		std::optional<model1_raytrace::half_reflection_cache> reflection_cache;
+		std::optional<model1_raytrace::half_shadow_cache> shadow_cache;
+		if (m_rt_reflections_half && q.rt_reflection) reflection_cache.emplace(bitmap.width());
+		if (m_rt_shadows_half && rt_shadows_enabled()) shadow_cache.emplace(bitmap.width());
+		t_rt_scene = scene;
+		t_rt_receiver = &receiver;
+		t_rt_flags = (rt_shadows_enabled() ? RT_SHADOW : 0) | q.rt_reflection;
+		t_rt_reflection_cache = reflection_cache ? &*reflection_cache : nullptr;
+		t_rt_shadow_cache = shadow_cache ? &*shadow_cache : nullptr;
+		fill_quad(bitmap, v, q);
+		t_rt_reflection_cache = nullptr;
+		t_rt_shadow_cache = nullptr;
+		t_rt_receiver = nullptr;
+		t_rt_scene = nullptr;
+	};
 	// debug: M1_PICK=x,y,frame prints every polygon that writes that pixel on that frame
 	static int pick_x = -1, pick_y = -1, pick_f = -1;
 	static const char *pick_env = getenv("M1_PICK");
@@ -828,7 +973,7 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count)
 	// Above 1x: the rows in bands, a thread each, every band drawing all the polygons in order
 	// within its rows: the same picture, several times faster. (Picking prints, so stays serial.)
 	static const bool serial = getenv("M1_SERIAL_POLYS") != nullptr;   // testing: the one-thread path
-	if (s_hd_raster && !picking && !serial && count > 0 && view->y2 >= view->y1) {
+	if ((s_hd_raster || scene) && !picking && !serial && count > 0 && view->y2 >= view->y1) {
 		const rectangle full(view->x1, view->x2, view->y1, view->y2);
 		const view_t vbase = *view;
 		std::mutex marks;
@@ -842,7 +987,7 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count)
 			for (int i = 0; i < count; i++) {
 				s_cur_quad = i;
 				s_cur_mshadow = depth && model_shadow(*m_quadind[i]);
-				fill_quad(bitmap, &v, *m_quadind[i]);
+				draw_quad(&v, *m_quadind[i]);
 			}
 			s_cur_mshadow = false;
 			t_banded = false; t_band_y1 = -(1 << 30); t_band_y2 = 1 << 30;
@@ -862,7 +1007,7 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count)
 		s_cur_quad = i;
 		s_cur_mshadow = depth && model_shadow(*m_quadind[i]);
 		uint32_t before = picking ? bitmap.pix(pick_y, pick_x) : 0;
-		fill_quad(bitmap, view, *m_quadind[i]);
+		draw_quad(view, *m_quadind[i]);
 		if (picking && bitmap.pix(pick_y, pick_x) != before) {
 			const quad_t &q = *m_quadind[i];
 			fprintf(stderr, "pick: quad %d/%d obj %06x col %06x z %.2f:", i, count, q.obj, q.col & 0xffffff, q.z);
@@ -1450,7 +1595,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	const bool clipped_object = bounds && !rear && !effect.point && m_view->outside(*bounds);
 	std::vector<uint32_t> *colours = nullptr;
 	// Periodic copies share their rotation and lighting; translation and distance fade do not affect this colour.
-	if (bounds && !clipped_object && !effect.point && !effect.normal && !effect.polygon && !effect.material && !effect.colour && effect.lightmode < 0) {
+	if (bounds && !clipped_object && !effect.point && !effect.normal && !effect.polygon && !effect.material && !effect.surface && !effect.colour && effect.lightmode < 0) {
 		std::array<uint32_t, 12> key{ tex_adr, poly_adr, size };
 		for (int i = 0; i < 9; i++) key[i + 3] = std::bit_cast<uint32_t>(m_view->translation[i]);
 		colours = &m_extra_colours[key];
@@ -1718,6 +1863,13 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		int clip_level = 0;
 		unsigned clip_out = 0;
 		bool projected = false;
+		game::surface_effects surface{0};
+		const auto surface_of = [&](uint16_t material) {
+			game::surface_effects result{effect.material ? effect.material(material) : material};
+			if (effect.surface && !foreground)
+				effect.surface(i, flags, {vn_model.x, vn_model.y, vn_model.z}, m_rt_collect, result);
+			return result;
+		};
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
 		unsigned lighting_evaluations = 0;
 #endif
@@ -1731,6 +1883,29 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		cquad.p[3] = p1;
 		if (extra_check && eye_through(cquad)) { m_extra_crossed = true; extra_check = false; }
 		if (m_probing) goto next;
+		surface = surface_of(tex_adr >= 0x40000 ? m_tgp_ram[tex_adr - 0x40000] : 0);
+
+		if (m_rt_collect && effect.raytrace && surface.raytrace && !foreground && !(flags & 0x00002000)) {
+			const auto point = [](const point_t *p) { return glm::vec3(p->x, p->y, p->z); };
+			const glm::vec3 a = point(cquad.p[0]), b = point(cquad.p[1]);
+			const glm::vec3 c = point(cquad.p[2]), d = point(cquad.p[3]);
+			cquad.rt_source = uint32_t(m_rt_triangles.size() / 2);
+			uint32_t rt_colour = 0;
+			if (rt_reflections_enabled() && tex_adr >= 0x40000) {
+				const uint16_t rt_pen = surface.material & 0x3ff;
+				const int raw = m_paletteram16[0x1000 | rt_pen];
+				rt_colour = uint32_t(pal5bit(raw & 31) << 16) |
+					uint32_t(pal5bit((raw >> 5) & 31) << 8) | uint32_t(pal5bit((raw >> 10) & 31));
+				switch (surface.reflection) {
+					case game::reflection_surface::water: cquad.rt_reflection = RT_WATER; break;
+					case game::reflection_surface::paint: cquad.rt_reflection = RT_CAR; break;
+					case game::reflection_surface::none: break;
+				}
+			}
+			const bool single_sided = !(flags & 0x00004000);
+			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided});
+			m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour, single_sided});
+		}
 
 		if (!(flags & 0x00004000) && view_determinant(old_p1, old_p0, p0) > 0)
 			goto next;
@@ -1751,6 +1926,13 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 				cquad.z = 0.0;
 				break;
 		}
+		if (surface.depth_bias != 0) {
+			// Bias only the drawn face, leaving the inherited flat-depth register intact.
+			glm::vec3 offset = glm::normalize(vn_model) * surface.depth_bias;
+			m_view->transform_vector(offset);
+			cquad.z -= std::copysign(glm::length(offset), surface.depth_bias);
+		}
+		if (surface.hidden) goto next;
 
 		if (eye_from) {
 			float move = 0;
@@ -1790,9 +1972,9 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 				invalid("object texture address out of range", poly_adr);
 				break;
 			}
-			uint16_t tex_data = m_tgp_ram[tex_adr - 0x40000];
-			if (unset_pen && tex_data == 0xffff) tex_data = uint16_t(0xfc00 | unset_pen);   // (see above; still unlit)
-			if (effect.material) tex_data = effect.material(tex_data);
+			uint16_t tex_data = surface.material;
+			if (unset_pen && m_tgp_ram[tex_adr - 0x40000] == 0xffff)
+				tex_data = surface_of(uint16_t(0xfc00 | unset_pen)).material;
 			// Unlit materials use full intensity; an interpolated face only needs its two endpoint shades.
 			int lumval = 255, lum_from = -1, lum_to = -1;
 			if (!(tex_data & 0x400)) {
@@ -1870,6 +2052,10 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			for (int sh = 0; sh <= 16; sh += 8)
 				c |= uint32_t(std::lround(float((cquad.col >> sh) & 0xff) * m_object_fade)) << sh;
 			cquad.col = c;
+		}
+		if (cquad.rt_source != UINT32_MAX && rt_reflections_enabled()) {
+			m_rt_triangles[cquad.rt_source * 2].color = uint32_t(cquad.col);
+			m_rt_triangles[cquad.rt_source * 2 + 1].color = uint32_t(cquad.col);
 		}
 
 		if (open) top_colours.push_back({ uint32_t(i), uint32_t(cquad.col) });
@@ -2298,6 +2484,7 @@ int model1::draw_direct(bitmap_rgb32 &bitmap, const rectangle &cliprect, int lis
 // picture ends (gpu3d_end), its replay reading the quads and points where they are.
 void model1::next_batch()
 {
+	m_rt_triangles.clear();
 	if (m_rec) {
 		m_quadbase = m_quadpt;
 		m_pointbase = m_pointpt;
@@ -2497,6 +2684,10 @@ void model1::update_rear_view_origin()
 void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_pass pass)
 {
 	android_frame_trace trace(m_probing ? nullptr : "M1 3D display list");
+	if (pass == RENDER_BELOW_HUD && !m_probing) {
+		m_rt_scene_index = 0;
+		if (!rt_shadows_enabled() && !rt_reflections_enabled()) m_rt_scenes.clear();
+	}
 	m_render_done = 1;
 	if (m_replaying || (m_listctl[1] & 0x1f) == 0x1f)
 	{
@@ -2529,6 +2720,8 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 		bool retained_drawn = false;
 		for (;;) {
 			int type = readi(list_offset + 0);
+			m_rt_collect = (rt_shadows_enabled() || rt_reflections_enabled()) &&
+				pass == RENDER_BELOW_HUD && !hud_view && !hud_viewport && !m_probing;
 
 			switch (type)
 			{
@@ -2726,19 +2919,31 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 						for (size_t n = 0; n < extra->size(); n++) {
 							const auto &object = (*extra)[n];
 							float blended[12];
+							float shade_from[12], shade_to[12];
 							if (m_replaying && smooth_matrix(object.polygon, blended)) m_view->set_translation_matrix(blended);
 							if (object.transform) {
 								float local[12];
 								smooth_extra(n, *object.transform, local);
-								float parent[12];
-								std::copy_n(m_view->translation, 12, parent);
-								for (int c = 0; c < 3; c++)
+								auto compose = [](const float *parent, const float *pose, float *out) {
+									for (int c = 0; c < 3; c++)
+										for (int r = 0; r < 3; r++)
+											out[c * 3 + r] = parent[r] * pose[c * 3] +
+												parent[3 + r] * pose[c * 3 + 1] + parent[6 + r] * pose[c * 3 + 2];
 									for (int r = 0; r < 3; r++)
-										blended[c * 3 + r] = parent[r] * local[c * 3] +
-											parent[3 + r] * local[c * 3 + 1] + parent[6 + r] * local[c * 3 + 2];
-								for (int r = 0; r < 3; r++)
-									blended[9 + r] = parent[9 + r] + parent[r] * local[9] +
-										parent[3 + r] * local[10] + parent[6 + r] * local[11];
+										out[9 + r] = parent[9 + r] + parent[r] * pose[9] +
+											parent[3 + r] * pose[10] + parent[6 + r] * pose[11];
+								};
+								compose(m_view->translation, local, blended);
+								if (m_shade_from && m_shade_to) {
+									const float *previous = object.transform->data();
+									if (size_t(m_replay_slot) < m_extra_pair.size() && n < m_extra_pair[m_replay_slot].size() &&
+										m_extra_pair[m_replay_slot][n] >= 0)
+										previous = (*m_extra_from[m_replay_slot])[m_extra_pair[m_replay_slot][n]].transform->data();
+									compose(m_shade_from, previous, shade_from);
+									compose(m_shade_to, object.transform->data(), shade_to);
+									m_shade_from = shade_from;
+									m_shade_to = shade_to;
+								}
 								m_view->set_translation_matrix(blended);
 							}
 							quad_t *first = m_quadpt;
@@ -2777,7 +2982,10 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 		}
 	end:
 		draw_objects(bitmap, cliprect);
+		m_rt_collect = false;
 	}
+	if (pass == RENDER_BELOW_HUD && !m_probing && m_rt_scenes.size() > m_rt_scene_index)
+		m_rt_scenes.erase(m_rt_scenes.begin() + m_rt_scene_index, m_rt_scenes.end());
 }
 
 
@@ -3005,6 +3213,25 @@ void model1::record_quads(view_t *view, int count)
 	const bool depth = s_hd_raster && s_moire_blend && !no_depth && m_video->scenery_polys_end;
 	const uint32_t batch = uint32_t(m_rec_batches.size());
 	m_rec_batches.push_back({ view->x1, view->x2, view->y1, view->y2, m_rec_quads.size(), size_t(count) });
+	std::optional<model1_raytrace::bvh> temporary_scene;
+	model1_raytrace::bvh *scene = nullptr;
+	glm::vec3 light(0);
+	if (m_rec_rt) {
+		light = rt_light(view);
+		m_rec_batches.back().rt_light = light;
+		gpu3d_rt_batch data{{light.x, light.y, light.z}, uint32_t(m_rec_rt_nodes.size()), uint32_t(m_rec_rt_triangles.size()), 0};
+		const bool needs_scene = rt_shadows_enabled() ||
+			std::any_of(m_quadind.get(), m_quadind.get() + count, [](const quad_t *q) {
+				return q->rt_reflection && q->rt_source != UINT32_MAX && !(q->col & MOIRE);
+			});
+		if (needs_scene && !m_rt_triangles.empty()) {
+			m_rec_batches.back().rt_triangles = m_rt_triangles;
+			scene = &rt_scene(temporary_scene);
+			scene->append_gpu(m_rec_rt_nodes, m_rec_rt_triangles);
+			data.node_count = uint32_t(m_rec_rt_nodes.size()) - data.node_base;
+		}
+		m_rec_rt_batches.push_back(data);
+	}
 	m_rec_quads.insert(m_rec_quads.end(), m_quadind.get(), m_quadind.get() + count);
 	// Depth order visits quads and their points scattered across the picture's storage: fetch a
 	// quad ahead, and its points once its pointers are in.
@@ -3053,6 +3280,7 @@ void model1::record_quads(view_t *view, int count)
 							});
 				if (m_rec_spans.size() == from) continue;
 				m_rec_polys.push_back(g);
+				if (m_rec_rt) m_rec_rt_indices.push_back(UINT32_MAX);
 				continue;
 			}
 		}
@@ -3095,6 +3323,22 @@ void model1::record_quads(view_t *view, int count)
 		m_rec_y0 = std::min(m_rec_y0, ya); m_rec_y1 = std::max(m_rec_y1, yb);
 		if (g.flags & G3_SHADOW) { m_rec_m0 = std::min(m_rec_m0, ya); m_rec_m1 = std::max(m_rec_m1, yb); }
 		m_rec_polys.push_back(g);
+		if (m_rec_rt) {
+			uint32_t receiver_index = UINT32_MAX;
+			if (scene && q.rt_source != UINT32_MAX && !(q.col & MOIRE) &&
+				(rt_shadows_enabled() || q.rt_reflection)) {
+				std::array<glm::vec3, 4> points;
+				std::array<glm::vec2, 4> screen;
+				for (int k = 0; k < 4; k++) {
+					points[k] = {q.p[k]->x, q.p[k]->y, q.p[k]->z};
+					screen[k] = {q.p[k]->fx, q.p[k]->fy};
+				}
+				receiver_index = uint32_t(m_rec_rt_receivers.size());
+				m_rec_rt_receivers.push_back(model1_raytrace::receiver(points, screen, light, q.rt_source).gpu_data(
+					batch, (rt_shadows_enabled() ? RT_SHADOW : 0) | q.rt_reflection));
+			}
+			m_rec_rt_indices.push_back(receiver_index);
+		}
 	}
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
 	if (benchmark_geometry && !m_probing) {
@@ -3107,10 +3351,13 @@ void model1::record_quads(view_t *view, int count)
 
 void model1::gpu3d_begin(const bitmap_rgb32 &bitmap)
 {
+	m_rt_scene_index = 0;
 	m_bitmap_rec_w = bitmap.width(); m_bitmap_rec_h = bitmap.height();
 	m_rec = true;
+	m_rec_rt = rt_gpu_enabled();
 	m_rec_bad = bool(m_gameplay.wireframe);
 	m_rec_batches.clear(); m_rec_quads.clear(); m_rec_polys.clear(); m_rec_spans.clear();
+	m_rec_rt_indices.clear(); m_rec_rt_receivers.clear(); m_rec_rt_batches.clear(); m_rec_rt_nodes.clear(); m_rec_rt_triangles.clear();
 	m_quadpt = m_quadbase = m_quaddb.get();
 	m_pointpt = m_pointbase = m_pointdb.get();
 	m_rec_rows = 0;
@@ -3122,13 +3369,16 @@ void model1::gpu3d_begin(const bitmap_rgb32 &bitmap)
 // The recording drawn by the CPU, as draw_quads would have
 void model1::rec_replay(bitmap_rgb32 &bitmap)
 {
+	m_rt_scene_index = 0;
 	view_t *view = m_view.get();
 	const int sx1 = view->x1, sx2 = view->x2, sy1 = view->y1, sy2 = view->y2;
 	for (const rec_batch &b : m_rec_batches) {
 		view->x1 = b.x1; view->x2 = b.x2; view->y1 = b.y1; view->y2 = b.y2;
 		std::copy_n(m_rec_quads.begin() + b.first, b.count, m_quadind.get());
-		raster_quads(bitmap, view, int(b.count));
+		if (m_rec_rt) m_rt_triangles = b.rt_triangles;
+		raster_quads(bitmap, view, int(b.count), m_rec_rt ? &b.rt_light : nullptr);
 	}
+	if (m_rec_rt) m_rt_triangles.clear();
 	view->x1 = sx1; view->x2 = sx2; view->y1 = sy1; view->y2 = sy2;
 }
 
@@ -3153,11 +3403,19 @@ void model1::gpu3d_end(bitmap_rgb32 &bitmap)
 	// (but a picture checked against the CPU's, or Low's smoothing done by the CPU, which reads the
 	// 3D's pixels, as before; the host's GPU does it after: set_gpu_edge). A failure there: the
 	// usual way from now on.
-	if (m_g3_target && m_parts && !check && !m_rec_bad && (!m_edge_aa || m_gpu_edge) && !m_rec_polys.empty()) {
+	if ((!m_rec_rt || m_gpu3d->supports_raytrace_targets()) && m_g3_target && m_parts && !check && !m_rec_bad && (!m_edge_aa || m_gpu_edge) && !m_rec_polys.empty()) {
 		const int t = m_g3_next;
-		if (m_gpu3d->make_targets(bitmap.width(), bitmap.height(), G3_TARGETS) &&
-			m_gpu3d->draw_target(m_rec_polys.data(), m_rec_polys.size(), m_rec_spans.data(), m_rec_spans.size(), size_t(m_rec_rows) * 2,
-								 bitmap.width(), bitmap.height(), m_rec_y0, m_rec_y1, t)) {
+		const gpu3d_raytrace rt{m_rec_rt_indices.data(), m_rec_rt_receivers.data(), m_rec_rt_receivers.size(),
+			m_rec_rt_batches.data(), m_rec_rt_batches.size(), m_rec_rt_nodes.data(), m_rec_rt_nodes.size(),
+			m_rec_rt_triangles.data(), m_rec_rt_triangles.size(), m_rt_reflections_half && rt_reflections_enabled(),
+			m_rt_shadows_half && rt_shadows_enabled()};
+		const bool made = m_gpu3d->make_targets(bitmap.width(), bitmap.height(), G3_TARGETS);
+		const bool drawn = made && (m_rec_rt
+			? m_gpu3d->draw_raytrace_target(m_rec_polys.data(), m_rec_polys.size(), m_rec_spans.data(), m_rec_spans.size(), size_t(m_rec_rows) * 2,
+				bitmap.width(), bitmap.height(), m_rec_y0, m_rec_y1, t, rt)
+			: m_gpu3d->draw_target(m_rec_polys.data(), m_rec_polys.size(), m_rec_spans.data(), m_rec_spans.size(), size_t(m_rec_rows) * 2,
+				bitmap.width(), bitmap.height(), m_rec_y0, m_rec_y1, t));
+		if (drawn) {
 			m_g3_next = (t + 1) % G3_TARGETS;
 			m_parts->d3_target = t;
 			m_g3.pictures++;
@@ -3174,9 +3432,17 @@ void model1::gpu3d_end(bitmap_rgb32 &bitmap)
 	}
 	if (m_rec_bad) ok = false;
 	else if (!m_rec_polys.empty()) {
-		ok = m_gpu3d->draw(m_rec_polys.data(), m_rec_polys.size(), m_rec_spans.data(), m_rec_spans.size(), size_t(m_rec_rows) * 2,
-						   bitmap.data(), bitmap.bytes(),
-						   bitmap.width(), bitmap.height(), m_rec_y0, m_rec_y1, &gms);
+		if (m_rec_rt) {
+			const gpu3d_raytrace rt{m_rec_rt_indices.data(), m_rec_rt_receivers.data(), m_rec_rt_receivers.size(),
+				m_rec_rt_batches.data(), m_rec_rt_batches.size(), m_rec_rt_nodes.data(), m_rec_rt_nodes.size(),
+				m_rec_rt_triangles.data(), m_rec_rt_triangles.size(), m_rt_reflections_half && rt_reflections_enabled(),
+				m_rt_shadows_half && rt_shadows_enabled()};
+			ok = m_gpu3d->draw_raytrace(m_rec_polys.data(), m_rec_polys.size(), m_rec_spans.data(), m_rec_spans.size(), size_t(m_rec_rows) * 2,
+				bitmap.data(), bitmap.bytes(), bitmap.width(), bitmap.height(), m_rec_y0, m_rec_y1, rt, &gms);
+		} else {
+			ok = m_gpu3d->draw(m_rec_polys.data(), m_rec_polys.size(), m_rec_spans.data(), m_rec_spans.size(), size_t(m_rec_rows) * 2,
+				bitmap.data(), bitmap.bytes(), bitmap.width(), bitmap.height(), m_rec_y0, m_rec_y1, &gms);
+		}
 		if (!ok) { m_g3.failed++; fprintf(stderr, "the 3D on the GPU: a picture failed: drawn by the CPU\n"); }
 	}
 	double ms = m_rec_ms + (trace_ns() - t0) / 1e6;

@@ -230,6 +230,10 @@ gameplay_callbacks create_gameplay(model1 &machine)
 	gameplay_callbacks callbacks;
 	auto state = std::make_shared<gameplay_state>();
 	callbacks.state = state;
+	callbacks.tile_cache = [](int layer, bool wide) {
+		// The repeating starfield reads another map whose revisions are not tracked here.
+		return wide && layer != 4 && layer != 5 ? tile_cache_policy::revision : tile_cache_policy::frame;
+	};
 	callbacks.supported_cheats = INVINCIBILITY | INFINITE_MISSILES;
 	callbacks.read_pc_first = HIT_EVENT_READ;
 	callbacks.read_pc_last = MISSILE_STOCK_READ;

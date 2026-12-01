@@ -18,13 +18,14 @@ final class TouchControls extends View {
     private static final int SOUTH = 0, EAST = 1, WEST = 2, NORTH = 3;
     private static final int BACK = 4, START = 6, DPAD_UP = 11;
     private static final int STICK = -1, THROTTLE = -2, LEFT_TRIGGER = -3;
-    private static final int RIGHT_TRIGGER = -4;
+    private static final int RIGHT_TRIGGER = -4, REPLAY = -5, REPLAY_PAUSE = -6;
+    private static final int REPLAY_BACK = -7, REPLAY_FORWARD = -8;
     private static final String GAME = BuildConfig.GAME_ARCHIVE;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final ArrayList<Control> controls = new ArrayList<>();
     private final SparseArray<Pointer> pointers = new SparseArray<>();
-    private boolean active, menu, pcMode = true;
+    private boolean active, menu, replay, pcMode = true;
     private float throttle = GAME.equals("swa.zip") ? 0.5f : 0;
     private int insetLeft, insetTop, insetRight, insetBottom;
 
@@ -76,10 +77,11 @@ final class TouchControls extends View {
         invalidate();
     }
 
-    void setUiState(boolean open, boolean pcMode) {
-        if (menu == open && this.pcMode == pcMode) return;
+    void setUiState(boolean open, boolean pcMode, boolean replayActive) {
+        if (menu == open && this.pcMode == pcMode && replay == replayActive) return;
         menu = open;
         this.pcMode = pcMode;
+        replay = replayActive;
         pointers.clear();
         layoutControls();
         sendState();
@@ -139,6 +141,15 @@ final class TouchControls extends View {
         add("START", START, centre - utilityOffset, top + h * 0.09f, utilityRadius);
         if (!pcMode) add("COIN", DPAD_UP, centre, top + h * 0.09f, utilityRadius);
         add("MENU", BACK, centre + utilityOffset, top + h * 0.09f, utilityRadius);
+        if (GAME.equals("vr.zip")) {
+            float controlY = top + h * 0.20f;
+            if (replay) {
+                add("EXIT", REPLAY, centre - utilityOffset * 1.5f, controlY, utilityRadius);
+                add("PAUSE", REPLAY_PAUSE, centre - utilityOffset * 0.5f, controlY, utilityRadius);
+                add("<", REPLAY_BACK, centre + utilityOffset * 0.5f, controlY, utilityRadius);
+                add(">", REPLAY_FORWARD, centre + utilityOffset * 1.5f, controlY, utilityRadius);
+            } else add("REPLAY", REPLAY, centre, controlY, utilityRadius);
+        }
         add("VIEW", NORTH, right - h * 0.12f, top + h * 0.30f, r);
 
         if (GAME.equals("vr.zip")) {
@@ -259,6 +270,10 @@ final class TouchControls extends View {
                 if (c.action >= 0) buttons |= 1 << c.action;
                 else if (c.action == LEFT_TRIGGER) lt = 1;
                 else if (c.action == RIGHT_TRIGGER) rt = 1;
+                else if (c.action == REPLAY) buttons |= 1 << 15;
+                else if (c.action == REPLAY_PAUSE) buttons |= 1 << 21;
+                else if (c.action == REPLAY_BACK) buttons |= 1 << 22;
+                else if (c.action == REPLAY_FORWARD) buttons |= 1 << 23;
             }
         }
         nativeSetState(active, buttons, lx, ly, 0, ry, lt, rt, GAME.equals("vr.zip"));

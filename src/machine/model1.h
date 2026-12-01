@@ -25,6 +25,7 @@
 #include "model1io.h"
 #include "model1io2.h"
 #include "m1comm.h"
+#include "model1_raytrace.h"
 #include "../core/v60_device.h"
 
 #include <glm/vec3.hpp>
@@ -133,6 +134,8 @@ public:
 
 	explicit model1(regions &&r);
 	game::id title() const { return m_regions.title; }
+	regions copy_regions() const { return m_regions; }
+	bool copy_picture_from(const model1 &source);
 	void reset();
 	// Linked snapshots require an already configured link with the same clock mode. The transport
 	// and sound-board state are not captured; callers must isolate or reproduce those separately.
@@ -441,6 +444,8 @@ public:
 		int col = 0;
 		uint32_t obj = 0;      // the model it came from (its polygon data's address)
 		bool foreground = false;
+		uint32_t rt_source = UINT32_MAX;
+		uint32_t rt_reflection = 0;
 	};
 
 	// v60_bus
@@ -503,6 +508,7 @@ private:
 		bool screen_space = false;                  // HUD viewport, independent of the world camera
 		bool rear_view_pivot = false;
 		uint32_t owner = 0;                          // (video_traits::records) 0: not known, 1: the still world, else its record
+		bool camera_follow = true;                   // (video_traits::records) eligible for the filtered camera turn
 	};
 	using projection_view = std::array<uint32_t, 8>; // viewport and screen-space projection translation
 	struct view_zoom {
@@ -832,12 +838,20 @@ public:
 	// recording. Off: the CPU's way, untouched.
 	void set_gpu3d(gpu3d *g) { m_gpu3d = g; }
 	void set_gpu3d_on(bool on) { m_gpu3d_on = on; }
+	void set_raytrace_shadows(bool on) { m_rt_shadows_setting = on; }
+	bool rt_shadows_enabled() const;
+	void set_raytrace_reflections(bool on) { m_rt_reflections_setting = on; }
+	bool rt_reflections_enabled() const;
+	void set_raytrace_reflections_half(bool half) { m_rt_reflections_half = half; }
+	bool rt_reflections_half() const { return m_rt_reflections_half; }
+	void set_raytrace_shadows_half(bool half) { m_rt_shadows_half = half; }
+	bool rt_shadows_half() const { return m_rt_shadows_half; }
 	// The host's renderer is on the 3D's GPU device (SDL's "gpu" renderer): pictures put together in
 	// parts have their 3D drawn straight into its textures (gpu_parts::d3_target), not into frame().
 	void set_gpu3d_target(bool on) { m_g3_target = on; }
 	bool gpu3d_target() const { return m_g3_target; }
 	static constexpr int G3_TARGETS = 2;   // (one being drawn while the last is shown)
-	bool gpu3d_on() const { return m_gpu3d && m_gpu3d_on; }
+	bool gpu3d_on() const;
 	struct gpu3d_stats {
 		double ms = 0;          // the last picture's 3D drawing, wall time (CPU: the rasterizer's; GPU: recorded to drawn)
 		double gpu_ms = 0;      // its GPU time
@@ -866,6 +880,7 @@ private:
 	// (video_traits::records) per word of each display list, what the game drew with the matrix
 	// written there (slot::owner), and the camera as the list was written
 	std::vector<uint32_t> m_list_owner[2];
+	std::vector<uint8_t> m_list_camera_follow[2];
 	std::vector<game::record_visibility> m_list_visibility[2];
 	uint64_t m_list_visibility_frame[2] = { ~0ull, ~0ull };
 	std::map<uint32_t, std::vector<game::render_object>> m_list_extra[2];
@@ -1150,6 +1165,17 @@ private:
 	};
 
 	std::unique_ptr<view_t> m_view;
+	bool rt_gpu_enabled() const;
+	std::optional<bool> m_rt_shadows_setting;
+	std::optional<bool> m_rt_reflections_setting;
+	bool m_rt_reflections_half = false;
+	bool m_rt_shadows_half = false;
+	glm::vec3 rt_light(view_t *view) const;
+	bool m_rt_collect = false;
+	std::vector<model1_raytrace::triangle> m_rt_triangles;
+	std::vector<model1_raytrace::bvh> m_rt_scenes;
+	size_t m_rt_scene_index = 0;
+	model1_raytrace::bvh &rt_scene(std::optional<model1_raytrace::bvh> &temporary);
 	std::unique_ptr<point_t[]> m_pointdb;
 	point_t *m_pointpt = nullptr;
 	std::unique_ptr<quad_t[]> m_quaddb;
@@ -1192,13 +1218,18 @@ private:
 	void        sort_quads() const;
 	void        unsort_quads() const;
 	void        draw_quads(bitmap_rgb32 &bitmap, const rectangle &cliprect);
-	void        raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count);   // draw_quads' drawing (the CPU's)
+	void        raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count, const glm::vec3 *light_override = nullptr);   // draw_quads' drawing (the CPU's)
 	// the GPU's recording (draw_quads in GPU mode)
 	gpu3d *m_gpu3d = nullptr;
 	bool m_g3_target = false;
 	int m_g3_next = 0;                                // the target the next picture's 3D goes into
 	bool m_gpu3d_on = false, m_rec = false, m_rec_bad = false;
-	struct rec_batch { int x1, x2, y1, y2; size_t first, count; };
+	struct rec_batch {
+		int x1, x2, y1, y2;
+		size_t first, count;
+		glm::vec3 rt_light{};
+		std::vector<model1_raytrace::triangle> rt_triangles;
+	};
 	std::vector<rec_batch> m_rec_batches;
 	std::vector<quad_t *> m_rec_quads;   // (in drawing order, where their batches left them: next_batch)
 	std::map<std::array<uint32_t, 12>, std::vector<uint32_t>> m_extra_colours;
@@ -1214,6 +1245,12 @@ private:
 	void close_steps();
 	std::vector<gpu3d_poly> m_rec_polys;
 	std::vector<gpu3d_span> m_rec_spans;
+	bool m_rec_rt = false;
+	std::vector<uint32_t> m_rec_rt_indices;
+	std::vector<gpu3d_rt_receiver> m_rec_rt_receivers;
+	std::vector<gpu3d_rt_batch> m_rec_rt_batches;
+	std::vector<gpu3d_rt_node> m_rec_rt_nodes;
+	std::vector<gpu3d_rt_triangle> m_rec_rt_triangles;
 	int m_rec_y0 = 0, m_rec_y1 = -1, m_rec_m0 = 0, m_rec_m1 = -1;
 	double m_raster_ms = 0, m_rec_ms = 0;
 	uint32_t m_rec_rows = 0;

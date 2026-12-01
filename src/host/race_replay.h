@@ -30,6 +30,7 @@ public:
 	// Recording payload only; checkpoints and allocator overhead are separate.
 	static constexpr size_t MAX_BYTES = 128 * 1024 * 1024;
 	std::vector<replay_frame> frames;
+	std::function<bool(model1 &)> restore;
 };
 
 class race_recorder
@@ -51,30 +52,21 @@ public:
 		m_error.clear();
 		try {
 			m_data = std::make_shared<race_recording>();
-			m_active = true;
-			m_machine.replay_link_observer = [this](uint64_t number, const m1comm &link) {
-				if (!current(number)) return;
-				if (m_data->frames.back().link) {
-					m_error = "duplicate replay link event";
-					return;
-				}
-				if (!can_allocate(sizeof(m1comm::state))) return;
-				try {
-					m_data->frames.back().link = std::make_unique<m1comm::state>(link.save_state());
-					m_bytes += sizeof(m1comm::state);
-				} catch (const std::bad_alloc &) {
-					m_error = "replay recording allocation failed";
-				}
-			};
-			m_machine.replay_sound_observer = [this](uint64_t number, int line, uint8_t value) {
-				if (!current(number) || !grow(m_data->frames.back().sound)) return;
-				m_data->frames.back().sound.push_back({line, value});
-			};
+			return attach_hooks();
 		} catch (const std::bad_alloc &) {
-			stop();
 			return "replay recording allocation failed";
 		}
-		return {};
+	}
+
+	std::string resume()
+	{
+		if (!m_data) return "replay recording has no data to resume";
+		if (m_active || m_machine.replay_link_observer || m_machine.replay_link_override ||
+			m_machine.replay_sound_observer || m_machine.replay_sound_reply)
+			return "replay recording hooks are already in use";
+		m_error.clear();
+		m_in_frame = false;
+		return attach_hooks();
 	}
 
 	std::string begin_frame()
@@ -113,9 +105,38 @@ public:
 
 	const race_recording &data() const { return *m_data; }
 	std::shared_ptr<const race_recording> share() const { return m_data; }
+	void set_restore(std::function<bool(model1 &)> restore) { m_data->restore = std::move(restore); }
 	const std::string &error() const { return m_error; }
 
 private:
+	std::string attach_hooks()
+	{
+		try {
+			m_active = true;
+			m_machine.replay_link_observer = [this](uint64_t number, const m1comm &link) {
+				if (!current(number)) return;
+				if (m_data->frames.back().link) {
+					m_error = "duplicate replay link event";
+					return;
+				}
+				if (!can_allocate(sizeof(m1comm::state))) return;
+				try {
+					m_data->frames.back().link = std::make_unique<m1comm::state>(link.save_state());
+					m_bytes += sizeof(m1comm::state);
+				} catch (const std::bad_alloc &) {
+					m_error = "replay recording allocation failed";
+				}
+			};
+			m_machine.replay_sound_observer = [this](uint64_t number, int line, uint8_t value) {
+				if (!current(number) || !grow(m_data->frames.back().sound)) return;
+				m_data->frames.back().sound.push_back({line, value});
+			};
+		} catch (const std::bad_alloc &) {
+			stop();
+			return "replay recording allocation failed";
+		}
+		return {};
+	}
 	bool current(uint64_t number)
 	{
 		if (m_in_frame && m_error.empty() && !m_data->frames.empty() &&

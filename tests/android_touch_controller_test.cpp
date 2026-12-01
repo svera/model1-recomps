@@ -28,6 +28,23 @@ int main()
 	assert(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) > 8000);
 	assert(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) == 32767);
 	assert(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000);
+	const unsigned replay_buttons = (1u << SDL_GAMEPAD_BUTTON_MISC1) |
+		(1u << SDL_GAMEPAD_BUTTON_MISC2) | (1u << SDL_GAMEPAD_BUTTON_MISC3) |
+		(1u << SDL_GAMEPAD_BUTTON_MISC4);
+	android_touch_set_state(true, replay_buttons, {});
+	android_touch_update();
+	SDL_UpdateJoysticks();
+	assert(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC1));
+	assert(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC2));
+	assert(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC3));
+	assert(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC4));
+	android_touch_set_state(true, 0, {});
+	android_touch_update();
+	SDL_UpdateJoysticks();
+	assert(!SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC1));
+	assert(!SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC2));
+	assert(!SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC3));
+	assert(!SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC4));
 
 	android_touch_set_state(true, 0, {});
 	android_touch_update();

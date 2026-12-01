@@ -132,6 +132,8 @@ public:
 	virtual bool supports_quick_restart_race() const { return false; }
 	virtual bool quick_restart_race() { return false; }
 	virtual std::shared_ptr<const race_replay::race_recording> race_recording(bool) const { return {}; }
+	virtual void freeze_race_recording() {}
+	virtual void resume_race_recording() {}
 	virtual bool restore_race_recording(model1 &) const { return false; }
 	virtual const std::string &race_recording_error() const { static const std::string empty; return empty; }
 	virtual bool hide_frame() const { return false; }

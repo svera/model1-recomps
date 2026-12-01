@@ -29,7 +29,7 @@ ROMSET = src/machine/model1_romset.cpp
 GAMES_SRC = src/games/game.cpp $(filter-out %/host.cpp %/romset.cpp,$(wildcard src/games/*/*.cpp))
 # the tools' game parts (tools/tool_game.h: tools/games/<name>/tool.cpp), chosen at run time
 TOOL_GAME = tools/tool_game.cpp $(wildcard tools/games/*/tool.cpp)
-MACHINE = src/machine/model1.cpp src/machine/model1_tgp.cpp src/machine/model1_tgp_lle.cpp src/machine/model1_video.cpp src/machine/model1_sky.cpp src/machine/model1_interp.cpp src/machine/model1_gpu.cpp src/machine/model1_edge_aa.cpp src/machine/model1io.cpp src/machine/model1io2.cpp $(GAMES_SRC)
+MACHINE = src/machine/model1.cpp src/machine/model1_tgp.cpp src/machine/model1_tgp_lle.cpp src/machine/model1_raytrace.cpp src/machine/model1_video.cpp src/machine/model1_sky.cpp src/machine/model1_interp.cpp src/machine/model1_gpu.cpp src/machine/model1_edge_aa.cpp src/machine/model1io.cpp src/machine/model1io2.cpp $(GAMES_SRC)
 Z80_OBJ = $(OBJ)/z80/z80.o
 DASM = third_party/mame/v60/v60d.cpp
 # the recompile done on the player's machine: analysis + native code (sljit, BSD-2)
@@ -178,6 +178,30 @@ $(BIN)/model1run: $(MODEL1RUN_OBJS) $(REC_NONE) $(MUSASHI_OBJ) $(Z80_OBJ) $(CORO
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS) $(SDL_LIBS)
 
+ifeq ($(shell uname -s),Darwin)
+$(OBJ)/tools/model1run_metal.o: tools/model1run.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -DM1_RUN_METAL=1 -MMD -c $< -o $@
+$(BIN)/model1run-metal: $(filter-out $(OBJ)/tools/model1run.o,$(MODEL1RUN_OBJS)) $(OBJ)/tools/model1run_metal.o $(OBJ)/src/gpu/gpu3d_metal.o $(REC_NONE) $(MUSASHI_OBJ) $(Z80_OBJ) $(CORO_OBJ)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS) $(SDL_LIBS) -framework Metal -framework Foundation -framework QuartzCore
+endif
+
+$(OBJ)/tools/model1run_sdlgpu.o: tools/model1run.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) -DM1_RUN_SDLGPU=1 -MMD -c $< -o $@
+$(BIN)/model1run-sdlgpu: $(filter-out $(OBJ)/tools/model1run.o,$(MODEL1RUN_OBJS)) $(OBJ)/tools/model1run_sdlgpu.o $(OBJ)/src/gpu/gpu3d_sdlgpu.o $(REC_NONE) $(MUSASHI_OBJ) $(Z80_OBJ) $(CORO_OBJ)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS) $(SDL_LIBS) $(LAN_LIBS)
+
+$(OBJ)/tests/gpu_raytrace_test.o: CXXFLAGS += $(SDL_CFLAGS)
+$(BIN)/gpu_raytrace_test: $(OBJ)/tests/gpu_raytrace_test.o $(OBJ)/src/machine/model1_raytrace.o $(OBJ)/src/gpu/gpu3d_sdlgpu.o
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(SDL_LIBS)
+test-gpu-raytrace: $(BIN)/gpu_raytrace_test
+	$(BIN)/gpu_raytrace_test
+.PHONY: test-gpu-raytrace
+
 # RmlUi (MIT): the in-game menu. Its core and the SDL backend, built with FreeType.
 RML_SRC = $(wildcard third_party/rmlui/Source/Core/*.cpp third_party/rmlui/Source/Core/*/*.cpp) \
 	third_party/rmlui/Backends/RmlUi_Platform_SDL.cpp third_party/rmlui/Backends/RmlUi_Renderer_SDL.cpp
@@ -290,6 +314,14 @@ $(BIN)/model1_video_test: $(OBJ)/tests/model1_video_test.o $(GAMES_LINK) $(call 
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
 test-model1-video: $(BIN)/model1_video_test
 	$(BIN)/model1_video_test
+	$(BIN)/model1_video_test --raytrace-switch
+	$(BIN)/model1_video_test --raytrace-bvh
+	$(BIN)/model1_video_test --raytrace-banner
+	$(BIN)/model1_video_test --raytrace-stands
+	$(BIN)/model1_video_test --raytrace-surfaces
+	$(BIN)/model1_video_test --road-marking-depth
+	M1_RT_SHADOWS=1 $(BIN)/model1_video_test --raytrace-render
+	M1_RT_SHADOWS=1 M1_RT_GPU=1 $(BIN)/model1_video_test --raytrace-gpu-batches
 .PHONY: test-model1-video
 
 # The launch-time ROM loader against tools/romset.py (needs the player's zips: those present are checked)

@@ -44,6 +44,285 @@ The three release variants were also built locally and their signatures and
 16 KB alignment checked using the local release key; this does not verify the
 values of the GitHub secrets or a published-release workflow run.
 
+## Virtua Racing ray-traced shadows
+
+The opt-in ray-traced shadows experiment retains the Model 1 rasterizer for primary
+visibility and adds a hard-shadow ray for each covered 3D pixel. The earlier
+prototype tested a few points per face and darkened the whole face, so it could not
+draw a car-shaped shadow on a large road polygon.
+
+While walking each viewport's display list, the renderer saves object triangles in
+camera space before back-face rejection and frustum clipping. A median-split BVH is
+built from those triangles for the viewport batch. Direct screen-space polygons,
+foreground/HUD objects, and moiré faces are excluded. As each opaque object face is
+rasterized, its screen-space barycentric coordinates and vertex depths recover the
+perspective-correct camera-space point. A ray from that point toward the light tests
+the BVH; a small normal offset and the original face's ID avoid hitting the receiver
+itself. The game's light vector points down in the racing scene, so the visibility
+ray uses its opposite, rotated into the same camera space as the triangles. An
+occluded pixel is darkened while the existing polygon order remains in place.
+
+The car's original stippled shadow is a separate model at polygon address `12a822`.
+Its moiré faces are omitted in the ray-traced world pass, avoiding a second shadow
+under each car; other moiré faces remain. White road paint is part of the track mesh,
+not a separate object: the three courses use palette entries `243`, `2b0` and `344`,
+with Beginner also using white-line variants `24e` and `24f`, and `23d` on its bridges.
+Their skid marks are also track-mesh faces, using entries `28c`–`28f`, `2b2`–`2b3`
+and `361`–`362`. For static world faces using these entries and a predominantly
+upward-facing normal, the renderer keeps the normal rasterized colour but excludes
+the face from both shadow rays and the BVH. The ownership and normal checks avoid
+treating car parts or vertical scenery as road markings.
+Independently of ray tracing, these markings receive a `0.05` model-unit sort-depth
+bias, scaled by the object transform. The pit-exit skids sit slightly above the road;
+without the bias, camera pitch can put their maximum depth just behind the asphalt,
+which then paints over them. Only the emitted face's sort key changes: geometry and
+the inherited flat-depth register remain untouched. The nonvisual regression is
+`build/bin/model1_video_test --road-marking-depth`.
+
+Beginner's grandstand seating also contains pre-darkened blue (`21b`) and yellow
+(`21e`) panels beneath its roofs. With ray-traced shadows active, the four stand-bearing
+course meshes (`8168`, `101c0`, `16210`, `1c2f6`) use the existing exposed blue (`21d`)
+and yellow (`21c`) materials for those seating surfaces instead. The roofs then cast
+the actual shadows, without double-darkening the panels. The green seats, navy walls,
+roofs and geometry remain unchanged; reflections alone preserve the arcade materials.
+The remapping also applies to off-screen BVH face colours. Its nonvisual regression is
+`build/bin/model1_video_test --raytrace-stands`.
+
+The lettering on the animated start and checkpoint banners is likewise rasterized normally
+but excluded from ray tracing; the banner fabric and supports remain in the BVH.
+The start-line traffic lights (polygon `0x106ec4`) are likewise drawn normally but kept out of
+the BVH, so they cast no shadow.
+The screen-space GAME OVER model (`0x100ede`) is also excluded from the BVH, for both shadows
+and reflections. Both object exclusions are selected by VR's gameplay object callback through
+the generic `object_effects::raytrace` flag, which defaults to enabled; the shared renderer
+does not identify these VR models. Traffic lights remain in reflections-only scenes, preserving
+the existing behavior. Their nonvisual regression is
+`build/bin/model1_video_test --raytrace-game-over-rom build/vr`.
+
+VR's surface policies live in `src/games/vr/video.cpp`: banner lettering, road-marking
+classification and depth bias, grandstand material remapping, car-paint/water reflection
+classification, and replacement of the original stippled car shadow. The shared renderer
+only applies the generic `object_effects::surface` result, preserving the flat-depth register
+when biasing a drawn face. RT availability is a `video_traits` capability, enabled only by VR.
+`build/bin/model1_video_test --raytrace-surfaces` checks surface exclusion without pixel comparisons.
+
+Tile-cache reuse is selected by each game's `tile_cache` callback: VR and SWA use revisions,
+SWA ignores palette changes for its disabled layer 6, and Wing War keeps its cross-map starfield
+and narrow scenes on per-frame redraws. VR's partial-HUD and row-span clearing optimizations,
+SWA's separate above-HUD composition, and VR's Android simulation tracing are declared by
+game traits/profiles rather than game-name checks in the shared machine.
+
+Rebuilding the BVH and tracing at render resolution can be expensive. It only sees
+geometry submitted in the same viewport batch: objects
+the game never submits, direct screen-space geometry, and other batches cannot cast
+or receive these shadows. Its hard edges and self-shadowing artifacts are experimental.
+Other original stippled shadows remain. AO, soft shadows and Wing War support are
+not implemented. With the option off, the normal renderer is unchanged.
+
+The ROM-free BVH and raster checks are `build/bin/model1_video_test --raytrace-bvh`
+and `M1_RT_SHADOWS=1 build/bin/model1_video_test --raytrace-render` after
+`make build/bin/model1_video_test`. Local ROM-backed pit-start and scripted driving
+frames were also manually inspected: cars, crew and tyres cast visible localized
+road shadows. Scripted driving frames on all three courses were inspected after
+removing the car's stippled shadow; the white road paint remains unshaded.
+
+Profiling showed both BVH construction and per-pixel traversal were expensive. The
+builder now computes triangle bounds and centroids once and builds large, disjoint
+subtrees in parallel. Shadow rays reuse their light direction's inverse components;
+the rasterizer skips receiver setup for polygons outside each row band and computes
+the shadow colour once per span. These changes do not reduce shadow resolution or
+remove casters. The row pool also handles the BVH build serially when only one thread
+is available.
+
+Up to four viewport-batch BVHs are retained between pictures. When the input count
+and valid-triangle slots match, the renderer updates every triangle's camera-space
+vertices, source and colour and refits the existing leaf and parent bounds. It
+rebuilds when the input or validity changes, or when the refitted tree's normalized
+surface-area cost exceeds twice its last build cost. Additional batches use temporary
+trees. CPU tracing and the GPU's exported data use the same updated tree; moving
+objects and camera changes are not assumed to be static.
+In single 3x SDL_GPU Metal readback runs on an Apple M5 Max, Beginner race frames
+7400-7500 with Full shadows and reflections measured `run_frame` median/p95 of
+16.005/21.881 ms before reuse and 10.990/15.905 ms after. A separate instrumented
+run refitted 50 of 100 sampled updates; changes in triangle validity or count
+required rebuilds. These short runs include CPU work and exclude desktop presentation,
+so results vary with scene and hardware.
+
+Temporary profiling of the same Metal readback path at 3x, with both effects Full,
+found median rebuild/refit times of 1.60/0.30 ms for Beginner frames 7400-7500;
+the GPU fence wait was 3.76 ms median and includes queued GPU work and readback,
+not just ray traversal. In that sample, 31 of 50 rebuilds followed changed triangle
+validity and 19 followed changed input counts. The upper BVH levels now split their
+disjoint subtrees in parallel as well. Across two paired runs, median rebuild time
+fell from 1.61 to 1.43 ms for those race frames and from 1.59 to 1.44 ms for
+bridge frames 10800-10850. Four- and sixteen-triangle leaves changed coincident-hit
+selection and did not consistently improve these scenes, so leaves remain at eight.
+These are short instrumented, scene-specific measurements, not GPU-only timings.
+
+A prototype compacted visible receiver tiles and dispatched rays only for those
+tiles, while retaining a full-screen composition pass. On the same machine and
+race window, two paired runs with both effects at Half measured median `run_frame`
+times of 7.765/7.759 ms without compaction and 7.966/8.059 ms with it. Full-mode
+results did not show a consistent gain. The extra passes were therefore not kept;
+the existing shader already avoids tracing pixels without receivers. These short
+readback measurements do not establish results for other scenes or GPUs.
+
+For SDL_GPU readback, the last completed ray-traced 3D result is reused when the
+entire draw's polygons, spans, ray data, dimensions and quality settings are
+byte-for-byte unchanged. It is still composited over the current CPU background.
+Changed geometry or settings cause a fresh submission and readback. The shared
+desktop texture path already avoids readback and does not use this cache.
+On the same Apple M5 Max, two 3x Metal readback runs of Beginner frames 7400-7500
+with both effects Full had mean `run_frame` times of 9.561/8.842 ms before and
+6.664/6.122 ms after; p95 was 12.065/11.647 ms before and 12.077/10.274 ms after.
+At Half, one run measured 7.854 ms before and 5.911 ms after. These short runs
+include CPU work, benefit from repeated draws and exclude desktop presentation;
+they do not predict performance on other scenes, render paths or GPUs.
+
+On the local Apple M5 Max, `model1run`'s 201 scripted Beginner racing frames
+4000–4200 at 4:3 had these `run_frame` times (interpreter, default row-pool size):
+
+| Scale | Shadows off, p50 | Shadows on before, p50 / p95 | Shadows on after, p50 / p95 |
+|---|---:|---:|---:|
+| 1x | 2.150 ms | 17.724 / 19.227 ms | 10.779 / 11.717 ms |
+| 2x | 2.692 ms | 38.167 / 41.770 ms | 30.673 / 33.926 ms |
+
+Temporary per-batch timing in the same 1x scene put average BVH construction at
+7.87 ms before and 1.60 ms after. The before measurements included that timing probe;
+the final measurements did not. These numbers exclude host presentation and smooth
+intermediate frames and are not guarantees for other scenes or hardware. Reproduce
+the frame-time measurement with `make build/bin/model1run` and
+`M1_SCRIPT=1 M1_SCALE=2 M1_RT_SHADOWS=1 M1_PROFILE_FRAMES=1 M1_CLIPS=4000-4200 build/bin/model1run --game vr build/vr 4200 0`
+after preparing the local ROM regions. The profiler reports the mean, median and
+95th percentile for `run_frame` in the selected clips; omit `M1_RT_SHADOWS` for the
+unshadowed baseline.
+
+### GPU prototype
+
+The SDL_GPU and alternate macOS Metal 3D backends can trace these shadows in a compute shader.
+The CPU builds or refits each batch's BVH and exports its nodes, ordered triangles,
+light and perspective-correct receiver data along with the recorded polygons. After
+the normal GPU passes identify the final solid polygon at each pixel, the shader
+traces only that visible receiver and applies its shadow before the existing moiré
+composition. SDL_GPU uses raw-buffer HLSL shaders compiled to SPIR-V, DXIL and MSL;
+it can either read the result back to the CPU bitmap or write directly into the
+shared renderer's texture. This is software BVH traversal in a GPU compute shader,
+not hardware ray tracing. The CPU retains each batch's geometry and light so a
+failed GPU draw can replay it with CPU shadows.
+`M1_RT_SHADOWS=1 M1_RT_GPU=1 build/bin/model1_video_test --raytrace-gpu-batches`
+checks per-batch data and the target/readback/CPU fallback routing without a GPU.
+`make test-gpu-raytrace` uses an SDL_GPU device to check production shader ray
+results against CPU BVH queries, including ignored faces and overlapping geometry.
+The SDL_GPU shader tests the three BVH box slabs together, explicitly handling
+near-parallel rays. In two alternating 3x Metal readback runs on an Apple M5 Max,
+Beginner frames 7400-7500 with both effects at Full had `run_frame` median/p95
+of 9.991/12.449 and 10.025/12.835 ms before this change, versus 8.242/10.140
+and 8.138/10.361 ms after. These short runs include CPU work and exclude desktop
+presentation; the result is scene- and hardware-dependent.
+
+In the desktop game, set **Display > Quality > Ray-traced shadows** to Half or
+Full to enable it (Off by default). The setting is saved and shared between local
+cabinets. It uses the GPU when the selected 3D renderer supports it. The environment variables
+`M1_RT_SHADOWS=1` and `M1_RT_GPU=1` remain available for headless tools; a saved
+desktop setting takes precedence.
+
+Half reuses one
+shadow sample within a 2x2 pixel block of a single visible polygon, tracing
+different polygon owners separately at boundaries. Shadows may look blockier or
+lose small details; reflection resolution remains independent. CPU fallback
+reuses samples per polygon and raster worker, including overdraw, so worker
+boundaries can require extra rays. The setting is saved and shared between local
+cabinets. GPU pass overhead can outweigh the savings in some scenes. For headless
+`model1run` tests, `M1_RT_SHADOW_RESOLUTION=full` or `half` selects the mode.
+In single 3x SDL_GPU Metal readback runs on an Apple M5 Max, Beginner race
+frames 7400-7500 with shadows enabled and reflections off measured `run_frame`
+median/p95 of 8.358/9.421 ms at Full and 7.675/9.399 ms at Half. These short
+runs include CPU work and exclude desktop presentation; results vary by scene.
+
+If the selected backend does not support the prototype, shadows remain on the CPU;
+with GPU 3D disabled, the CPU path is used as well. The alternate Metal backend is
+still available with `GPU3D=metal` and draws back into the CPU bitmap. Other games
+and the default renderer are unchanged without the opt-in.
+
+For a headless measurement using locally prepared ROM regions:
+
+```
+make -j8 build/bin/model1run-metal
+M1_SCRIPT=1 M1_SCALE=2 M1_RT_SHADOWS=1 M1_RT_GPU=1 M1_G3_NO_VERIFY=1 M1_PROFILE_FRAMES=1 M1_CLIPS=4000-4200 build/bin/model1run-metal --game vr build/vr 4200 0
+```
+
+On the same Apple M5 Max and 201-frame Beginner window, the 2x interpreter
+`run_frame` median / p95 was 30.210 / 33.192 ms on the CPU and 6.114 / 10.971 ms
+with the alternate Metal backend. Using `make build/bin/model1run-sdlgpu` and
+substituting `model1run-sdlgpu` in the command measured 7.504 / 11.099 ms with
+SDL_GPU's Metal readback path. These include recording, BVH construction, GPU
+submission and waiting, but exclude host presentation. They are scene- and
+machine-specific, and do not measure the direct-texture path. The alternate Metal
+1x run measured 5.480 / 5.979 ms. Beginner frames at 1x and 2x and an Expert frame
+at 1x were manually inspected, as were SDL_GPU's readback and direct-texture
+outputs. The SDL_GPU Vulkan readback path also ran 4,200 scripted frames through
+MoltenVK with the Khronos validation layer and synchronization validation enabled;
+a 2x racing frame was manually inspected. This does not validate native Vulkan
+drivers or Vulkan's direct-texture path. Direct3D shaders were compiled but not
+run here; appearance and performance are not established for every scene or platform.
+
+## Virtua Racing ray-traced reflections
+
+**Display > Quality > Ray-traced reflections** is a separate, Off-by-default
+experiment with Half and Full options, saved and shared between local cabinets.
+It can be enabled independently of traced shadows. In headless Virtua Racing tools, use `M1_RT_REFLECTIONS=1`;
+`M1_RT_GPU=1` selects GPU tracing, otherwise the CPU is used. A saved desktop
+setting takes precedence. If the selected GPU backend cannot trace, the CPU fallback
+can be very slow.
+
+Half reuses one
+reflection sample within each 2x2 pixel block of a single visible polygon, while
+different polygon owners at a block boundary are traced separately. It can reduce
+reflection detail and produce blockiness, without changing the shadow resolution
+setting. CPU fallback reuses samples per polygon and raster worker, including
+overdraw; worker boundaries can require extra rays. GPU pass overhead and small
+or fragmented reflective surfaces can limit or outweigh the benefit. The setting
+is saved and shared between local cabinets. For headless `model1run` tests,
+`M1_RT_REFLECTION_RESOLUTION=full` or `half` selects the mode.
+In single 3x SDL_GPU Metal readback runs on an Apple M5 Max, Beginner frames
+7400–7450 measured `run_frame` median/p95 of 8.154/9.248 ms at Full and
+8.182/11.728 ms at Half; bridge frames 10800–10850 measured 11.564/16.235 ms
+and 8.774/9.812 ms respectively. These short runs include CPU work and exclude
+desktop presentation, so they do not establish a general speedup.
+
+The same per-viewport BVH carries a colour for each triangle. On identified water
+and painted car faces, the rasterizer reconstructs the perspective-correct position
+and camera-facing normal, reflects the camera ray, and finds its nearest BVH hit.
+The hit colour is mixed into the surface, more strongly for water than car paint.
+The surface's own face is ignored and the ray origin offset to reduce self-hits.
+Unlike shadow receivers, reflection receivers need not face the light. The GPU
+compute paths trace only the final visible face; CPU replay traces while rasterizing.
+
+For reflections, GPU BVH traversal visits nearer child bounds first and skips
+branches beyond the closest hit; equal-distance hits retain the original traversal
+order. Reflection-only batches with no reflective receiver skip BVH construction
+on both CPU and GPU paths. On an Apple M5 Max, a 3x SDL_GPU Metal readback run
+with reflections alone over scripted alternate-course frames 4000–4200 measured
+`run_frame` median/p95 of 8.159/9.700 ms before and 7.505/8.795 ms after. This is
+one scene and excludes desktop presentation; performance varies by scene and GPU.
+
+The Beginner river uses upward-facing course geometry with palette entries
+`259`–`25b`, `275`, `277`, and `278`; Expert's water uses `2bb`–`2be` and
+`315`–`317`. The
+car receivers use the game's car-body model tables and paint materials rather than
+all car-owned parts, excluding the separate wheels and shadow. This classification
+is experimental and may miss other water or paint variants. Only geometry submitted
+in the same viewport batch is reflected; the 2D sky, HUD, road markings excluded
+from the shadow BVH, and objects the game did not submit are not reflected. A miss
+leaves the original colour. Visible hit faces use their rasterized colour; faces
+culled before shading use an approximate palette colour. A back-side hit on a
+single-sided surface stays opaque and uses a dark neutral underside, so water
+below a bridge does not show the road's
+top material. This approximates undersides absent from the original mesh;
+explicitly two-sided faces retain their shared material. Reflections do not trace
+multiple bounces or use hardware ray tracing and can show self-intersection,
+visibility, or colour artifacts.
+
 ## The approach
 
 Virtua Fighter (1993) runs on Sega's Model 1 board. Its game logic is a program for the main CPU, an NEC V60. Around
@@ -1764,6 +2043,10 @@ their drawing does not enable distant collisions. Originally visible instances k
 results. Scene-enable checks, stored masks, stored budgets and object command sizes are unchanged.
 Only these props' drawing calls bypass the submission-budget comparison, even with LOD On.
 Each part's matrix is attributed to its R25 record rather than a stale car record for smooth motion.
+The Expert course's roadside advertisement uses the same ownership at caller `FFB607`; otherwise
+the camera-follow interpolation for the stale car makes the sign move as the camera turns.
+`build/bin/model1_video_test build/vr --expert-billboard` checks its retained matrices against the
+interpolated world camera at several fractions of real Expert-course lists.
 
 Acropolis's ten sailboats share a render-only narrow-mask check at `FFBF7B`. Full overrides
 that read and the submission-budget check for caller `FFC0A1`, with R25 matrix ownership
@@ -1797,17 +2080,42 @@ matrix ownership. This handler has no collision queries. `build/bin/model1_video
 It verifies all 5,328 board calls (4,248 outside the original mask), visible distant boards in
 249 active-race pixel samples, and unchanged simulation across 2,699 matched updates.
 Breakable boards keep their original gate at `FFCC8C`: it freezes impact detection, motion,
-breakage and sound together outside the arcade mask. Full adds their missing meshes to the
-host-only scenery supplement, using each board's saved translation, three rotations and
+breakage and sound together outside the arcade mask. Full draws their meshes through the
+host-only scenery supplement at every distance, using each board's saved translation, three rotations and
 animation offsets without executing any extra board logic. Supplemental objects carry an
 optional local transform and owner; the renderer composes it with the current camera, and
-retained-list hashes include the saved pose. Originally visible boards retain their arcade
-drawing path, with R25 ownership at caller `FFCEC9`. The direction-sign regression also
+retained-list hashes include the saved pose. The original drawing calls still run, with R25
+ownership at caller `FFCEC9`, but Full hides those copies to avoid a rendering-path handoff.
+Stable board keys also pair their saved poses for interpolation. The direction-sign regression also
 compares every breakable board's state bytes at matched simulation boundaries in races and
 attract mode, and checks actual distant-board pixels across both backends and motion modes.
+Full distance also bypasses the drawing budget for `FFCEC9`, so a board already inside the
+arcade visibility mask is not lost when the budget is exhausted.
 Static coverage is checked against
 the course table captured when its list was written, not the next scene's table during camera cuts.
 The smooth Full runs retain every static course object across all 2,186 scenery lists.
+
+The striped Medium-course barriers use the collision-bearing visibility gate at `FFD36D`.
+Full distance draws their base and rotating arm from their saved poses at every distance without changing
+that gate or running extra collision logic. The original calls still run with R25 ownership and
+budget bypass at `FFD5D3` and `FFD603`, but their geometry is hidden in Full mode. This keeps
+both barriers and breakable boards on one rendering path across visibility-mask boundaries.
+Transformed supplements compose their local rotations with both lighting endpoints, rather
+than shading their normals using the parent camera matrix alone. Keyed supplemental poses are
+paired for smooth motion. `build/bin/model1_video_test build/vr --barrier-distance` checks
+both parts and breakable boards against the game's matrices, visibility, interpolation, lighting
+transforms and unchanged simulation in attract mode and a Medium race, with smoothing on and off.
+Arcade distance retains the original visibility behavior.
+The short palms beside Medium's checkpoint use a separate handler (`FFACF0`) from the tall,
+wind-animated palms. Its visibility gate at `FFACFF` also freezes collision and knock-over
+animation, so Full renders its saved position and X rotation through the same keyed supplement,
+without bypassing that gate. Original copies are hidden only in Full mode; caller `FFAEAD`
+uses R25 matrix ownership. `build/bin/model1_video_test build/vr --palm-distance` also checks
+these palms' distant submission, matching upright and tilted poses, interpolation and unchanged
+simulation on both backends.
+When a supplemented part enters the arcade visibility mask, record-based interpolation can
+start from its previous supplemented pose instead of jumping to the newly submitted matrix.
+`build/bin/model1_video_test --record-interpolation` covers that handoff.
 
 The initial 7x7 implementation was validated with the gameplay regression, which checks boundaries and masks,
 then compares actual rendered polygon counts at matching cameras using local ROMs on the interpreter and native
@@ -1907,6 +2215,24 @@ compares native and interpreter ownership and 2x widescreen pictures through the
 Both distance modes pass 347 views and 2,109 palm-part pairings each; 142 native/interpreter
 in-between pictures match pixel for pixel, without interpreter fallback. The foreground-logo and sky
 regressions still pass.
+
+The Medium-course cows also use R25, while R19 still identifies the player car. Their four
+drawing callers (`FFC831`, `FFC8E6`, `FFC9B1`, `FFCA7C`) are tagged as animated scenery, including
+the additional cows in grouped draws. This preserves their own motion and animation-model
+changes while following the shared interpolated world camera, rather than the car's screen-space
+blend. `build/bin/model1_video_test build/vr --cow-motion` checks ownership, animation swaps,
+grouped poses and fractional camera-relative positions on the interpreter and native backends.
+The metadata regression also covers the third grouped-cow caller.
+
+Full draw distance also draws cows through the host-only scenery supplement at every distance,
+hiding the original draw copies but leaving the visibility gates at `FFC374` and `FFC39E`
+unchanged. Saved poses preserve each group's one, two or three cows, calf scale, pitch, yaw,
+formation offsets and all 16 animation models. Stable per-cow keys pair poses across animation
+swaps, so entering the arcade visibility mask does not switch rendering paths.
+`build/bin/model1_video_test build/vr --cow-distance` checks distant submissions, original-pose
+agreement, duplicate suppression, lighting transforms, interpolation and unchanged cow/car
+simulation in attract mode and a Medium race, on both backends and with smoothing on and off.
+Arcade distance retains the game's original cow visibility.
 
 ## VR's language setting
 

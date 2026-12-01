@@ -24,8 +24,9 @@ Every game includes:
 
 - Sharper graphics, with widescreen and ultrawide views (up to 32:9) that don't stretch the HUD.
 - **Display:** **Picture** has screen shape, frame rate, fullscreen and free camera; **Quality**
-  has render scale, antialiasing, LOD, draw distance and background filtering; **Screen filter
+  has render scale, antialiasing, LOD and draw distance; **Screen filter
   and colours** has screen filters, CRT colours, brightness and gamma.
+- **Display > Screen filter and colours > CRT colours / Brightness / Gamma:** adjust the picture's colours and tones without changing the menus. These require SDL's GPU renderer (Metal on macOS, Vulkan or Direct3D 12 elsewhere); unsupported renderers show “not with this renderer”. Defaults leave the original picture unchanged.
 - **Display > Quality > LOD:** Off (default) keeps the most detailed models at every distance; On restores
   the arcade's simpler distant models.
 - **Display > Quality > Draw distance:** Full (default) draws beyond the arcade's original limits; Arcade
@@ -76,6 +77,7 @@ Each game's section below lists what is specific to that game.
 - Local split-screen multiplayer: a second controller can press Start to join; disconnecting it returns to solo play.
 - Experimental LAN rooms for two to four systems: create a room or find and join one without entering IP addresses.
 - Optional original Live Monitor broadcast above the players or in a spectator window.
+- **Race replays:** watch the last 30 seconds of a solo race, or replay a completed solo or multiplayer race while the live multiplayer session continues.
 - Saved high scores.
 - Car color, language, and course settings.
 
@@ -123,10 +125,17 @@ the on-screen **Start** button or press **Start** on a controller.
 | Start | 1 | Start |
 | Insert coin (Arcade mode) | 5 | D-pad Up |
 | Open menu | Esc | View / Select |
+| Race replay | F8 or Android Replay button | Share / Replay |
+| Pause replay / seek | Space / Page Up / Page Down | Replay touch controls |
 | Restart current solo race | Shift+F3 | Hold View / Select for 1 second |
 
 To see or change your actual controller bindings, open **Esc > Controls > Player 1 >
 Pad buttons**.
+During a solo race, **F8** or **Replay** starts the instant replay. After a race,
+the same control plays it back; **Space** pauses and **Page Up / Page Down** seek
+one second. On a controller, **Share** toggles replay, and the touch controls or
+controller replay buttons pause and seek. Replay playback is silent and does not
+pause other players in a local or LAN multiplayer session.
 External rear views swing around the car so it stays visible; the onboard view turns in place.
 Release the look-back control to return to the selected camera. The keyboard binding can
 be changed in Controls; the right stick's look-back axis is not remappable.
@@ -145,11 +154,19 @@ automatically migrate to Standard. Saved Linear settings remain Arcade.
 
 ### Game-specific settings
 
-- **Display:** adjust antialiasing and background filtering.
-- **Display > Screen filter and colours > CRT colours / Brightness / Gamma:** adjust the picture's colours and tones without changing the menus. These require SDL's GPU renderer (Metal on macOS, Vulkan or Direct3D 12 elsewhere); unsupported renderers show “not with this renderer”. Defaults leave the original picture unchanged.
+- **Display > Quality > Ray-traced shadows:** experimental hard shadows, Off by default. Choose Half or Full to enable; Half trades detail for fewer shadow rays. Uses the GPU when the selected 3D renderer supports it; otherwise the CPU path can be very slow.
+- **Display > Quality > Ray-traced reflections:** experimental reflections on Beginner and Expert water and car paint, Off by default. Choose Half or Full to enable; Half trades detail for fewer reflection rays. GPU tracing is preferred; CPU fallback can be very slow.
 - **Game:** choose your car color, language, course, and difficulty.
   With two players, Language is directly under Game and applies to both players
   and the Live Monitor. Player submenus keep car color, difficulty and service settings.
+
+### Ray tracing comparison
+
+Beginner's bridge with ray-traced shadows and reflections disabled and enabled.
+
+| RT shadows and reflections off | RT shadows and reflections on |
+| --- | --- |
+| <img src="assets/games/vr/screenshots/ray-tracing-off.png" alt="Beginner bridge with ray tracing off: no bridge shadows on the road or reflections on the water" width="450"> | <img src="assets/games/vr/screenshots/ray-tracing-on.png" alt="Beginner bridge with ray tracing on: bridge shadows across the road and reflections on the water" width="450"> |
 
 ### Local multiplayer
 
