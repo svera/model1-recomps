@@ -17,7 +17,9 @@ T=x86_64-w64-mingw32
 # How many compilers run at a time: JOBS, or the processor count of the Mac (sysctl) or of Linux (nproc).
 # Linux has no hw.ncpu: "make -j$(sysctl -n hw.ncpu)" was "make -j" there, with no limit.
 JOBS=${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 2)}
-case "$JOBS" in ''|*[!0-9]*|0) JOBS=2 ;; esac
+case "$JOBS" in ''|*[!0-9]*) JOBS=2 ;; esac
+JOBS=${JOBS#"${JOBS%%[!0]*}"}   # (no leading zeros: "00" is 0, and "08" is 8)
+[ -n "$JOBS" ] || JOBS=2
 D=$PWD/build/win
 mkdir -p "$D"
 
