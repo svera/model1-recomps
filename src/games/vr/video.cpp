@@ -1,6 +1,7 @@
 // Virtua Racing's data the shared video code works from (game::video_traits).
 #include "gameplay.h"
 #include "../../machine/model1.h"
+#include <glm/glm.hpp>
 
 namespace game::vr {
 
@@ -10,6 +11,8 @@ uint16_t car_group(uint32_t owner)
 {
 	return owner >= 0x400d00 && owner <= 0x403280 && (owner - 0x400d00) % 0x280 == 0
 		? uint16_t((owner - 0x400d00) / 0x280 + 1) : 0;
+}
+
 }
 
 bool water_surface(uint32_t object, uint16_t pen, const std::array<float, 3> &normal)
@@ -30,13 +33,24 @@ bool car_paint(uint16_t pen, uint16_t body_paint, bool rival_body)
 			pen == 0x07 || pen == 0x08 || pen == 0x13 || pen == 0x1f0));
 }
 
-reflection_classifier reflections(model1 &machine, uint32_t owner, uint32_t polygon)
+object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, const float *data)
 {
+	// Callbacks receive masked word addresses; RAM must not match ROM model IDs.
+	if (data != reinterpret_cast<const float *>(machine.polygon_rom().data())) polygon |= 0x800000;
+	object_effects effect;
+	const bool shadows = machine.rt_shadows_enabled(), reflections = machine.rt_reflections_enabled();
+	effect.raytrace = polygon != 0x100ede && !(shadows && polygon == 0x106ec4);
+	const bool world = owner < 0x400000 || owner >= 0x410000;
+	const bool seating = world && (polygon == 0x8168 || polygon == 0x101c0 ||
+		polygon == 0x16210 || polygon == 0x1c2f6);
+	const bool banner = (polygon >= 0x180004 && polygon <= 0x18ac17 &&
+		(polygon - 0x180004) % 0x58d == 0) ||
+		(polygon >= 0x18b1a4 && polygon <= 0x1b45f1 && (polygon - 0x18b1a4) % 0x533 == 0);
 	const bool car_owner = car_group(owner) != 0;
 	bool car_body = false;
 	bool rival_body = false;
 	uint16_t body_paint = 0xffff;
-	if (machine.maincpu_rom().size() >= 0xfd4a45 && car_owner) {
+	if (reflections && machine.maincpu_rom().size() >= 0xfd4a45 && car_owner) {
 		const auto model_at = [&](uint32_t slot) {
 			const uint32_t address = machine.read32(slot);
 			return address >= 0x200000 && address <= 0x2ffff8 ? machine.read32(address) : UINT32_MAX;
@@ -71,13 +85,24 @@ reflection_classifier reflections(model1 &machine, uint32_t owner, uint32_t poly
 			}
 		}
 	}
-	return [polygon, car_owner, rival_body, body_paint](uint16_t pen, const std::array<float, 3> &normal) {
-		if (water_surface(polygon, pen, normal)) return uint32_t(RT_WATER);
-		if (car_owner && car_paint(pen, body_paint, rival_body)) return uint32_t(RT_CAR);
-		return 0u;
+	effect.surface = [=](int face, uint32_t flags, const std::array<float, 3> &normal, bool collect, surface_effects &surface) {
+		if (collect && shadows && seating && normal[1] < 0) {
+			if ((surface.material & 0x3ff) == 0x21b) surface.material = (surface.material & 0xfc00) | 0x21d;
+			else if ((surface.material & 0x3ff) == 0x21e) surface.material = (surface.material & 0xfc00) | 0x21c;
+		}
+		const uint16_t pen = surface.material & 0x3ff;
+		const glm::vec3 n(normal[0], normal[1], normal[2]);
+		const bool road_marking = world &&
+			(pen == 0x23d || pen == 0x243 || pen == 0x24e || pen == 0x24f || pen == 0x2b0 || pen == 0x344 ||
+			 (pen >= 0x28c && pen <= 0x28f) || (pen >= 0x2b2 && pen <= 0x2b3) ||
+			 (pen >= 0x361 && pen <= 0x362)) && n.y < 0 && n.y * n.y >= 0.64f * glm::dot(n, n);
+		surface.raytrace = !road_marking && !(banner && face >= 100);
+		if (road_marking) surface.depth_bias = 0.05f;
+		surface.hidden = collect && shadows && polygon == 0x12a822 && (flags & 0x2000);
+		if (reflections && water_surface(polygon, pen, normal)) surface.reflection = reflection_surface::water;
+		else if (reflections && car_owner && car_paint(pen, body_paint, rival_body)) surface.reflection = reflection_surface::paint;
 	};
-}
-
+	return effect;
 }
 
 constexpr game::matrix_writer animated_scenery_writer(uint32_t caller)
@@ -94,7 +119,10 @@ constexpr game::matrix_writer animated_scenery_writer(uint32_t caller)
 // lie at 400D00 on, 0x280 apart; non-RAM owners are the still world (the track, R19 pointing in ROM; the SEGA logo too, which is drawn
 // without the camera: blend_by_records tells it by its place). The camera it drew with is at 501B00. No scenery split for the shadow fix, no hi-res skies.
 const video_traits VIDEO{ .smooth_frames = true,
+	.raytrace = true,
 	.pin_hud_edges = true,
+	.partial_hud_updates = true,
+	.tile_span_clear = true,
 	.foreground_objects = { 0x1031c7 },   // the screen-space SEGA logo, also in close-up car views
 	.right_edge_objects = { 0x1031c7 },
 	.edge_views = { { -232, 134, -1 }, { 149, 12, 1 } },   // position pointer; circuit map and its cars
@@ -108,10 +136,14 @@ const video_traits VIDEO{ .smooth_frames = true,
 		animated_scenery_writer(0xffab97), animated_scenery_writer(0xffb607), animated_scenery_writer(0xffb72c),
 		animated_scenery_writer(0xffb254),
 		animated_scenery_writer(0xffc0a1),
+		animated_scenery_writer(0xffaead),
 		animated_scenery_writer(0xffd19c),
 		animated_scenery_writer(0xffcec9),
+		animated_scenery_writer(0xffd5d3), animated_scenery_writer(0xffd603),
 		animated_scenery_writer(0xffb81c), animated_scenery_writer(0xffb859),
 		animated_scenery_writer(0xffc235), animated_scenery_writer(0xffc251),
+		animated_scenery_writer(0xffc831), animated_scenery_writer(0xffc8e6),
+		animated_scenery_writer(0xffc9b1), animated_scenery_writer(0xffca7c),
 		animated_scenery_writer(0xffd809), animated_scenery_writer(0xffd85a),
 		animated_scenery_writer(0xffd9e8), animated_scenery_writer(0xffda21), animated_scenery_writer(0xffda67),
 		animated_scenery_writer(0xffdb49), animated_scenery_writer(0xffdb9a), animated_scenery_writer(0xffdbd5),
@@ -119,7 +151,6 @@ const video_traits VIDEO{ .smooth_frames = true,
 		animated_scenery_writer(0xffde6e), animated_scenery_writer(0xffdedc), animated_scenery_writer(0xffdf42),
 		{ 0xff8500, 19 }, { 0xff85d8, 25, 0, 0, false, false }
 	}, 0x400000, 0x410000, 0x501b00 },
-	.occlusion_group = car_group,
-	.reflections = reflections };
+	.occlusion_group = car_group };
 
 }

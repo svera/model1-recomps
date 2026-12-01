@@ -1416,6 +1416,11 @@ gameplay_callbacks create_gameplay(model1 &machine)
 	callbacks.layer_sides_revision = [state](int layer) {
 		return uint64_t(layer == COCKPIT_LAYER && state->wide_cockpit);
 	};
+	callbacks.tile_cache = [&machine](int layer, bool) {
+		// Disabled layer 6 has no palette-dependent pixels or side treatment.
+		return layer == 6 && (machine.tile_word(0x5007) & 0x8000)
+			? tile_cache_policy::revision_ignore_palette : tile_cache_policy::revision;
+	};
 	callbacks.reset = [state] {
 		state->view_word = -1;
 		state->side_pass = nullptr;

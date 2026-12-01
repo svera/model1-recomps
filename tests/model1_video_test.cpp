@@ -403,39 +403,26 @@ struct model1_video_test
 		const model1_raytrace::bvh coincident_scene(coincident);
 		nearest = coincident_scene.nearest({0, 0, 0}, {0, 0, 1}, UINT32_MAX);
 		assert(nearest && nearest->source == 8 && nearest->color == 8);
-		model1::regions material_regions{};
-		material_regions.title = game::id{"vr"};
-		material_regions.maincpu.resize(0xfd4a45);
-		const uint32_t descriptor = 0x200000, polygon = 0x9000, texture = 0x40000;
-		std::memcpy(material_regions.maincpu.data() + 0xfcd195 + 16, &descriptor, sizeof descriptor);
-		std::memcpy(material_regions.maincpu.data() + descriptor, &polygon, sizeof polygon);
-		std::memcpy(material_regions.maincpu.data() + descriptor + 4, &texture, sizeof texture);
-		model1 material_model(std::move(material_regions));
-		material_model.m_tgp_ram[1] = 0x1b0;
-		const auto water_surface = [&](uint32_t object, uint16_t pen, const std::array<float, 3> &normal) {
-			return game::vr::VIDEO.reflections(material_model, 0, object)(pen, normal) == RT_WATER;
-		};
-		const auto car_paint = game::vr::VIDEO.reflections(material_model, 0x400d00, polygon);
-		assert(water_surface(0x49198, 0x315, {0, -1, 0}));
+		assert(game::vr::water_surface(0x49198, 0x315, {0, -1, 0}));
 		for (uint16_t pen : {0x275, 0x277, 0x278})
-			assert(water_surface(0x22353, pen, {0, -1, 0}));
+			assert(game::vr::water_surface(0x22353, pen, {0, -1, 0}));
 		for (uint16_t pen : {0x259, 0x25a, 0x25b})
-			assert(water_surface(0x35210, pen, {0, -1, 0}));
-		assert(!water_surface(0x35210, 0x258, {0, -1, 0}));
-		assert(!water_surface(0x35210, 0x25c, {0, -1, 0}));
-		assert(!water_surface(0x35210, 0x259, {1, 0, 0}));
-		assert(!water_surface(0x22353, 0x276, {0, -1, 0}));
-		assert(!water_surface(0x22353, 0x275, {1, 0, 0}));
-		assert(!water_surface(0x150004, 0x278, {0, -1, 0}));
+			assert(game::vr::water_surface(0x35210, pen, {0, -1, 0}));
+		assert(!game::vr::water_surface(0x35210, 0x258, {0, -1, 0}));
+		assert(!game::vr::water_surface(0x35210, 0x25c, {0, -1, 0}));
+		assert(!game::vr::water_surface(0x35210, 0x259, {1, 0, 0}));
+		assert(!game::vr::water_surface(0x22353, 0x276, {0, -1, 0}));
+		assert(!game::vr::water_surface(0x22353, 0x275, {1, 0, 0}));
+		assert(!game::vr::water_surface(0x150004, 0x278, {0, -1, 0}));
 		for (uint16_t pen : {0x2bb, 0x2bc, 0x2bd, 0x2be, 0x316, 0x317})
-			assert(water_surface(0x55db1, pen, {0, -1, 0}));
-		assert(!water_surface(0x49198, 0x315, {1, 0, 0}));
-		assert(!water_surface(0x49198, 0x314, {0, -1, 0}));
-		assert(!water_surface(0x150004, 0x315, {0, -1, 0}));
-		assert(car_paint(0x1f, {}) == RT_CAR);
-		assert(car_paint(0x1b0, {}) == RT_CAR);
-		assert(car_paint(0x0dd, {}) == 0);
-		assert(car_paint(0xffff, {}) == 0);
+			assert(game::vr::water_surface(0x55db1, pen, {0, -1, 0}));
+		assert(!game::vr::water_surface(0x49198, 0x315, {1, 0, 0}));
+		assert(!game::vr::water_surface(0x49198, 0x314, {0, -1, 0}));
+		assert(!game::vr::water_surface(0x150004, 0x315, {0, -1, 0}));
+		assert(game::vr::car_paint(0x1f, 0x1b0));
+		assert(game::vr::car_paint(0x1b0, 0x1b0));
+		assert(!game::vr::car_paint(0x0dd, 0x1b0));
+		assert(!game::vr::car_paint(0xffff, 0xffff));
 		std::vector<model1_raytrace::triangle> spaced;
 		for (int i = 0; i < 64; i++) {
 			const float x = float((i - 32) * 3);
@@ -762,10 +749,13 @@ struct model1_video_test
 		regions.title = game::id{"vr"};
 		regions.polygons.resize((0x12a822 + 16) * sizeof(uint32_t));
 		std::memcpy(regions.polygons.data() + 0x12a822 * sizeof(uint32_t), object, sizeof object);
+		std::memcpy(regions.polygons.data() + 0x49198 * sizeof(uint32_t), object, sizeof object);
 		const uint32_t shadow_flags = 0x6901;
 		std::memcpy(regions.polygons.data() + (0x12a822 + 6) * sizeof(uint32_t), &shadow_flags, sizeof shadow_flags);
+		const uint32_t water_flags = 0x4901;
+		std::memcpy(regions.polygons.data() + (0x49198 + 6) * sizeof(uint32_t), &water_flags, sizeof water_flags);
 		model1 m(std::move(regions));
-		m.m_gameplay.object = {};
+		m.set_raytrace_shadows(true);
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
@@ -824,6 +814,16 @@ struct model1_video_test
 		poly[7] = 1; poly[8] = 0;
 		assert(push(0x800000, 1) == 1);
 		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
+		m.set_raytrace_reflections(true);
+		m.m_tgp_ram[0] = 0x315;
+		assert(push(0x49198, 1) == 1);
+		assert(m.m_quaddb[0].rt_reflection == RT_WATER);
+		poly[7] = 0; poly[8] = -1;
+		assert(push(0x800000, 1) == 1);
+		assert(m.m_quaddb[0].rt_reflection == 0);
+		m.m_gameplay.object = {};
+		assert(push(0x49198, 1) == 1);
+		assert(m.m_quaddb[0].rt_reflection == 0);
 	}
 
 	static void raytrace_vr_late_car_reflections()
@@ -845,7 +845,6 @@ struct model1_video_test
 			std::memcpy(regions.polygons.data() + (address + 6) * sizeof(uint32_t), &flags, sizeof flags);
 		}
 		model1 m(std::move(regions));
-		m.m_gameplay.object = {};
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
@@ -873,19 +872,19 @@ struct model1_video_test
 		}
 		assert(!reflect(0x400d01, 0x104));
 		assert(!reflect(0x403500, 0x104));
-		const auto *original_video = m.m_video;
-		auto video = *original_video;
-		m.m_video = &video;
-		video.reflections = nullptr;
+		auto original_object = m.m_gameplay.object;
+		m.m_gameplay.object = {};
 		assert(!reflect(0x400f80, 0x104));
-		video.reflections = [](model1 &, uint32_t, uint32_t) -> game::reflection_classifier {
-			return [](uint16_t pen, const std::array<float, 3> &) {
-				return pen == 0xdd ? uint32_t(RT_CAR) : 0u;
+		m.m_gameplay.object = [](uint32_t, uint32_t, uint32_t, uint32_t, const float *) {
+			game::object_effects effect;
+			effect.surface = [](int, uint32_t, const std::array<float, 3> &, bool, game::surface_effects &surface) {
+				if ((surface.material & 0x3ff) == 0xdd) surface.reflection = game::reflection_surface::paint;
 			};
+			return effect;
 		};
 		assert(reflect(0x400f80, 0xdd));
 		assert(!reflect(0x400f80, 0x1f));
-		m.m_video = original_video;
+		m.m_gameplay.object = std::move(original_object);
 	}
 
 	static void raytrace_vr_car_reflections_rom(const char *dir)
@@ -895,7 +894,6 @@ struct model1_video_test
 		// Boot through the first attract race so the arcade has uploaded its materials.
 		for (int frame = 0; frame < 300; frame++) m.run_frame();
 		assert(game::vr::in_attract_mode(m));
-		m.m_gameplay.object = {};
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		std::fill(std::begin(m.m_view->translation), std::end(m.m_view->translation), 0);
@@ -954,7 +952,6 @@ struct model1_video_test
 			std::memcpy(regions.polygons.data() + (address + 6) * sizeof(uint32_t), &flags, sizeof flags);
 		}
 		model1 m(std::move(regions));
-		m.m_gameplay.object = {};
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
@@ -1014,7 +1011,6 @@ struct model1_video_test
 		model1::regions regions{};
 		regions.title = game::id{"vr"};
 		model1 m(std::move(regions));
-		m.m_gameplay.object = {};
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		m.m_view->set_viewport(248, 192, 0, 495, 0, 383);
@@ -1074,7 +1070,7 @@ struct model1_video_test
 		m.m_tgp_ram[1] = 0x400 | 0x242;
 		unbiased();
 		m.m_tgp_ram[1] = 0x400 | 0x28c;
-		m.m_regions.title = game::id{"vf"};
+		m.m_gameplay.object = {};
 		unbiased();
 	}
 
@@ -1104,7 +1100,6 @@ struct model1_video_test
 		for (uint32_t i = 0; i < 128; i++) store(first + i * stride);
 
 		model1 m(std::move(regions));
-		m.m_gameplay.object = {};
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
@@ -1159,12 +1154,15 @@ struct model1_video_test
 		assert(m.m_rt_triangles.size() == faces * 2);
 		assert(m.m_rt_triangles[0].single_sided && m.m_rt_triangles[1].single_sided);
 		assert(!m.m_rt_triangles[2].single_sided);
+		m.m_gameplay.object = {};
+		push(start_banner, faces, true);
+		assert(m.m_rt_triangles.size() == faces * 2);
 	}
 
 	static void raytrace_banners_rom(const char *dir)
 	{
 		model1 m(load_regions(dir, game::id{"vr"}));
-		m.m_gameplay.object = {};
+		const auto object_effect = m.m_gameplay.object;
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
@@ -1189,6 +1187,7 @@ struct model1_video_test
 			}
 		}
 		// The start-line traffic lights draw normally but cast no ray-traced shadow.
+		m.m_gameplay.object = object_effect;
 		m.m_rt_shadows_setting = true;
 		m.m_pointpt = m.m_pointdb.get();
 		m.m_quadpt = m.m_quaddb.get();
@@ -1207,20 +1206,20 @@ struct model1_video_test
 	static void raytrace_game_over_rom(const char *dir)
 	{
 		model1 m(load_regions(dir, game::id{"vr"}));
-		m.m_gameplay.object = {};
+		const auto object_effect = m.m_gameplay.object;
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
 		m.m_view->translation[11] = 50;
 		m.m_view->set_viewport(248, 192, 0, 495, 0, 383);
 		m.m_view->set_zoom(128, 128);
-		auto draw = [&](uint32_t texture, uint32_t polygon, bool collect) {
+		auto draw = [&](uint32_t texture, uint32_t polygon, bool collect, uint32_t owner = 0) {
 			m.m_pointpt = m.m_pointdb.get();
 			m.m_quadpt = m.m_quaddb.get();
 			m.m_rt_triangles.clear();
 			m.m_rt_collect = collect;
 			float depth = 0;
-			m.push_object(texture, polygon, 5500, depth);
+			m.push_object(texture, polygon, 5500, depth, owner);
 			return m.m_quadpt - m.m_quaddb.get();
 		};
 		const auto baseline = draw(0x40179, 0x100ede, false);
@@ -1230,9 +1229,33 @@ struct model1_video_test
 			m.set_raytrace_reflections(reflections);
 			assert(draw(0x40179, 0x100ede, true) == baseline);
 			assert(m.m_rt_triangles.empty());
+			const auto lights_baseline = draw(0x40000, 0x106ec4, false);
+			assert(lights_baseline > 0);
+			assert(draw(0x40000, 0x106ec4, true) == lights_baseline);
+			assert(m.m_rt_triangles.empty() == shadows);
+			m.m_gameplay.object = {};
+			assert(draw(0x40179, 0x100ede, true) == baseline);
+			assert(!m.m_rt_triangles.empty());
+			assert(draw(0x40000, 0x106ec4, true) == lights_baseline);
+			assert(!m.m_rt_triangles.empty());
+			m.m_gameplay.object = object_effect;
 			draw(0x40000, 0x180004, true);
 			assert(!m.m_rt_triangles.empty());
 		}
+		m.set_raytrace_shadows(false);
+		m.set_raytrace_reflections(true);
+		const uint32_t body = m.read32(0xfcd195 + 16);
+		const uint32_t texture = m.read32(body + 4), polygon = m.read32(body);
+		const uint32_t faces = m.read32(body + 8);
+		std::fill_n(m.m_tgp_ram.get() + texture - 0x40000, faces, 0x0dd);
+		m.m_tgp_ram[texture - 0x40000 + 1] = 0x1b0;
+		assert(draw(texture, polygon, true, 0x400d00) > 0);
+		assert(std::any_of(m.m_quaddb.get(), m.m_quadpt,
+			[](const auto &q) { return q.rt_reflection == RT_CAR; }));
+		m.m_gameplay.object = {};
+		assert(draw(texture, polygon, true, 0x400d00) > 0);
+		assert(std::none_of(m.m_quaddb.get(), m.m_quadpt,
+			[](const auto &q) { return q.rt_reflection != 0; }));
 	}
 
 	static void wingwar_arcade_parts()
@@ -3376,6 +3399,20 @@ struct model1_video_test
 				}
 			}
 		}
+		m.cpu().set_reg(31, 0x500100);
+		game::vr::set_lod(m, true);
+		for (bool full : { false, true }) {
+			game::vr::set_extended_draw_distance(m, full);
+			for (uint32_t caller : {0xffd5d3u, 0xffd603u, 0xffcec9u, 0xffd60bu}) {
+				m.write32(0x500100, caller);
+				const uint32_t expected = full && caller != 0xffd60b ? 0x7fffffffu : 123;
+				assert(m.m_gameplay.read32_value(0xff84a2, 0x5011b0, 123) == expected);
+			}
+			assert(m.m_gameplay.read32_value(0xffd36d, 0x501ac0, 123) == 123);
+			for (uint32_t pc : {0xffc374u, 0xffc39eu})
+				assert(m.m_gameplay.read32_value(pc, 0x501ac0, 123) == 123);
+			assert(m.m_gameplay.read32_value(0xffacff, 0x501ac0, 123) == 123);
+		}
 	}
 
 	static void trackside_distance(const char *dir, bool native, bool smooth = true, bool lod = true, bool racing = false)
@@ -3551,6 +3588,372 @@ struct model1_video_test
 				assert(calls[type] > 100 && outside[type] > 100 && pixels[type] > (type >= 6 ? 0 : 5));
 			if (type != 7) assert(writes[type] == calls[type] * (type == 0 || type == 2 ? 4 : 2));
 		}
+	}
+
+	static void collidable_scenery_distance(const char *dir, bool lod, bool racing, bool smooth, bool native = false)
+	{
+		model1 arcade(load_regions(dir, game::id{"vr"})), full(load_regions(dir, game::id{"vr"}));
+		for (model1 *m : { &arcade, &full }) {
+			m->set_smooth(smooth);
+			game::vr::set_lod(*m, lod);
+			m->reset();
+		}
+		game::vr::set_extended_draw_distance(arcade, false);
+		if (native) {
+			rec::hints map;
+			assert(map.read("assets/games/vr/vr_map.txt"));
+			rec::attach(full.cpu(), "vr");
+			assert(rec::build_native(full.program_rom(), map));
+			full.run_cpu = [](int n) { rec::run(n); };
+		}
+		std::array<std::vector<std::vector<uint32_t>>, 2> simulation;
+		for (int index = 0; index < 2; index++) {
+			model1 *m = index ? &full : &arcade;
+			const auto written = m->m_gameplay.work_ram_written;
+			m->m_gameplay.work_ram_written = [&, m, index, written](uint16_t mask) {
+				written(mask);
+				if (!(mask & 0xff) || m->cpu().pc() != 0xff7dc5) return;
+				auto &sample = simulation[index].emplace_back();
+				for (uint32_t car = 0x400d00; car < 0x403500; car += 0x280)
+					for (uint32_t field : {0x1eu, 0x22u, 0x26u, 0x30u, 0x44u, 0x191u})
+						sample.push_back(m->read32(car + field));
+				for (uint32_t record = 0x407900; record < m->read32(0x501368); record += 0x80)
+					if (m->read32(record + 0xa) == 0xffd2d8 || m->read32(record + 0xa) == 0xffcc7d ||
+						m->read32(record + 0xa) == 0xffc380 || m->read32(record + 0xa) == 0xffacf0)
+						for (uint32_t offset = 0x18; offset < 0x6b; offset++)
+							sample.push_back(m->read8(record + offset));
+			};
+		}
+		const auto matrix = full.m_gameplay.matrix_objects;
+		auto state = std::static_pointer_cast<game::vr::gameplay_state>(full.game_state());
+		std::vector<game::render_object> reference;
+		int hidden = 0, visible = 0, compared_base = 0, compared_arm = 0, mismatches = 0, paired = 0, interpolation = 0, race_frames = 0;
+		int boards = 0, compared_boards = 0, paired_boards = 0;
+		int cows = 0, distant_cows = 0, compared_cows = 0, paired_cows = 0;
+		int palms = 0, distant_palms = 0, compared_palms = 0, tilted_palms = 0, paired_palms = 0;
+		full.m_gameplay.matrix_objects = [&](uint32_t &word) {
+			const bool scenery = state->scenery_pending && full.cpu().pc() == 0xff8500 &&
+				full.read32(full.cpu().reg(31)) == 0xff846f;
+			auto extra = matrix(word);
+			if (!scenery) return extra;
+			std::array<uint32_t, 8> masks;
+			for (int i = 0; i < 8; i++) {
+				masks[i] = full.read32(0x501ac0 + i * 4);
+				full.write32(0x501ac0 + i * 4, 0);
+			}
+			state->scenery_pending = true;
+			uint32_t unused = word;
+			reference = matrix(unused);
+			for (int i = 0; i < 8; i++) full.write32(0x501ac0 + i * 4, masks[i]);
+			for (const auto &object : reference) {
+				if (!object.owner) continue;
+				const uint32_t handler = full.read32(object.owner + 0xa);
+				if (handler != 0xffd2d8 && handler != 0xffcc7d && handler != 0xffc380 && handler != 0xffacf0) continue;
+				const uint32_t cell = full.read16(object.owner + 0x34);
+				const bool was_visible = masks[cell / 32] & (1u << (cell % 32));
+				const int submitted = std::count_if(extra.begin(), extra.end(), [&](const auto &part) {
+					return part.key == object.key;
+				});
+				assert(submitted == 1);
+				assert(object.transform && object.key);
+				if (handler == 0xffc380) {
+					cows++;
+					distant_cows += !was_visible;
+				} else if (handler == 0xffacf0) {
+					palms++;
+					distant_palms += !was_visible;
+				} else if (handler == 0xffcc7d) boards++;
+				else if (was_visible) visible++; else hidden++;
+			}
+			return extra;
+		};
+		auto mat = [](const float *v) {
+			glm::mat4 r(1);
+			for (int c = 0; c < 3; c++) for (int k = 0; k < 3; k++) r[c][k] = v[c * 3 + k];
+			for (int k = 0; k < 3; k++) r[3][k] = v[9 + k];
+			return r;
+		};
+		bool checked_draw = false, checking_draw = false;
+		int suppressed = 0, copies = 0, shades = 0, drawn_distant_cows = 0, drawn_distant_palms = 0;
+		std::map<uint64_t, std::vector<std::array<float, 12>>> original_poses;
+		std::map<uint64_t, int> submitted_copies;
+		const auto object_effect = full.m_gameplay.object;
+		full.m_gameplay.object = [&](uint32_t owner, uint32_t texture, uint32_t polygon, uint32_t size, const float *data) {
+			auto effect = object_effect(owner, texture, polygon, size, data);
+			if (!checking_draw || owner < 0x407900 || owner >= 0x410000) return effect;
+			const uint32_t handler = full.read32(owner + 0xa);
+			if (handler != 0xffd2d8 && handler != 0xffcc7d && handler != 0xffc380 && handler != 0xffacf0) return effect;
+			assert(effect.hidden == (size != 0));
+			const uint64_t key = (uint64_t(owner) << 32) | polygon;
+			if (size) {
+				assert(!arcade.m_gameplay.object(owner, texture, polygon, size, data).hidden);
+				std::copy_n(full.m_view->translation, 12, original_poses[key].emplace_back().begin());
+				suppressed++;
+			} else {
+				copies++;
+				if (handler == 0xffc380 || handler == 0xffacf0) {
+					const uint32_t cell = full.read16(owner + 0x34);
+					if (!(full.read32(0x501ac0 + cell / 32 * 4) & (1u << (cell % 32)))) {
+						if (handler == 0xffc380) drawn_distant_cows++;
+						else drawn_distant_palms++;
+					}
+				}
+				const size_t part = submitted_copies[key]++;
+				assert(part < (handler == 0xffc380 ? full.read8(owner + 0x5a) : 1));
+				if (!smooth) {
+					if (const auto original = original_poses.find(key); original != original_poses.end() && part < original->second.size())
+						for (int k = 0; k < 12; k++)
+							assert(std::fabs(full.m_view->translation[k] - original->second[part][k]) < .01f);
+				}
+				if (full.m_shade_to) {
+					const auto &slot = full.m_logic[full.m_replay_older ? 0 : 1].slots[full.m_replay_slot];
+					const auto copy = std::find_if(slot.extra.begin(), slot.extra.end(), [&](const auto &o) {
+						return o.owner == owner && o.polygon == polygon && (handler != 0xffc380 || (o.key & 3) == part);
+					});
+					assert(copy != slot.extra.end() && copy->transform);
+					const glm::mat4 expected = mat(slot.mat) * mat(copy->transform->data());
+					for (int c = 0; c < 3; c++)
+						for (int r = 0; r < 3; r++)
+							assert(std::fabs(full.m_shade_to[c * 3 + r] - expected[c][r]) < .001f);
+					shades++;
+				}
+			}
+			return effect;
+		};
+		size_t matched = 0;
+		auto play = game::make_auto_play(game::id{"vr"}, "intermediate", 12345, false);
+		assert(play);
+		for (int frame = 1; frame <= (racing ? 7000 : 2200); frame++) {
+			if (!racing && frame == 1500)
+				for (model1 *m : { &arcade, &full })
+					for (uint32_t record = 0x407900; record < m->read32(0x501368); record += 0x80)
+						if (m->read32(record + 0xa) == 0xffacf0) {
+							m->write16(record + 0x2a, 0x4000);
+							m->write16(record + 0x2e, 0x2000);
+						}
+			if (racing) {
+				const auto in = play->frame(frame, full);
+				for (model1 *m : { &arcade, &full }) {
+					for (size_t c = 0; c < in.analog.size(); c++)
+						if (in.analog[c] >= 0) assert(m->set_analog_input(c, uint8_t(in.analog[c])));
+					for (size_t c = 0; c < in.pressed.size(); c++)
+						m->m_inputs[c] = uint8_t(~in.pressed[c]);
+				}
+			}
+			arcade.run_frame();
+			full.run_frame();
+			if (full.work_ram()[0x1138] == 0x14) race_frames++;
+			const size_t common = std::min(simulation[0].size(), simulation[1].size());
+			while (matched < common) {
+				assert(simulation[0][matched] == simulation[1][matched]);
+				matched++;
+			}
+			if (!checked_draw && visible) {
+				checking_draw = true;
+				model1::gpu_parts parts;
+				full.render_parts(double(full.frame_number()) - .5, parts);
+				checking_draw = false;
+				assert(suppressed > 0 && copies > 0);
+				assert(drawn_distant_cows > 0);
+				assert(drawn_distant_palms > 0);
+				if (smooth) assert(shades > 0);
+				checked_draw = true;
+			}
+			if (!smooth) continue;
+			const auto &list = full.m_logic[1];
+			if (!list.has_camera) continue;
+			full.blend_slots(full.m_logic[0], list, .5);
+			for (size_t i = 0; i < list.slots.size() && i < full.m_extra_pair.size(); i++) {
+				const auto &extra = list.slots[i].extra;
+				for (size_t j = 0; j < extra.size() && j < full.m_extra_pair[i].size(); j++) {
+					if (!extra[j].key || full.m_extra_pair[i][j] < 0) continue;
+					const auto &old = (*full.m_extra_from[i])[full.m_extra_pair[i][j]];
+					if (!extra[j].owner) continue;
+					const uint32_t handler = full.read32(extra[j].owner + 0xa);
+					if (handler != 0xffd2d8 && handler != 0xffcc7d && handler != 0xffc380 && handler != 0xffacf0) continue;
+					assert(old.owner == extra[j].owner && old.key == extra[j].key);
+					assert(handler == 0xffc380 || old.polygon == extra[j].polygon);
+					if (handler == 0xffc380) {
+						paired_cows++;
+						continue;
+					}
+					if (handler == 0xffcc7d) {
+						paired_boards++;
+						continue;
+					}
+					if (handler == 0xffacf0) {
+						paired_palms++;
+						continue;
+					}
+					paired++;
+					if (!interpolation && (extra[j].key & 3) == 2) {
+						auto previous = full.m_logic[0], current = list;
+						auto &arm = *current.slots[i].extra[j].transform;
+						const glm::mat4 turned = mat(arm.data()) *
+							glm::mat4_cast(glm::angleAxis(glm::radians(30.0f), glm::vec3(0, 0, 1)));
+						for (int c = 0; c < 3; c++)
+							for (int r = 0; r < 3; r++) arm[c * 3 + r] = turned[c][r];
+						full.blend_slots(previous, current, .5);
+						assert(full.m_extra_pair[i][j] >= 0);
+						const auto &from = *(*full.m_extra_from[i])[full.m_extra_pair[i][j]].transform;
+						const bool replaying = full.m_replaying, older = full.m_replay_older;
+						const int replay_slot = full.m_replay_slot;
+						full.m_replaying = true;
+						full.m_replay_older = false;
+						full.m_replay_slot = int(i);
+						float blended[12];
+						full.smooth_extra(j, arm, blended);
+						full.m_replaying = replaying;
+						full.m_replay_older = older;
+						full.m_replay_slot = replay_slot;
+						float from_delta = 0, to_delta = 0;
+						for (int k = 0; k < 12; k++) {
+							from_delta = std::max(from_delta, std::fabs(blended[k] - from[k]));
+							to_delta = std::max(to_delta, std::fabs(blended[k] - arm[k]));
+						}
+						assert(from_delta > .0001f && to_delta > .0001f);
+						interpolation++;
+						full.blend_slots(full.m_logic[0], list, .5);
+					}
+				}
+			}
+			std::map<uint32_t, int> cow_parts;
+			for (const auto &slot : list.slots) {
+				if (slot.owner < 0x407900 || slot.owner >= 0x410000 || slot.polys.empty()) continue;
+				const uint32_t handler = full.read32(slot.owner + 0xa);
+				if (handler != 0xffd2d8 && handler != 0xffcc7d && handler != 0xffc380 && handler != 0xffacf0) continue;
+				const int cow_part = handler == 0xffc380 ? cow_parts[slot.owner]++ : -1;
+				for (const auto &object : reference) {
+					if (object.owner != slot.owner || object.polygon != slot.polys[0] || !object.transform) continue;
+					if (cow_part >= 0 && (object.key & 3) != uint64_t(cow_part)) continue;
+					const glm::mat4 actual = glm::inverse(mat(list.camera.data())) * mat(slot.mat);
+					const glm::mat4 expected = mat(object.transform->data());
+					float error = 0;
+					for (int c = 0; c < 4; c++)
+						for (int r = 0; r < 3; r++) error = std::max(error, std::fabs(actual[c][r] - expected[c][r]));
+					if (error < .01f) {
+						if (handler == 0xffc380) compared_cows++;
+						else if (handler == 0xffacf0) {
+							compared_palms++;
+							tilted_palms += std::fabs(expected[1][2]) > .01f;
+						}
+						else if (handler == 0xffcc7d) compared_boards++;
+						else if ((object.key & 3) == 1) compared_base++; else compared_arm++;
+					} else mismatches++;
+				}
+				assert(!slot.camera_follow);
+			}
+		}
+		printf("VR barrier (%s, %s, LOD %s, smooth %s): %d hidden and %d visible parts, %d/%d matching poses, %d mismatches, %d pairs, %zu simulation updates; boards: %d poses, %d pairs\n",
+			native ? "native" : "interpreter", racing ? "race" : "attract", lod ? "on" : "off", smooth ? "on" : "off",
+			hidden, visible, compared_base, compared_arm, mismatches, paired, matched, compared_boards, paired_boards);
+		assert(hidden > 100 && visible > 10 && matched > 100 && checked_draw);
+		if (smooth) assert(compared_base > 10 && compared_arm > 10 && paired > 100 && interpolation == 1);
+		assert(boards > 100);
+		if (smooth) assert(compared_boards > 10 && paired_boards > 100);
+		printf("VR cow distance: %d copies (%d outside the arcade mask), %d matching poses, %d pairs\n",
+			cows, distant_cows, compared_cows, paired_cows);
+		assert(cows > 100 && distant_cows > 100);
+		if (smooth) assert(compared_cows > 10 && paired_cows > 100);
+		printf("VR short palm distance: %d copies (%d outside the arcade mask), %d matching poses (%d tilted), %d pairs\n",
+			palms, distant_palms, compared_palms, tilted_palms, paired_palms);
+		assert(palms > 100 && distant_palms > 100);
+		if (smooth) assert(compared_palms > 10 && paired_palms > 100);
+		if (smooth && !racing) assert(tilted_palms > 10);
+		if (racing) assert(race_frames > 1000);
+		if (smooth) assert(mismatches == 0);
+		if (native) assert(rec::fallback_count() == 0);
+	}
+
+	static void cow_motion(const char *dir, bool native)
+	{
+		model1 m(load_regions(dir, game::id{"vr"}));
+		m.set_smooth(true);
+		m.reset();
+		if (native) {
+			rec::hints map;
+			assert(map.read("assets/games/vr/vr_map.txt"));
+			rec::attach(m.cpu(), "vr");
+			assert(rec::build_native(m.program_rom(), map));
+			m.run_cpu = [](int n) { rec::run(n); };
+		}
+		std::set<uint32_t> models, callers;
+		for (int offset = 0; offset < 16 * 4; offset += 4)
+			models.insert(m.read32(m.read32(0xfd9503 + offset)));
+		const auto matrix = m.m_gameplay.matrix_objects;
+		m.m_gameplay.matrix_objects = [&](uint32_t &word) {
+			if (m.cpu().pc() == 0xff8500) {
+				const uint32_t record = m.cpu().reg(25);
+				if (record >= 0x407900 && record < m.read32(0x501368) && m.read32(record + 0xa) == 0xffc380)
+					callers.insert(m.read32(m.cpu().reg(31)));
+			}
+			return matrix(word);
+		};
+		auto mat = [](const float *v) {
+			glm::mat4 r(1);
+			for (int c = 0; c < 3; c++) for (int k = 0; k < 3; k++) r[c][k] = v[c * 3 + k];
+			for (int k = 0; k < 3; k++) r[3][k] = v[9 + k];
+			return r;
+		};
+		auto cows = [&](const model1::logic_frame &frame) {
+			std::map<uint32_t, std::vector<size_t>> owners;
+			for (size_t i = 0; i < frame.slots.size(); i++) {
+				const auto &slot = frame.slots[i];
+				if (slot.polys.empty() || !models.count(slot.polys[0])) continue;
+				assert(slot.owner >= 0x407900 && slot.owner < 0x410000 && !slot.camera_follow);
+				owners[slot.owner].push_back(i);
+			}
+			return owners;
+		};
+		int checked = 0, swaps = 0, grouped = 0;
+		float largest_turn = 0;
+		auto play = game::make_auto_play(game::id{"vr"}, "intermediate", 12345, false);
+		assert(play);
+		for (int f = 1; f <= 7000; f++) {
+			const auto input = play->frame(f, m);
+			for (size_t c = 0; c < input.analog.size(); c++)
+				if (input.analog[c] >= 0) assert(m.set_analog_input(c, uint8_t(input.analog[c])));
+			for (size_t c = 0; c < input.pressed.size(); c++) m.m_inputs[c] = uint8_t(~input.pressed[c]);
+			m.run_frame();
+			const auto &a = m.m_logic[0], &b = m.m_logic[1];
+			if (!a.has_camera || !b.has_camera || b.frame != f - 1) continue;
+			const auto old = cows(a), current = cows(b);
+			m.blend_slots(a, b, .5);
+			if (m.m_blend_cut) continue;
+			const glm::mat4 ca = mat(a.camera.data()), cb = mat(b.camera.data());
+			const glm::mat4 ia = glm::affineInverse(ca), ib = glm::affineInverse(cb);
+			const glm::quat qa = glm::normalize(glm::quat_cast(glm::mat3(ca)));
+			const glm::quat qb = glm::normalize(glm::quat_cast(glm::mat3(cb)));
+			for (float u : {0.0f, .25f, .5f, .75f, .99f}) {
+				m.blend_slots(a, b, u);
+				glm::mat4 camera = glm::mat4_cast(glm::slerp(qa, qb, u));
+				camera[3] = glm::vec4(-glm::mat3(camera) * glm::mix(glm::vec3(ia[3]), glm::vec3(ib[3]), u), 1);
+				for (const auto &[owner, parts] : current) {
+					const auto was = old.find(owner);
+					if (was == old.end() || was->second.size() != parts.size()) continue;
+					for (size_t k = 0; k < parts.size(); k++) {
+						const auto &from = a.slots[was->second[k]], &to = b.slots[parts[k]];
+						const glm::vec3 p0 = glm::vec3((ia * mat(from.mat))[3]);
+						const glm::vec3 p1 = glm::vec3((ib * mat(to.mat))[3]);
+						if (glm::length(p1 - p0) > 20) continue;
+						assert(m.m_blend_ok[parts[k]]);
+						const glm::vec3 expected = glm::vec3(camera * glm::vec4(glm::mix(p0, p1, u), 1));
+						const float *blended = m.m_blend[parts[k]].data();
+						assert(glm::length(glm::vec3(blended[9], blended[10], blended[11]) - expected) < .02f);
+						if (u != .5f) continue;
+						checked++;
+						swaps += from.polys[0] != to.polys[0];
+						grouped += parts.size() > 1;
+						largest_turn = std::max(largest_turn, 2 * std::acos(std::clamp(std::fabs(glm::dot(qa, qb)), 0.0f, 1.0f)));
+					}
+				}
+			}
+		}
+		printf("VR cows (%s): %d world-camera poses, %d model swaps, %d grouped poses, %zu callers; largest camera turn %.3f degrees\n",
+			native ? "native" : "interpreter", checked, swaps, grouped, callers.size(), glm::degrees(largest_turn));
+		assert(checked > 100 && swaps > 10 && grouped > 100 && largest_turn > .001f);
+		assert(callers.count(0xffc831) && callers.count(0xffc8e6) && callers.count(0xffc9b1));
+		if (native) assert(rec::fallback_count() == 0);
 	}
 
 	static void expert_billboard_motion(const char *dir)
@@ -4718,7 +5121,8 @@ struct model1_video_test
 		m.cpu().reg_ptr()[19] = 0x401700;
 		m.cpu().reg_ptr()[25] = 0x40a300;
 		m.cpu().reg_ptr()[31] = 0x500100;
-		for (uint32_t caller : { 0xffb607, 0xffddd4, 0xffddeb, 0xffde6e, 0xffdedc, 0xffdf42, 0xffcec9, 0xff8470 }) {
+		for (uint32_t caller : { 0xffb607, 0xffddd4, 0xffddeb, 0xffde6e, 0xffdedc, 0xffdf42,
+			0xffcec9, 0xffd5d3, 0xffd603, 0xffc831, 0xffc8e6, 0xffc9b1, 0xffca7c, 0xffaead, 0xff8470 }) {
 			m.write32(0x500100, caller);
 			m.list_written(0, 8);
 			assert(m.m_list_owner[0][8] == (caller == 0xff8470 ? 0x401700 : 0x40a300));
@@ -4760,6 +5164,29 @@ struct model1_video_test
 		a.slots[1].owner = b.slots[1].owner = car.owner;
 		m.blend_slots(a, b, .5);
 		assert(std::fabs(m.m_blend[1][9] - 10.5f) > 2);
+
+		model1::logic_frame old, current;
+		old.has_camera = current.has_camera = true;
+		for (int k : {0, 4, 8}) old.camera[k] = current.camera[k] = 1;
+		model1::slot world;
+		world.owner = 1;
+		world.polys = {123};
+		game::render_object extra{0x40000, 0x1116c5, 0, 0x40a300};
+		extra.transform = std::array<float, 12>{1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 0, 20};
+		world.extra.push_back(extra);
+		old.slots = {world};
+		world.extra.clear();
+		model1::slot gate;
+		gate.owner = extra.owner;
+		gate.camera_follow = false;
+		gate.polys = {extra.polygon};
+		gate.mat[9] = 12;
+		gate.mat[11] = 20;
+		current.slots = {world, gate};
+		m.blend_slots(old, current, .5);
+		assert(m.m_blend_ok[1]);
+		assert(std::fabs(m.m_blend_from[1][9] - 10) < .001f);
+		assert(std::fabs(m.m_blend[1][9] - 11) < .001f);
 		m.set_smooth(false);
 		m.cpu().set_reg(19, 0x401700);
 		m.list_written(0, 40);
@@ -6421,6 +6848,20 @@ int main(int argc, char **argv)
 		puts("Object-part occlusion ordering tests passed");
 		return 0;
 	}
+	if (argc > 2 && std::string(argv[2]) == "--cow-motion") {
+		model1_video_test::cow_motion(argv[1], false);
+		model1_video_test::cow_motion(argv[1], true);
+		return 0;
+	}
+	if (argc > 2 && (std::string(argv[2]) == "--barrier-distance" || std::string(argv[2]) == "--cow-distance" ||
+		std::string(argv[2]) == "--palm-distance")) {
+		model1_video_test::trackside_collisions();
+		for (bool lod : { false, true }) model1_video_test::collidable_scenery_distance(argv[1], lod, false, true);
+		model1_video_test::collidable_scenery_distance(argv[1], true, false, false);
+		model1_video_test::collidable_scenery_distance(argv[1], true, true, true);
+		model1_video_test::collidable_scenery_distance(argv[1], true, true, true, true);
+		return 0;
+	}
 	if (argc > 2 && std::string(argv[1]) == "--raytrace-game-over-rom") {
 		model1_video_test::raytrace_game_over_rom(argv[2]);
 		puts("Ray-tracing game-over ROM tests passed");
@@ -6444,6 +6885,11 @@ int main(int argc, char **argv)
 	if (argc > 1 && std::string(argv[1]) == "--raytrace-stands") {
 		model1_video_test::raytrace_stand_seating();
 		puts("Ray-tracing stand seating tests passed");
+		return 0;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--raytrace-surfaces") {
+		model1_video_test::raytrace_vr_surfaces();
+		puts("Ray-tracing surface policy tests passed");
 		return 0;
 	}
 	if (argc > 1 && std::string(argv[1]) == "--road-marking-depth") {

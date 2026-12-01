@@ -93,7 +93,24 @@ but excluded from ray tracing; the banner fabric and supports remain in the BVH.
 The start-line traffic lights (polygon `0x106ec4`) are likewise drawn normally but kept out of
 the BVH, so they cast no shadow.
 The screen-space GAME OVER model (`0x100ede`) is also excluded from the BVH, for both shadows
-and reflections. Its nonvisual regression is `build/bin/model1_video_test --raytrace-game-over-rom build/vr`.
+and reflections. Both object exclusions are selected by VR's gameplay object callback through
+the generic `object_effects::raytrace` flag, which defaults to enabled; the shared renderer
+does not identify these VR models. Traffic lights remain in reflections-only scenes, preserving
+the existing behavior. Their nonvisual regression is
+`build/bin/model1_video_test --raytrace-game-over-rom build/vr`.
+
+VR's surface policies live in `src/games/vr/video.cpp`: banner lettering, road-marking
+classification and depth bias, grandstand material remapping, car-paint/water reflection
+classification, and replacement of the original stippled car shadow. The shared renderer
+only applies the generic `object_effects::surface` result, preserving the flat-depth register
+when biasing a drawn face. RT availability is a `video_traits` capability, enabled only by VR.
+`build/bin/model1_video_test --raytrace-surfaces` checks surface exclusion without pixel comparisons.
+
+Tile-cache reuse is selected by each game's `tile_cache` callback: VR and SWA use revisions,
+SWA ignores palette changes for its disabled layer 6, and Wing War keeps its cross-map starfield
+and narrow scenes on per-frame redraws. VR's partial-HUD and row-span clearing optimizations,
+SWA's separate above-HUD composition, and VR's Android simulation tracing are declared by
+game traits/profiles rather than game-name checks in the shared machine.
 
 Rebuilding the BVH and tracing at render resolution can be expensive. It only sees
 geometry submitted in the same viewport batch: objects
@@ -299,10 +316,10 @@ This applies with reflections Off as well.
 The nonvisual `--object-part-order` video test covers near/far tyres,
 both sort paths and excluded objects; appearance is checked manually.
 VR's car records, model tables and reflection-material rules live in
-`src/games/vr/video.cpp`. Its `video_traits` callbacks identify occlusion groups
-and prepare per-object reflection classifiers. The shared renderer only consumes
-that metadata and performs the geometry ordering and tracing; other games do not
-opt into these VR treatments.
+`src/games/vr/video.cpp`. Its `video_traits` callback identifies occlusion groups;
+its object and surface effects classify reflection materials and tracing
+exclusions. The shared renderer only consumes that metadata and performs the
+geometry ordering and tracing; other games do not opt into these VR treatments.
 
 For reflections, GPU BVH traversal visits nearer child bounds first and skips
 branches beyond the closest hit; equal-distance hits retain the original traversal
@@ -2086,17 +2103,42 @@ matrix ownership. This handler has no collision queries. `build/bin/model1_video
 It verifies all 5,328 board calls (4,248 outside the original mask), visible distant boards in
 249 active-race pixel samples, and unchanged simulation across 2,699 matched updates.
 Breakable boards keep their original gate at `FFCC8C`: it freezes impact detection, motion,
-breakage and sound together outside the arcade mask. Full adds their missing meshes to the
-host-only scenery supplement, using each board's saved translation, three rotations and
+breakage and sound together outside the arcade mask. Full draws their meshes through the
+host-only scenery supplement at every distance, using each board's saved translation, three rotations and
 animation offsets without executing any extra board logic. Supplemental objects carry an
 optional local transform and owner; the renderer composes it with the current camera, and
-retained-list hashes include the saved pose. Originally visible boards retain their arcade
-drawing path, with R25 ownership at caller `FFCEC9`. The direction-sign regression also
+retained-list hashes include the saved pose. The original drawing calls still run, with R25
+ownership at caller `FFCEC9`, but Full hides those copies to avoid a rendering-path handoff.
+Stable board keys also pair their saved poses for interpolation. The direction-sign regression also
 compares every breakable board's state bytes at matched simulation boundaries in races and
 attract mode, and checks actual distant-board pixels across both backends and motion modes.
+Full distance also bypasses the drawing budget for `FFCEC9`, so a board already inside the
+arcade visibility mask is not lost when the budget is exhausted.
 Static coverage is checked against
 the course table captured when its list was written, not the next scene's table during camera cuts.
 The smooth Full runs retain every static course object across all 2,186 scenery lists.
+
+The striped Medium-course barriers use the collision-bearing visibility gate at `FFD36D`.
+Full distance draws their base and rotating arm from their saved poses at every distance without changing
+that gate or running extra collision logic. The original calls still run with R25 ownership and
+budget bypass at `FFD5D3` and `FFD603`, but their geometry is hidden in Full mode. This keeps
+both barriers and breakable boards on one rendering path across visibility-mask boundaries.
+Transformed supplements compose their local rotations with both lighting endpoints, rather
+than shading their normals using the parent camera matrix alone. Keyed supplemental poses are
+paired for smooth motion. `build/bin/model1_video_test build/vr --barrier-distance` checks
+both parts and breakable boards against the game's matrices, visibility, interpolation, lighting
+transforms and unchanged simulation in attract mode and a Medium race, with smoothing on and off.
+Arcade distance retains the original visibility behavior.
+The short palms beside Medium's checkpoint use a separate handler (`FFACF0`) from the tall,
+wind-animated palms. Its visibility gate at `FFACFF` also freezes collision and knock-over
+animation, so Full renders its saved position and X rotation through the same keyed supplement,
+without bypassing that gate. Original copies are hidden only in Full mode; caller `FFAEAD`
+uses R25 matrix ownership. `build/bin/model1_video_test build/vr --palm-distance` also checks
+these palms' distant submission, matching upright and tilted poses, interpolation and unchanged
+simulation on both backends.
+When a supplemented part enters the arcade visibility mask, record-based interpolation can
+start from its previous supplemented pose instead of jumping to the newly submitted matrix.
+`build/bin/model1_video_test --record-interpolation` covers that handoff.
 
 The initial 7x7 implementation was validated with the gameplay regression, which checks boundaries and masks,
 then compares actual rendered polygon counts at matching cameras using local ROMs on the interpreter and native
@@ -2196,6 +2238,24 @@ compares native and interpreter ownership and 2x widescreen pictures through the
 Both distance modes pass 347 views and 2,109 palm-part pairings each; 142 native/interpreter
 in-between pictures match pixel for pixel, without interpreter fallback. The foreground-logo and sky
 regressions still pass.
+
+The Medium-course cows also use R25, while R19 still identifies the player car. Their four
+drawing callers (`FFC831`, `FFC8E6`, `FFC9B1`, `FFCA7C`) are tagged as animated scenery, including
+the additional cows in grouped draws. This preserves their own motion and animation-model
+changes while following the shared interpolated world camera, rather than the car's screen-space
+blend. `build/bin/model1_video_test build/vr --cow-motion` checks ownership, animation swaps,
+grouped poses and fractional camera-relative positions on the interpreter and native backends.
+The metadata regression also covers the third grouped-cow caller.
+
+Full draw distance also draws cows through the host-only scenery supplement at every distance,
+hiding the original draw copies but leaving the visibility gates at `FFC374` and `FFC39E`
+unchanged. Saved poses preserve each group's one, two or three cows, calf scale, pitch, yaw,
+formation offsets and all 16 animation models. Stable per-cow keys pair poses across animation
+swaps, so entering the arcade visibility mask does not switch rendering paths.
+`build/bin/model1_video_test build/vr --cow-distance` checks distant submissions, original-pose
+agreement, duplicate suppression, lighting transforms, interpolation and unchanged cow/car
+simulation in attract mode and a Medium race, on both backends and with smoothing on and off.
+Arcade distance retains the game's original cow visibility.
 
 ## VR's language setting
 
