@@ -267,6 +267,7 @@ gameplay_callbacks create_gameplay(model1 &machine)
 	gameplay_callbacks callbacks;
 	auto state = std::make_shared<gameplay_state>();
 	callbacks.state = state;
+	callbacks.tile_cache = [](int, bool) { return tile_cache_policy::revision; };
 	callbacks.reset = [&machine, state] {
 		machine.set_rear_view(false);
 		state->scenery_pending = false;
@@ -413,8 +414,8 @@ gameplay_callbacks create_gameplay(model1 &machine)
 			return value ^ 0x8000;
 		return value;
 	};
-	callbacks.object = [&machine, state](uint32_t owner, uint32_t, uint32_t polygon, uint32_t size, const float *) {
-		object_effects effect;
+	callbacks.object = [&machine, state](uint32_t owner, uint32_t, uint32_t polygon, uint32_t size, const float *data) {
+		object_effects effect = video_effects(machine, owner, polygon, data);
 		// Full draws collidable props from saved poses throughout, not just outside the mask.
 		// Arcade calls have a nonzero face limit; renderer-only copies walk to the terminator.
 		if (state->extended_draw_distance && size && owner >= 0x407900 && owner < 0x410000) {

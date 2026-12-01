@@ -322,26 +322,26 @@ struct model1_video_test
 		const model1_raytrace::bvh coincident_scene(coincident);
 		nearest = coincident_scene.nearest({0, 0, 0}, {0, 0, 1}, UINT32_MAX);
 		assert(nearest && nearest->source == 8 && nearest->color == 8);
-		assert(model1_raytrace::vr_water_surface(0x49198, 0x315, {0, -1, 0}));
+		assert(game::vr::water_surface(0x49198, 0x315, {0, -1, 0}));
 		for (uint16_t pen : {0x275, 0x277, 0x278})
-			assert(model1_raytrace::vr_water_surface(0x22353, pen, {0, -1, 0}));
+			assert(game::vr::water_surface(0x22353, pen, {0, -1, 0}));
 		for (uint16_t pen : {0x259, 0x25a, 0x25b})
-			assert(model1_raytrace::vr_water_surface(0x35210, pen, {0, -1, 0}));
-		assert(!model1_raytrace::vr_water_surface(0x35210, 0x258, {0, -1, 0}));
-		assert(!model1_raytrace::vr_water_surface(0x35210, 0x25c, {0, -1, 0}));
-		assert(!model1_raytrace::vr_water_surface(0x35210, 0x259, {1, 0, 0}));
-		assert(!model1_raytrace::vr_water_surface(0x22353, 0x276, {0, -1, 0}));
-		assert(!model1_raytrace::vr_water_surface(0x22353, 0x275, {1, 0, 0}));
-		assert(!model1_raytrace::vr_water_surface(0x150004, 0x278, {0, -1, 0}));
+			assert(game::vr::water_surface(0x35210, pen, {0, -1, 0}));
+		assert(!game::vr::water_surface(0x35210, 0x258, {0, -1, 0}));
+		assert(!game::vr::water_surface(0x35210, 0x25c, {0, -1, 0}));
+		assert(!game::vr::water_surface(0x35210, 0x259, {1, 0, 0}));
+		assert(!game::vr::water_surface(0x22353, 0x276, {0, -1, 0}));
+		assert(!game::vr::water_surface(0x22353, 0x275, {1, 0, 0}));
+		assert(!game::vr::water_surface(0x150004, 0x278, {0, -1, 0}));
 		for (uint16_t pen : {0x2bb, 0x2bc, 0x2bd, 0x2be, 0x316, 0x317})
-			assert(model1_raytrace::vr_water_surface(0x55db1, pen, {0, -1, 0}));
-		assert(!model1_raytrace::vr_water_surface(0x49198, 0x315, {1, 0, 0}));
-		assert(!model1_raytrace::vr_water_surface(0x49198, 0x314, {0, -1, 0}));
-		assert(!model1_raytrace::vr_water_surface(0x150004, 0x315, {0, -1, 0}));
-		assert(model1_raytrace::vr_car_paint(0x1f, 0x1b0));
-		assert(model1_raytrace::vr_car_paint(0x1b0, 0x1b0));
-		assert(!model1_raytrace::vr_car_paint(0x0dd, 0x1b0));
-		assert(!model1_raytrace::vr_car_paint(0xffff, 0xffff));
+			assert(game::vr::water_surface(0x55db1, pen, {0, -1, 0}));
+		assert(!game::vr::water_surface(0x49198, 0x315, {1, 0, 0}));
+		assert(!game::vr::water_surface(0x49198, 0x314, {0, -1, 0}));
+		assert(!game::vr::water_surface(0x150004, 0x315, {0, -1, 0}));
+		assert(game::vr::car_paint(0x1f, 0x1b0));
+		assert(game::vr::car_paint(0x1b0, 0x1b0));
+		assert(!game::vr::car_paint(0x0dd, 0x1b0));
+		assert(!game::vr::car_paint(0xffff, 0xffff));
 		std::vector<model1_raytrace::triangle> spaced;
 		for (int i = 0; i < 64; i++) {
 			const float x = float((i - 32) * 3);
@@ -668,10 +668,13 @@ struct model1_video_test
 		regions.title = game::id{"vr"};
 		regions.polygons.resize((0x12a822 + 16) * sizeof(uint32_t));
 		std::memcpy(regions.polygons.data() + 0x12a822 * sizeof(uint32_t), object, sizeof object);
+		std::memcpy(regions.polygons.data() + 0x49198 * sizeof(uint32_t), object, sizeof object);
 		const uint32_t shadow_flags = 0x6901;
 		std::memcpy(regions.polygons.data() + (0x12a822 + 6) * sizeof(uint32_t), &shadow_flags, sizeof shadow_flags);
+		const uint32_t water_flags = 0x4901;
+		std::memcpy(regions.polygons.data() + (0x49198 + 6) * sizeof(uint32_t), &water_flags, sizeof water_flags);
 		model1 m(std::move(regions));
-		m.m_gameplay.object = {};
+		m.set_raytrace_shadows(true);
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
@@ -730,6 +733,16 @@ struct model1_video_test
 		poly[7] = 1; poly[8] = 0;
 		assert(push(0x800000, 1) == 1);
 		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
+		m.set_raytrace_reflections(true);
+		m.m_tgp_ram[0] = 0x315;
+		assert(push(0x49198, 1) == 1);
+		assert(m.m_quaddb[0].rt_reflection == RT_WATER);
+		poly[7] = 0; poly[8] = -1;
+		assert(push(0x800000, 1) == 1);
+		assert(m.m_quaddb[0].rt_reflection == 0);
+		m.m_gameplay.object = {};
+		assert(push(0x49198, 1) == 1);
+		assert(m.m_quaddb[0].rt_reflection == 0);
 	}
 
 	static void raytrace_stand_seating()
@@ -747,7 +760,6 @@ struct model1_video_test
 			std::memcpy(regions.polygons.data() + (address + 6) * sizeof(uint32_t), &flags, sizeof flags);
 		}
 		model1 m(std::move(regions));
-		m.m_gameplay.object = {};
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
@@ -807,7 +819,6 @@ struct model1_video_test
 		model1::regions regions{};
 		regions.title = game::id{"vr"};
 		model1 m(std::move(regions));
-		m.m_gameplay.object = {};
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		m.m_view->set_viewport(248, 192, 0, 495, 0, 383);
@@ -867,7 +878,7 @@ struct model1_video_test
 		m.m_tgp_ram[1] = 0x400 | 0x242;
 		unbiased();
 		m.m_tgp_ram[1] = 0x400 | 0x28c;
-		m.m_regions.title = game::id{"vf"};
+		m.m_gameplay.object = {};
 		unbiased();
 	}
 
@@ -897,7 +908,6 @@ struct model1_video_test
 		for (uint32_t i = 0; i < 128; i++) store(first + i * stride);
 
 		model1 m(std::move(regions));
-		m.m_gameplay.object = {};
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
@@ -952,12 +962,15 @@ struct model1_video_test
 		assert(m.m_rt_triangles.size() == faces * 2);
 		assert(m.m_rt_triangles[0].single_sided && m.m_rt_triangles[1].single_sided);
 		assert(!m.m_rt_triangles[2].single_sided);
+		m.m_gameplay.object = {};
+		push(start_banner, faces, true);
+		assert(m.m_rt_triangles.size() == faces * 2);
 	}
 
 	static void raytrace_banners_rom(const char *dir)
 	{
 		model1 m(load_regions(dir, game::id{"vr"}));
-		m.m_gameplay.object = {};
+		const auto object_effect = m.m_gameplay.object;
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
@@ -982,6 +995,7 @@ struct model1_video_test
 			}
 		}
 		// The start-line traffic lights draw normally but cast no ray-traced shadow.
+		m.m_gameplay.object = object_effect;
 		m.m_rt_shadows_setting = true;
 		m.m_pointpt = m.m_pointdb.get();
 		m.m_quadpt = m.m_quaddb.get();
@@ -1000,20 +1014,20 @@ struct model1_video_test
 	static void raytrace_game_over_rom(const char *dir)
 	{
 		model1 m(load_regions(dir, game::id{"vr"}));
-		m.m_gameplay.object = {};
+		const auto object_effect = m.m_gameplay.object;
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
 		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
 		m.m_view->translation[11] = 50;
 		m.m_view->set_viewport(248, 192, 0, 495, 0, 383);
 		m.m_view->set_zoom(128, 128);
-		auto draw = [&](uint32_t texture, uint32_t polygon, bool collect) {
+		auto draw = [&](uint32_t texture, uint32_t polygon, bool collect, uint32_t owner = 0) {
 			m.m_pointpt = m.m_pointdb.get();
 			m.m_quadpt = m.m_quaddb.get();
 			m.m_rt_triangles.clear();
 			m.m_rt_collect = collect;
 			float depth = 0;
-			m.push_object(texture, polygon, 5500, depth);
+			m.push_object(texture, polygon, 5500, depth, owner);
 			return m.m_quadpt - m.m_quaddb.get();
 		};
 		const auto baseline = draw(0x40179, 0x100ede, false);
@@ -1023,9 +1037,33 @@ struct model1_video_test
 			m.set_raytrace_reflections(reflections);
 			assert(draw(0x40179, 0x100ede, true) == baseline);
 			assert(m.m_rt_triangles.empty());
+			const auto lights_baseline = draw(0x40000, 0x106ec4, false);
+			assert(lights_baseline > 0);
+			assert(draw(0x40000, 0x106ec4, true) == lights_baseline);
+			assert(m.m_rt_triangles.empty() == shadows);
+			m.m_gameplay.object = {};
+			assert(draw(0x40179, 0x100ede, true) == baseline);
+			assert(!m.m_rt_triangles.empty());
+			assert(draw(0x40000, 0x106ec4, true) == lights_baseline);
+			assert(!m.m_rt_triangles.empty());
+			m.m_gameplay.object = object_effect;
 			draw(0x40000, 0x180004, true);
 			assert(!m.m_rt_triangles.empty());
 		}
+		m.set_raytrace_shadows(false);
+		m.set_raytrace_reflections(true);
+		const uint32_t body = m.read32(0xfcd195 + 16);
+		const uint32_t texture = m.read32(body + 4), polygon = m.read32(body);
+		const uint32_t faces = m.read32(body + 8);
+		std::fill_n(m.m_tgp_ram.get() + texture - 0x40000, faces, 0x0dd);
+		m.m_tgp_ram[texture - 0x40000 + 1] = 0x1b0;
+		assert(draw(texture, polygon, true, 0x400d00) > 0);
+		assert(std::any_of(m.m_quaddb.get(), m.m_quadpt,
+			[](const auto &q) { return q.rt_reflection == RT_CAR; }));
+		m.m_gameplay.object = {};
+		assert(draw(texture, polygon, true, 0x400d00) > 0);
+		assert(std::none_of(m.m_quaddb.get(), m.m_quadpt,
+			[](const auto &q) { return q.rt_reflection != 0; }));
 	}
 
 	static void wingwar_arcade_parts()
@@ -6640,6 +6678,11 @@ int main(int argc, char **argv)
 	if (argc > 1 && std::string(argv[1]) == "--raytrace-stands") {
 		model1_video_test::raytrace_stand_seating();
 		puts("Ray-tracing stand seating tests passed");
+		return 0;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--raytrace-surfaces") {
+		model1_video_test::raytrace_vr_surfaces();
+		puts("Ray-tracing surface policy tests passed");
 		return 0;
 	}
 	if (argc > 1 && std::string(argv[1]) == "--road-marking-depth") {

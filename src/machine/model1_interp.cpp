@@ -674,7 +674,7 @@ bool model1::render_smooth(double now, bool shown)
 	const auto render_done = m_render_done;     // emulation state: drawing again mustn't touch it
 	const int quads = m_last_quads;
 	gpu_parts *const parts = m_parts;
-	if (parts && title().name != "swa" && m_logic[m_replay_older ? 0 : 1].above_hud) {
+	if (parts && !m_video->separate_overlay_parts && m_logic[m_replay_older ? 0 : 1].above_hud) {
 		// Parts cannot composite above-HUD objects. Choose the whole picture before drawing its 3D.
 		m_parts = nullptr;
 		m_parts_whole = true;

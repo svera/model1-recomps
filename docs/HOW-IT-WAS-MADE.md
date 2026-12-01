@@ -93,7 +93,24 @@ but excluded from ray tracing; the banner fabric and supports remain in the BVH.
 The start-line traffic lights (polygon `0x106ec4`) are likewise drawn normally but kept out of
 the BVH, so they cast no shadow.
 The screen-space GAME OVER model (`0x100ede`) is also excluded from the BVH, for both shadows
-and reflections. Its nonvisual regression is `build/bin/model1_video_test --raytrace-game-over-rom build/vr`.
+and reflections. Both object exclusions are selected by VR's gameplay object callback through
+the generic `object_effects::raytrace` flag, which defaults to enabled; the shared renderer
+does not identify these VR models. Traffic lights remain in reflections-only scenes, preserving
+the existing behavior. Their nonvisual regression is
+`build/bin/model1_video_test --raytrace-game-over-rom build/vr`.
+
+VR's surface policies live in `src/games/vr/video.cpp`: banner lettering, road-marking
+classification and depth bias, grandstand material remapping, car-paint/water reflection
+classification, and replacement of the original stippled car shadow. The shared renderer
+only applies the generic `object_effects::surface` result, preserving the flat-depth register
+when biasing a drawn face. RT availability is a `video_traits` capability, enabled only by VR.
+`build/bin/model1_video_test --raytrace-surfaces` checks surface exclusion without pixel comparisons.
+
+Tile-cache reuse is selected by each game's `tile_cache` callback: VR and SWA use revisions,
+SWA ignores palette changes for its disabled layer 6, and Wing War keeps its cross-map starfield
+and narrow scenes on per-frame redraws. VR's partial-HUD and row-span clearing optimizations,
+SWA's separate above-HUD composition, and VR's Android simulation tracing are declared by
+game traits/profiles rather than game-name checks in the shared machine.
 
 Rebuilding the BVH and tracing at render resolution can be expensive. It only sees
 geometry submitted in the same viewport batch: objects
