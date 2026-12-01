@@ -92,6 +92,8 @@ The lettering on the animated start and checkpoint banners is likewise rasterize
 but excluded from ray tracing; the banner fabric and supports remain in the BVH.
 The start-line traffic lights (polygon `0x106ec4`) are likewise drawn normally but kept out of
 the BVH, so they cast no shadow.
+The screen-space GAME OVER model (`0x100ede`) is also excluded from the BVH, for both shadows
+and reflections. Its nonvisual regression is `build/bin/model1_video_test --raytrace-game-over-rom build/vr`.
 
 Rebuilding the BVH and tracing at render resolution can be expensive. It only sees
 geometry submitted in the same viewport batch: objects

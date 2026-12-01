@@ -997,6 +997,37 @@ struct model1_video_test
 		assert(!m.m_rt_triangles.empty());
 	}
 
+	static void raytrace_game_over_rom(const char *dir)
+	{
+		model1 m(load_regions(dir, game::id{"vr"}));
+		m.m_gameplay.object = {};
+		m.m_view->scale = 1;
+		m.m_view->ayyc = 1;
+		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
+		m.m_view->translation[11] = 50;
+		m.m_view->set_viewport(248, 192, 0, 495, 0, 383);
+		m.m_view->set_zoom(128, 128);
+		auto draw = [&](uint32_t texture, uint32_t polygon, bool collect) {
+			m.m_pointpt = m.m_pointdb.get();
+			m.m_quadpt = m.m_quaddb.get();
+			m.m_rt_triangles.clear();
+			m.m_rt_collect = collect;
+			float depth = 0;
+			m.push_object(texture, polygon, 5500, depth);
+			return m.m_quadpt - m.m_quaddb.get();
+		};
+		const auto baseline = draw(0x40179, 0x100ede, false);
+		assert(baseline > 0);
+		for (const auto [shadows, reflections] : { std::pair{true, false}, std::pair{false, true}, std::pair{true, true} }) {
+			m.set_raytrace_shadows(shadows);
+			m.set_raytrace_reflections(reflections);
+			assert(draw(0x40179, 0x100ede, true) == baseline);
+			assert(m.m_rt_triangles.empty());
+			draw(0x40000, 0x180004, true);
+			assert(!m.m_rt_triangles.empty());
+		}
+	}
+
 	static void wingwar_arcade_parts()
 	{
 		struct fake_gpu : gpu3d {
@@ -6178,6 +6209,11 @@ struct model1_video_test
 
 int main(int argc, char **argv)
 {
+	if (argc > 2 && std::string(argv[1]) == "--raytrace-game-over-rom") {
+		model1_video_test::raytrace_game_over_rom(argv[2]);
+		puts("Ray-tracing game-over ROM tests passed");
+		return 0;
+	}
 	if (argc > 2 && std::string(argv[2]) == "--expert-billboard") {
 		model1_video_test::expert_billboard_motion(argv[1]);
 		return 0;
