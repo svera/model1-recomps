@@ -3636,6 +3636,8 @@ struct model1_video_test
 				full.read32(full.cpu().reg(31)) == 0xff846f;
 			auto extra = matrix(word);
 			if (!scenery) return extra;
+			for (const auto &object : extra)
+				if (object.owner) assert(full.read32(object.owner) & 0x80000000);
 			std::array<uint32_t, 8> masks;
 			for (int i = 0; i < 8; i++) {
 				masks[i] = full.read32(0x501ac0 + i * 4);

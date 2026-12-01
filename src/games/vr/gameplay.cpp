@@ -186,6 +186,8 @@ std::vector<render_object> scenery_objects(model1 &machine, gameplay_state &stat
 		std::abort();
 	}
 	for (uint32_t record = 0x407900; record < end; record += 0x80) {
+		// FE1C09 skips inactive records, whose old course's handler and pose may remain.
+		if (!(machine.read32(record) & 0x80000000)) continue;
 		const uint32_t handler = machine.read32(record + 0xa);
 		if (handler != 0xffcc7d && handler != 0xffd2d8 &&
 			!(state.extended_draw_distance && (handler == 0xffc380 || handler == 0xffacf0))) continue;

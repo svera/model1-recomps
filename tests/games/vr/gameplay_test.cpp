@@ -490,6 +490,7 @@ static void scenery_lists()
 		state->nearby_scenery.fill(0);
 		state->nearby_scenery[0] = nearby ? 1 : 0;
 		machine.write32(0x501368, 0x407980);
+		machine.write32(0x407900, 0x80000000);
 		machine.write32(0x40790a, 0xffcc7d);
 		machine.write16(0x407934, 0);
 		machine.write32(0x501ac0, visible ? 1 : 0);
@@ -515,6 +516,21 @@ static void scenery_lists()
 		assert(callbacks.object(0x407900, 0x40123, 500, 1, nullptr).hidden == full);
 		assert(!callbacks.object(0x407900, 0x40123, 500, 0, nullptr).hidden);
 		assert(ram == before);
+	}
+	state->extended_draw_distance = true;
+	for (uint32_t handler : {0xffcc7du, 0xffd2d8u, 0xffc380u, 0xffacf0u})
+	for (uint32_t flags : {0u, 0x10000u})
+	for (uint16_t cell : {uint16_t(0), uint16_t(0xffff)}) {
+		machine.write32(0x407900, flags);
+		machine.write32(0x40790a, handler);
+		machine.write16(0x407934, cell);
+		state->scenery_pending = true;
+		const auto before = machine.nvram();
+		const auto objects = callbacks.matrix_objects(word);
+		assert(std::none_of(objects.begin(), objects.end(), [](const auto &object) {
+			return object.owner == 0x407900;
+		}));
+		assert(machine.nvram() == before);
 	}
 	machine.set_rear_view(false);
 	state->extended_draw_distance = true;
