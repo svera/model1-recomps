@@ -2136,6 +2136,9 @@ without bypassing that gate. Original copies are hidden only in Full mode; calle
 uses R25 matrix ownership. `build/bin/model1_video_test build/vr --palm-distance` also checks
 these palms' distant submission, matching upright and tilted poses, interpolation and unchanged
 simulation on both backends.
+Supplemental collidable scenery observes the active-record bit checked by the game's
+dispatcher at `FE1C09`. Inactive records can retain a previous course's handler and pose;
+rendering them would leak Medium-course palms and other props into a later Beginner race.
 When a supplemented part enters the arcade visibility mask, record-based interpolation can
 start from its previous supplemented pose instead of jumping to the newly submitted matrix.
 `build/bin/model1_video_test --record-interpolation` covers that handoff.
