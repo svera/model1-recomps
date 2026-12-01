@@ -261,6 +261,8 @@ struct tile_slide
 	int layer, distance;
 };
 
+using reflection_classifier = std::function<uint32_t(uint16_t, const std::array<float, 3> &)>;
+
 struct video_traits
 {
 	bool smooth_frames = false;      // the 3D blended between game frames (a 30 Hz game's)
@@ -312,6 +314,10 @@ struct video_traits
 	std::optional<sky_camera> sky_scroll;      // none: the sky's scroll as the tile chip has it
 	std::vector<unset_texture_pen> unset_texture_pens;
 	std::optional<draw_records> records;   // none: the parts matched from the lists alone
+	// Nonzero keys opt related objects into geometric occlusion ordering within their group.
+	uint16_t (*occlusion_group)(uint32_t owner) = nullptr;
+	// Prepared once per object when collecting reflections; material and model normal -> RT_* flags (0: none).
+	reflection_classifier (*reflections)(model1 &, uint32_t owner, uint32_t polygon) = nullptr;
 };
 
 class auto_play;

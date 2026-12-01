@@ -97,8 +97,6 @@ private:
 
 uint32_t shadow_color(uint32_t color);
 uint32_t reflection_color(uint32_t color, uint32_t reflected, uint32_t strength);
-bool vr_water_surface(uint32_t object, uint16_t pen, glm::vec3 normal);
-bool vr_car_paint(uint16_t pen, uint16_t body_paint);
 
 class receiver
 {
