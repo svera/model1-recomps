@@ -13,6 +13,10 @@ struct gameplay_state : game::gameplay_state
 	bool standalone_car_color = false;
 	std::array<bool, 256> scenery_selected{};
 	std::array<uint32_t, 8> nearby_scenery{};   // camera's 5x5 cells, without directional culling
+	// Animated props whose visibility gate the CPU read, with the gate's result: prop_gates for
+	// the current game update, gated_props for the update whose scenery list FF7DC5 completed.
+	// The CPU runs these gates before it selects the scenery cells.
+	std::vector<std::pair<uint32_t, bool>> prop_gates, gated_props;
 	struct observed_car {
 		uint32_t flags = 0;
 		std::array<uint8_t, 0x1c6 - 0x14> race{};
@@ -28,6 +32,12 @@ bool car_paint(uint16_t pen, uint16_t body_paint, bool rival_body = false);
 void set_extended_draw_distance(model1 &machine, bool extended);
 void set_lod(model1 &machine, bool enabled);
 float lod_distance(bool enabled, uint32_t caller, float distance);
+// The visibility gate (FFxxxx) and mask of an animated prop's handler, or 0 if it has none.
+uint32_t animated_prop_gate(uint32_t handler);
+uint32_t animated_prop_mask(uint32_t handler);
+// Renderer-only copies of an animated prop, posed from its record as its handler draws it.
+// drawn: as the CPU drew it in this update; otherwise as it draws it in the next update.
+std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t record, bool drawn);
 int language_value(model1 &machine);   // 0 Japanese, 1 English, -1 before EEPROM initialization
 bool set_language(model1 &machine, int language);
 inline constexpr int FREE_PLAY = 26;
