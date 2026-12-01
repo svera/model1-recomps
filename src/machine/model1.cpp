@@ -300,7 +300,7 @@ int64_t model1::simulation_sample::now()
 void model1::run_frame()
 {
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
-	const bool trace_frame = m_regions.title.name == "vr" && ATrace_isEnabled();
+	const bool trace_frame = m_profile->trace_simulation_frames && ATrace_isEnabled();
 	const bool trace_simulation = trace_frame && trace_simulation_phases;
 	simulation_sample sample;
 	const uint64_t frame = m_frame, tgp_cycles = m_tgp_cycles;
@@ -897,13 +897,10 @@ bool model1::layer_layout_changed(int layer, int flags, double slide_time) const
 bool model1::layer_needs_redraw(int layer, int flags, double slide_time, const layer_revision &revision) const
 {
 	if (layer_layout_changed(layer, flags, slide_time)) return true;
-	// Wing War's repeating starfield check uses another layer's map; leave those
-	// layers and narrow screens on the per-frame path until their inputs are tracked.
-	const bool wingwar_reuse = title().name == "wingwar" && m_wide_frame && layer != 4 && layer != 5;
-	if (title().name == "vr" || (title().name == "swa" && m_gameplay.layer_sides_revision) || wingwar_reuse) {
+	const auto policy = m_gameplay.tile_cache ? m_gameplay.tile_cache(layer, m_wide_frame) : game::tile_cache_policy::frame;
+	if (policy != game::tile_cache_policy::frame) {
 		layer_revision previous = m_layer_revision[layer & 7];
-		// SWA's disabled layer 6 contains no palette-dependent pixels or side treatment.
-		if (title().name == "swa" && layer == 6 && (m_tiles.tile_r(0x5007) & 0x8000))
+		if (policy == game::tile_cache_policy::revision_ignore_palette)
 			previous.palette = revision.palette;
 		return previous != revision;
 	}
@@ -946,7 +943,7 @@ model1::layer_cache &model1::cached_layer(int layer, int flags)
 #else
 		constexpr bool tracing = false;
 #endif
-		if (layer == 1 && title().name == "vr" && (hud_partial_updates || tracing)) {
+		if (layer == 1 && m_video->partial_hud_updates && (hud_partial_updates || tracing)) {
 			const auto &previous = m_layer_revision[1];
 			const auto changes = m_tiles.layer1_changes_since(previous.tiles);
 			const bool layout = layer_layout_changed(layer, flags, slide_time);
@@ -960,7 +957,6 @@ model1::layer_cache &model1::cached_layer(int layer, int flags)
 			}
 			if (hud_partial_updates) {
 				plan = &m_hud_plan;
-				// VR's side hook handles only layer 4. Layer 1 must use the ordinary masked draw.
 				const bool supported = flags == 0 && !c.sides && !m_video->repeat_curtains &&
 					!(m_video->centered_scroll_layers & (1u << layer)) &&
 					m_tiles.layer1_band_drawing_supported();
@@ -987,7 +983,7 @@ model1::layer_cache &model1::cached_layer(int layer, int flags)
 		if (c.px.width() != tw) {
 			c.px.allocate(tw, SCREEN_H);
 			c.px.fill(KEY);
-		} else if (title().name == "vr" && !(c.flags & segas24_tile::DRAW_OPAQUE) &&
+		} else if (m_video->tile_span_clear && !(c.flags & segas24_tile::DRAW_OPAQUE) &&
 			!(flags & segas24_tile::DRAW_OPAQUE)) {
 			// Outside the previous row spans the bitmap is already transparent.
 			for (int y = 0; y < SCREEN_H; y++)
@@ -1915,7 +1911,7 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 	}
 
 	if (m_parts) {
-		if (m_above_hud_seen && title().name != "swa") m_parts_whole = true;
+		if (m_above_hud_seen && !m_video->separate_overlay_parts) m_parts_whole = true;
 	} else {
 		draw_tiles(bitmap, cliprect, 7, 0);
 		draw_tiles(bitmap, cliprect, 5, 0);
@@ -1930,7 +1926,7 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 #ifdef M1_ALWAYS_FRAME_TIMINGS
 		work_timer tgp_time{m_work.scene_3d_ns};
 #endif
-		if (m_parts && title().name == "swa") {
+		if (m_parts && m_video->separate_overlay_parts) {
 			if (m_overlay.width() != bitmap.width() || m_overlay.height() != bitmap.height())
 				m_overlay.allocate(bitmap.width(), bitmap.height());
 			{

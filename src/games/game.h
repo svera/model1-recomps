@@ -43,6 +43,7 @@ struct profile
 	// The V60's average cycles per instruction (the cores charge MAME's estimate of 8 each).
 	double cpu_cycles_per_instruction = 8;
 	std::span<const std::array<uint32_t, 2>> recompiler_ram; // mutable executable ranges, exclusive end
+	bool trace_simulation_frames = false; // opt in to optional Android frame-timing diagnostics
 };
 
 struct io_profile
@@ -91,17 +92,31 @@ struct gameplay_state
 	uint32_t cheats = 0;
 };
 
+enum class reflection_surface { none, water, paint };
+
+struct surface_effects
+{
+	uint16_t material;
+	bool raytrace = true;
+	bool hidden = false;
+	reflection_surface reflection = reflection_surface::none;
+	float depth_bias = 0; // model units along the face normal; positive sorts toward the camera
+};
+
 // Optional per-object effects, in model coordinates and BGR555 colour components.
 // A negative polygon result omits it; nonnegative values are passed to colour.
 struct object_effects
 {
 	bool hidden = false;
+	bool raytrace = true;
 	int lightmode = -1;
 	std::function<void(float &, float &, float &)> point;
 	std::function<void(float &, float &, float &)> normal;
 	std::function<int(int)> polygon;
 	// Remap a texture word's material before palette lookup, retaining its lighting flags.
 	std::function<uint16_t(uint16_t)> material;
+	// World faces: index, flags, model-space normal, RT collection active, mutable surface.
+	std::function<void(int, uint32_t, const std::array<float, 3> &, bool, surface_effects &)> surface;
 	std::function<void(uint32_t, int, int &, int &, int &)> colour;
 };
 
@@ -129,6 +144,8 @@ struct record_visibility
 	std::array<float, 3> position;
 	bool culled;
 };
+
+enum class tile_cache_policy { frame, revision, revision_ignore_palette };
 
 struct gameplay_callbacks
 {
@@ -187,6 +204,7 @@ struct gameplay_callbacks
 	std::function<bool(int layer, uint32_t *pixels, int width, int height, int ext)> layer_sides;
 	// Non-tile state used by layer_sides; equal revisions must produce the same side treatment.
 	std::function<uint64_t(int layer)> layer_sides_revision;
+	std::function<tile_cache_policy(int layer, bool wide)> tile_cache;
 };
 
 // What the shared video code (src/machine) needs to know about a game's own data: none of it is
@@ -265,15 +283,19 @@ struct video_traits
 {
 	bool smooth_frames = false;      // the 3D blended between game frames (a 30 Hz game's)
 	bool separate_parts = false;     // the parts are separate objects (ships, shots), not a fighter's limbs
+	bool raytrace = false;
 	float camera_cut_distance = 8;   // (records) a camera move a game frame beyond this is a cut, not blended
 	// (records) a turn over camera_cut's limit carrying on a swing (the list before turned at least half
 	// as far about much the same axis) is blended: Wing War's ending whips round its landing aircraft
 	bool camera_swings = false;
 	int default_fps = 120;           // the Frame rate setting's first-run choice (30: the arcade's, no blending)
 	bool pin_hud_edges = false;      // move off-center, non-full-screen HUD graphics into widescreen sides
+	bool partial_hud_updates = false; // layer 1 supports dirty-band rebuilding
+	bool tile_span_clear = false;    // transparent layers can clear only their previous row spans
 	// widescreen: the opaque tile layers (the backdrop) stretched across the width; else drawn 1:1,
 	// the sides of each the colour of its edges where those are one colour, black where not
 	bool stretch_backdrops = true;
+	bool separate_overlay_parts = false; // above-HUD 3D can remain separate in parts composition
 	uint8_t centered_scroll_layers = 0;
 	int centered_scroll_y0 = 0, centered_scroll_y1 = 0; // line-scrolled panel kept within the arcade width
 	// widescreen: a row a layer covers edge to edge repeats its edge's pattern across the side

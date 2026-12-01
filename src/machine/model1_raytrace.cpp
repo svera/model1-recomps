@@ -320,21 +320,6 @@ uint32_t reflection_color(uint32_t color, uint32_t reflected, uint32_t strength)
 	return mixed;
 }
 
-bool vr_water_surface(uint32_t object, uint16_t pen, glm::vec3 normal)
-{
-	return object < 0x80000 && ((pen >= 0x259 && pen <= 0x25b) ||
-		pen == 0x275 || pen == 0x277 || pen == 0x278 ||
-		(pen >= 0x315 && pen <= 0x317) ||
-		(pen >= 0x2bb && pen <= 0x2be)) && normal.y < 0 &&
-		normal.y * normal.y >= 0.64f * glm::dot(normal, normal);
-}
-
-bool vr_car_paint(uint16_t pen, uint16_t body_paint)
-{
-	return pen == 0x1f || pen == 0x02 || pen == 0xee || pen == 0xf6 ||
-		(body_paint != 0xffff && pen == body_paint);
-}
-
 receiver::receiver(const std::array<glm::vec3, 4> &points, const std::array<glm::vec2, 4> &screen,
 	glm::vec3 light, uint32_t source) : m_light(light), m_source(source)
 {

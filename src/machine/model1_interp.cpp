@@ -674,7 +674,7 @@ bool model1::render_smooth(double now, bool shown)
 	const auto render_done = m_render_done;     // emulation state: drawing again mustn't touch it
 	const int quads = m_last_quads;
 	gpu_parts *const parts = m_parts;
-	if (parts && title().name != "swa" && m_logic[m_replay_older ? 0 : 1].above_hud) {
+	if (parts && !m_video->separate_overlay_parts && m_logic[m_replay_older ? 0 : 1].above_hud) {
 		// Parts cannot composite above-HUD objects. Choose the whole picture before drawing its 3D.
 		m_parts = nullptr;
 		m_parts_whole = true;
@@ -2108,6 +2108,15 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 			match[i] = m != shown.end() && k < m->second.size() ? int(m->second[k]) : -1;
 		}
 		const glm::mat4 cx = camera(x), iy = glm::affineInverse(camera(y)), ix = glm::affineInverse(cx);
+		std::unordered_map<uint64_t, glm::mat4> extra_views;
+		for (const auto &old_slot : x.slots) {
+			if (old_slot.owner != 1 || old_slot.screen_space) continue;
+			for (const auto &object : old_slot.extra) {
+				if (object.owner < 2 || !object.transform) continue;
+				const uint64_t key = (uint64_t(object.owner) << 32) | object.polygon;
+				extra_views.emplace(key, to_mat(old_slot.mat) * to_mat(object.transform->data()));
+			}
+		}
 		std::unordered_map<uint32_t, int> uses;      // each model's parts in both lists
 		for (const slot &sl : x.slots) if (!sl.polys.empty()) uses[sl.polys[0]]++;
 		for (const slot &sl : y.slots) if (!sl.polys.empty()) uses[sl.polys[0]]++;
@@ -2141,6 +2150,14 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 				}
 				continue;
 			}
+			if (match[i] < 0 && sy.owner >= 2 && !sy.camera_follow) {
+				const uint64_t key = (uint64_t(sy.owner) << 32) | sy.polys[0];
+				if (const auto it = extra_views.find(key); it != extra_views.end()) {
+					view[i] = it->second;
+					known[i] = 1;
+				}
+				if (known[i]) continue;
+			}
 			if (match[i] < 0) continue;
 			view[i] = to_mat(x.slots[match[i]].mat);
 			known[i] = 1;
@@ -2154,7 +2171,7 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 			if (lead < 0) continue;
 			// the record's move in the world, taken back from the newer part's place
 			const glm::mat4 back = ix * view[lead] * glm::affineInverse(iy * to_mat(y.slots[lead].mat));
-			for (size_t i : ys) if (match[i] < 0 && !overlay(y.slots[i])) { view[i] = cx * back * iy * to_mat(y.slots[i].mat); known[i] = 1; }
+			for (size_t i : ys) if (match[i] < 0 && !known[i] && !overlay(y.slots[i])) { view[i] = cx * back * iy * to_mat(y.slots[i].mat); known[i] = 1; }
 		}
 	};
 	std::vector<int> match, match_prev;
@@ -2255,6 +2272,28 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 	static const bool logm = getenv("M1_LOG_SMOOTH") != nullptr;
 	if (logm && m_blend_cut && !m_redrawing) fprintf(stderr, "M cut frame %d turn %.1f move %.2f\n", b.frame, glm::degrees(angle), jump);
 	if (m_blend_cut) std::fill(m_blend_ok.begin(), m_blend_ok.end(), 0);
+	else {
+		std::unordered_map<uint64_t, int> extra_slots;
+		for (size_t i = 0; i < a.slots.size(); i++) {
+			const auto &slot = a.slots[i];
+			if (slot.owner != 1 || slot.screen_space) continue;
+			for (const auto &object : slot.extra)
+				if (object.key && object.transform) extra_slots.emplace(object.key, int(i));
+		}
+		std::vector<int> extra_match(nb, -1);
+		for (size_t i = 0; i < nb; i++) {
+			const auto &slot = b.slots[i];
+			if (slot.owner != 1 || slot.screen_space) continue;
+			for (const auto &object : slot.extra) {
+				if (!object.key || !object.transform) continue;
+				if (auto old = extra_slots.find(object.key); old != extra_slots.end()) {
+					extra_match[i] = old->second;
+					break;
+				}
+			}
+		}
+		pair_extras(a, b, extra_match);
+	}
 	for (size_t i = 0; i < nb; i++)
 		if (!b.slots[i].polys.empty()) m_smooth_stats[m_blend_ok[i] ? 2 : 0]++;
 }

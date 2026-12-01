@@ -40,7 +40,7 @@ bool model1::rt_shadows_enabled() const
 		const char *value = std::getenv("M1_RT_SHADOWS");
 		return value && !std::strcmp(value, "1");
 	}();
-	return m_rt_shadows_setting.value_or(enabled) && title() == game::id{"vr"};
+	return m_rt_shadows_setting.value_or(enabled) && m_video->raytrace;
 }
 
 bool model1::rt_reflections_enabled() const
@@ -49,7 +49,7 @@ bool model1::rt_reflections_enabled() const
 		const char *value = std::getenv("M1_RT_REFLECTIONS");
 		return value && !std::strcmp(value, "1");
 	}();
-	return m_rt_reflections_setting.value_or(enabled) && title() == game::id{"vr"};
+	return m_rt_reflections_setting.value_or(enabled) && m_video->raytrace;
 }
 
 bool model1::rt_gpu_enabled() const
@@ -1592,59 +1592,10 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	game::object_effects effect;
 	if (m_gameplay.object && !m_probing) effect = m_gameplay.object(owner, tex_adr, poly_adr, size, poly_data);
 	if (effect.hidden) return;
-	const bool relight_seating = m_rt_collect &&
-		(object_polygon == 0x8168 || object_polygon == 0x101c0 ||
-		 object_polygon == 0x16210 || object_polygon == 0x1c2f6) &&
-		rt_shadows_enabled() && !foreground && !effect.material && !effect.colour &&
-		(owner < 0x400000 || owner >= 0x410000);
-	// Start and checkpoint banners have 32 animation frames; faces 100 onward are lettering.
-	const bool banner = m_rt_collect &&
-		((object_polygon >= 0x180004 && object_polygon <= 0x18ac17 &&
-		  (object_polygon - 0x180004) % 0x58d == 0) ||
-		 (object_polygon >= 0x18b1a4 && object_polygon <= 0x1b45f1 &&
-		  (object_polygon - 0x18b1a4) % 0x533 == 0));
-	// The start-line traffic lights are drawn but must not occlude light.
-	const bool start_lights = rt_shadows_enabled() && object_polygon == 0x106ec4;
-	const bool game_over = m_regions.title == game::id{"vr"} && object_polygon == 0x100ede;
-	bool car_body = false;
-	uint16_t body_paint = 0xffff;
-	if (m_rt_collect && rt_reflections_enabled() && m_regions.maincpu.size() >= 0xfd4a45 &&
-		owner >= 0x400d00 && owner <= 0x401e80 &&
-		(owner - 0x400d00) % 0x280 == 0) {
-		const auto model_at = [&](uint32_t slot) {
-			const uint32_t address = read32(slot);
-			return address >= 0x200000 && address <= 0x2ffff8 ? read32(address) : UINT32_MAX;
-		};
-		const auto paint_at = [&](uint32_t body) {
-			if (body < 0x200000 || body > 0x2ffff8) return uint16_t(0xffff);
-			const uint32_t texture = read32(body + 4);
-			return texture >= 0x40000 && texture < 0xfffff
-				? uint16_t(texture_word(texture - 0x40000 + 1) & 0x3ff) : uint16_t(0xffff);
-		};
-		for (int i = 0; i < 8; i++) {
-			const uint32_t body = read32(0xfcd195 + i * 32 + 16);
-			if (object_polygon == model_at(0xfcd195 + i * 32 + 16)) {
-				car_body = true;
-				body_paint = paint_at(body);
-			}
-		}
-		car_body |= object_polygon == model_at(0xfcd395 + 4);
-		for (int i = 0; i < 16; i++)
-			car_body |= object_polygon == model_at(0xfd377a + i * 4);
-		for (int i = 0; i < 3; i++)
-			car_body |= object_polygon == model_at(0xfd4a39 + i * 4);
-		if (car_body && owner == read32(0x501320)) {
-			const uint8_t selected = read8(0x40dca2);
-			if (selected > 0 && selected < 8) {
-				const uint32_t body = read32(0xfcd195 + selected * 32 + 16);
-				body_paint = paint_at(body);
-			}
-		}
-	}
 	const bool clipped_object = bounds && !rear && !effect.point && m_view->outside(*bounds);
 	std::vector<uint32_t> *colours = nullptr;
 	// Periodic copies share their rotation and lighting; translation and distance fade do not affect this colour.
-	if (bounds && !clipped_object && !effect.point && !effect.normal && !effect.polygon && !effect.material && !effect.colour && effect.lightmode < 0) {
+	if (bounds && !clipped_object && !effect.point && !effect.normal && !effect.polygon && !effect.material && !effect.surface && !effect.colour && effect.lightmode < 0) {
 		std::array<uint32_t, 12> key{ tex_adr, poly_adr, size };
 		for (int i = 0; i < 9; i++) key[i + 3] = std::bit_cast<uint32_t>(m_view->translation[i]);
 		colours = &m_extra_colours[key];
@@ -1912,23 +1863,12 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		int clip_level = 0;
 		unsigned clip_out = 0;
 		bool projected = false;
-		// VR's road paint and skid marks use these course-specific palette entries.
-		const uint16_t pen = m_regions.title == game::id{"vr"} && tex_adr >= 0x40000
-			? m_tgp_ram[tex_adr - 0x40000] & 0x3ff : 0xffff;
-		const bool road_marking = !foreground && !effect.material && !effect.colour &&
-			(owner < 0x400000 || owner >= 0x410000) &&
-			(pen == 0x23d || pen == 0x243 || pen == 0x24e || pen == 0x24f || pen == 0x2b0 || pen == 0x344 ||
-			 (pen >= 0x28c && pen <= 0x28f) || (pen >= 0x2b2 && pen <= 0x2b3) ||
-			 (pen >= 0x361 && pen <= 0x362)) &&
-			vn_model.y < 0 && vn_model.y * vn_model.y >= 0.64f * glm::dot(vn_model, vn_model);
-		const auto material_of = [&](uint16_t material) {
-			if (effect.material) material = effect.material(material);
-			// Beginner's seating uses pre-darkened blue/yellow panels under the roofs.
-			if (relight_seating && vn_model.y < 0) {
-				if ((material & 0x3ff) == 0x21b) material = (material & 0xfc00) | 0x21d;
-				else if ((material & 0x3ff) == 0x21e) material = (material & 0xfc00) | 0x21c;
-			}
-			return material;
+		game::surface_effects surface{0};
+		const auto surface_of = [&](uint16_t material) {
+			game::surface_effects result{effect.material ? effect.material(material) : material};
+			if (effect.surface && !foreground)
+				effect.surface(i, flags, {vn_model.x, vn_model.y, vn_model.z}, m_rt_collect, result);
+			return result;
 		};
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
 		unsigned lighting_evaluations = 0;
@@ -1943,24 +1883,24 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		cquad.p[3] = p1;
 		if (extra_check && eye_through(cquad)) { m_extra_crossed = true; extra_check = false; }
 		if (m_probing) goto next;
+		surface = surface_of(tex_adr >= 0x40000 ? m_tgp_ram[tex_adr - 0x40000] : 0);
 
-		if (m_rt_collect && !foreground && !(flags & 0x00002000) && !road_marking &&
-			!(banner && i >= 100) && !start_lights && !game_over) {
+		if (m_rt_collect && effect.raytrace && surface.raytrace && !foreground && !(flags & 0x00002000)) {
 			const auto point = [](const point_t *p) { return glm::vec3(p->x, p->y, p->z); };
 			const glm::vec3 a = point(cquad.p[0]), b = point(cquad.p[1]);
 			const glm::vec3 c = point(cquad.p[2]), d = point(cquad.p[3]);
 			cquad.rt_source = uint32_t(m_rt_triangles.size() / 2);
 			uint32_t rt_colour = 0;
 			if (rt_reflections_enabled() && tex_adr >= 0x40000) {
-				const uint16_t material = material_of(m_tgp_ram[tex_adr - 0x40000]);
-				const uint16_t rt_pen = material & 0x3ff;
+				const uint16_t rt_pen = surface.material & 0x3ff;
 				const int raw = m_paletteram16[0x1000 | rt_pen];
 				rt_colour = uint32_t(pal5bit(raw & 31) << 16) |
 					uint32_t(pal5bit((raw >> 5) & 31) << 8) | uint32_t(pal5bit((raw >> 10) & 31));
-				if (model1_raytrace::vr_water_surface(object_polygon, rt_pen, vn_model))
-					cquad.rt_reflection = RT_WATER;
-				else if (car_body && model1_raytrace::vr_car_paint(rt_pen, body_paint))
-					cquad.rt_reflection = RT_CAR;
+				switch (surface.reflection) {
+					case game::reflection_surface::water: cquad.rt_reflection = RT_WATER; break;
+					case game::reflection_surface::paint: cquad.rt_reflection = RT_CAR; break;
+					case game::reflection_surface::none: break;
+				}
 			}
 			const bool single_sided = !(flags & 0x00004000);
 			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided});
@@ -1986,16 +1926,13 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 				cquad.z = 0.0;
 				break;
 		}
-		if (road_marking) {
-			// The raised decals can sort just behind their asphalt when the camera pitches.
-			// Bias only the drawn face, not the flat-depth register inherited by later faces.
-			glm::vec3 offset = glm::normalize(vn_model) * 0.05f;
+		if (surface.depth_bias != 0) {
+			// Bias only the drawn face, leaving the inherited flat-depth register intact.
+			glm::vec3 offset = glm::normalize(vn_model) * surface.depth_bias;
 			m_view->transform_vector(offset);
-			cquad.z -= glm::length(offset);
+			cquad.z -= std::copysign(glm::length(offset), surface.depth_bias);
 		}
-		// The car's original stippled shadow is a separate model, not part of its body.
-		if (rt_shadows_enabled() && m_rt_collect && object_polygon == 0x12a822 && (flags & 0x00002000))
-			goto next;
+		if (surface.hidden) goto next;
 
 		if (eye_from) {
 			float move = 0;
@@ -2035,9 +1972,9 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 				invalid("object texture address out of range", poly_adr);
 				break;
 			}
-			uint16_t tex_data = m_tgp_ram[tex_adr - 0x40000];
-			if (unset_pen && tex_data == 0xffff) tex_data = uint16_t(0xfc00 | unset_pen);   // (see above; still unlit)
-			tex_data = material_of(tex_data);
+			uint16_t tex_data = surface.material;
+			if (unset_pen && m_tgp_ram[tex_adr - 0x40000] == 0xffff)
+				tex_data = surface_of(uint16_t(0xfc00 | unset_pen)).material;
 			// Unlit materials use full intensity; an interpolated face only needs its two endpoint shades.
 			int lumval = 255, lum_from = -1, lum_to = -1;
 			if (!(tex_data & 0x400)) {
@@ -2982,19 +2919,31 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 						for (size_t n = 0; n < extra->size(); n++) {
 							const auto &object = (*extra)[n];
 							float blended[12];
+							float shade_from[12], shade_to[12];
 							if (m_replaying && smooth_matrix(object.polygon, blended)) m_view->set_translation_matrix(blended);
 							if (object.transform) {
 								float local[12];
 								smooth_extra(n, *object.transform, local);
-								float parent[12];
-								std::copy_n(m_view->translation, 12, parent);
-								for (int c = 0; c < 3; c++)
+								auto compose = [](const float *parent, const float *pose, float *out) {
+									for (int c = 0; c < 3; c++)
+										for (int r = 0; r < 3; r++)
+											out[c * 3 + r] = parent[r] * pose[c * 3] +
+												parent[3 + r] * pose[c * 3 + 1] + parent[6 + r] * pose[c * 3 + 2];
 									for (int r = 0; r < 3; r++)
-										blended[c * 3 + r] = parent[r] * local[c * 3] +
-											parent[3 + r] * local[c * 3 + 1] + parent[6 + r] * local[c * 3 + 2];
-								for (int r = 0; r < 3; r++)
-									blended[9 + r] = parent[9 + r] + parent[r] * local[9] +
-										parent[3 + r] * local[10] + parent[6 + r] * local[11];
+										out[9 + r] = parent[9 + r] + parent[r] * pose[9] +
+											parent[3 + r] * pose[10] + parent[6 + r] * pose[11];
+								};
+								compose(m_view->translation, local, blended);
+								if (m_shade_from && m_shade_to) {
+									const float *previous = object.transform->data();
+									if (size_t(m_replay_slot) < m_extra_pair.size() && n < m_extra_pair[m_replay_slot].size() &&
+										m_extra_pair[m_replay_slot][n] >= 0)
+										previous = (*m_extra_from[m_replay_slot])[m_extra_pair[m_replay_slot][n]].transform->data();
+									compose(m_shade_from, previous, shade_from);
+									compose(m_shade_to, object.transform->data(), shade_to);
+									m_shade_from = shade_from;
+									m_shade_to = shade_to;
+								}
 								m_view->set_translation_matrix(blended);
 							}
 							quad_t *first = m_quadpt;

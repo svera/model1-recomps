@@ -318,6 +318,7 @@ test-model1-video: $(BIN)/model1_video_test
 	$(BIN)/model1_video_test --raytrace-bvh
 	$(BIN)/model1_video_test --raytrace-banner
 	$(BIN)/model1_video_test --raytrace-stands
+	$(BIN)/model1_video_test --raytrace-surfaces
 	$(BIN)/model1_video_test --road-marking-depth
 	M1_RT_SHADOWS=1 $(BIN)/model1_video_test --raytrace-render
 	M1_RT_SHADOWS=1 M1_RT_GPU=1 $(BIN)/model1_video_test --raytrace-gpu-batches
