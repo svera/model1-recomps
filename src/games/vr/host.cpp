@@ -88,8 +88,9 @@ public:
 		steering_frame = frame;
 		// The same integer km/h telemetry used by the qualifying driver.
 		const float speed = float(machine.read32(0x400d14));
+		// an Extended set: the cursor has one position for each of the ten courses of its wheel
 		return menu_wheel.update(entering_initials ? screen::initials : selecting_course ? screen::course : screen::none,
-			low, high, value, standard_steering, speed, seconds);
+			low, high, value, standard_steering, speed, seconds, extended_courses, extended_courses);
 	}
 
 	void load_settings(const settings_map &settings) override
@@ -140,6 +141,7 @@ public:
 		}
 		set_extended_draw_distance(context.machine, extended);
 		set_lod(context.machine, lod);
+		extended_courses = is_extended_program(context.machine.program_rom()) ? 10 : 0;
 	}
 
 	std::vector<menu_item> display_quality_menu_items() override
@@ -329,6 +331,7 @@ public:
 
 private:
 	menu_steering menu_wheel;
+	int extended_courses = 0;   // the courses on the wheel of a Virtua Racing Extended set (0: the arcade set)
 	std::optional<uint64_t> steering_frame;
 	bool apply_settings()
 	{

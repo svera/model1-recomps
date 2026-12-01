@@ -224,6 +224,55 @@ static void digital_steering()
 }
 
 // Taps on course selection: the game's own wheel reading is the host's formula, and each tap is one course.
+// The wheel of a Virtua Racing Extended set (no ROM needed): ten bands, and a cursor with one
+// position for each course.
+static void extended_wheel()
+{
+	using wheel_t = game::vr::menu_steering;
+	// the band thresholds of the Extended builder's ten-entry wheel (its select.py, BANDS)
+	const int thresholds[] = { -102, -77, -51, -26, 0, 26, 51, 77, 102 };
+	for (int k = 0; k < 9; k++)
+		assert(wheel_t::pack_band(thresholds[k] - 1, 10) == k && wheel_t::pack_band(thresholds[k], 10) == k + 1);
+	// ten courses of ten, and a wheel that shows the middle six of ten
+	for (int shown : { 10, 6 }) {
+		for (int i = 0; i < shown; i++) {
+			const uint8_t w = wheel_t::pack_wheel(i, shown, 10);
+			// the middle of the band: a step either way keeps the course
+			assert(wheel_t::pack_entry(w, shown, 10) == i);
+			assert(wheel_t::pack_entry(w - 1, shown, 10) == i && wheel_t::pack_entry(w + 1, shown, 10) == i);
+		}
+		assert(wheel_t::pack_wheel(shown, shown, 10) == 0x80);   // no such course: the center
+		wheel_t wheel;
+		auto course = [&](bool left, bool right, uint8_t analog = 128) {
+			return wheel_t::pack_entry(wheel.update(screen::course, left, right, analog, false, 0,
+				wheel_t::FRAME_SECONDS, shown, 10), shown, 10);
+		};
+		// from the centered wheel's course, one tap a course, no further than the last and the first
+		const int start = wheel_t::pack_entry(0x80, shown, 10);
+		assert(start == shown / 2 && course(false, false) == start);
+		for (int i = start + 1; i < shown; i++) {
+			assert(course(false, true) == i);
+			assert(course(false, true) == i);    // held: no repeat yet
+			assert(course(false, false) == i);   // released: kept
+		}
+		assert(course(false, true) == shown - 1);
+		assert(course(false, false) == shown - 1);
+		for (int i = shown - 2; i >= 0; i--) {
+			assert(course(true, false) == i);
+			assert(course(false, false) == i);
+		}
+		assert(course(true, false) == 0);
+		assert(course(false, false) == 0);
+		// the stick as a direction, as on the arcade wheel
+		assert(course(false, false, 255) == 1);
+		assert(course(false, false) == 1);
+	}
+	// the arcade wheel keeps its three positions when no Extended set is loaded
+	wheel_t wheel;
+	assert(wheel_t::course(wheel.update(screen::course, false, false, 128, false, 0, wheel_t::FRAME_SECONDS, 0, 0)) == 0);
+	assert(wheel_t::course(wheel.update(screen::course, false, true, 128, false, 0, wheel_t::FRAME_SECONDS, 0, 0)) == 1);
+}
+
 static void pad_courses(const char *dir)
 {
 	model1 m(load_regions(dir, game::vr::ID));
@@ -304,6 +353,7 @@ int main(int argc, char **argv)
 {
 	steering_curve();
 	digital_steering();
+	extended_wheel();
 	using wheel_t = game::vr::menu_steering;
 	game::vr::menu_steering wheel;
 	// racing: the keys steer fully, the stick passes through

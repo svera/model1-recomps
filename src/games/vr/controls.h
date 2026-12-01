@@ -37,6 +37,37 @@ public:
 	}
 	// FC488A: 29 choices (A-Z, then symbols and end), 8 wheel units each
 	static int letter(int wheel) { return std::clamp(((calibrated(wheel) + 0x80) >> 3) - 1, 0, 28); }
+	// The wheel of a Virtua Racing Extended set: the travel of the wheel reading (-128 to 128) has `total`
+	// equal bands, one for each entry of the set (the Extended builder's select.py: ten bands of 25.6).
+	// A wheel that shows fewer courses (`shown`: the PS2 set's six of ten) has the middle bands.
+	static int pack_band(int reading, int total)
+	{
+		int band = 0;
+		for (int k = 1; k < total; k++)
+			if (reading >= int(std::lround(-128.0 + 256.0 * k / total))) band++;
+		return band;
+	}
+	// the course that such a wheel has at an input value; -1: none (a band off the wheel)
+	static int pack_entry(int wheel, int shown, int total)
+	{
+		const int entry = pack_band(calibrated(wheel), total) - (total - shown) / 2;
+		return entry >= 0 && entry < shown ? entry : -1;
+	}
+	// the input value at the middle of a course's band
+	static uint8_t pack_wheel(int entry, int shown, int total)
+	{
+		int first = -1, last = -1;
+		for (int w = 0; w < 256; w++)
+			if (pack_entry(w, shown, total) == entry) {
+				if (first < 0) first = w;
+				last = w;
+			}
+		if (first < 0) return 0x80;
+		// the outer bands run to the end of the range: keep to their part near the others
+		if (first == 0) first = std::max(first, last - 8);
+		if (last == 255) last = std::min(last, first + 8);
+		return uint8_t((first + last) / 2);
+	}
 	static int choices(screen s) { return s == screen::course ? 3 : s == screen::initials ? 29 : 1; }
 	static int choice(screen s, int wheel) { return s == screen::course ? course(wheel) : s == screen::initials ? letter(wheel) : 0; }
 	// the input value at the middle of a choice (the center for the centered stick's)
@@ -60,8 +91,10 @@ public:
 
 	static constexpr float FRAME_SECONDS = 656.0f * 424.0f / 16000000.0f;
 
+	// pack_shown, pack_total: the courses on an Extended set's wheel and the entries of the set (0: the
+	// arcade wheel with its 3 courses). The course cursor then has one position for each course.
 	uint8_t update(screen s, bool left, bool right, uint8_t analog, bool standard_steering = false,
-		float speed_kmh = 0, float seconds = FRAME_SECONDS)
+		float speed_kmh = 0, float seconds = FRAME_SECONDS, int pack_shown = 0, int pack_total = 0)
 	{
 		if (s == screen::none) {
 			current = screen::none;
@@ -93,9 +126,11 @@ public:
 		}
 		steering = 0;
 		digital_steering = false;
+		const bool pack = s == screen::course && pack_shown > 3 && pack_total >= pack_shown;
+		const int count = pack ? pack_shown : choices(s);
 		if (s != current) {
 			current = s;
-			index = choice(s, 0x80);
+			index = pack ? std::max(pack_entry(0x80, pack_shown, pack_total), 0) : choice(s, 0x80);
 			held = 0;
 		}
 		// The stick is directions here, not a position; its drift near the center is ignored.
@@ -110,10 +145,10 @@ public:
 		}
 		if (direction) {
 			if (held == 0 || (held >= REPEAT_DELAY && (held - REPEAT_DELAY) % REPEAT_EVERY == 0))
-				index = std::clamp(index + direction, 0, choices(s) - 1);
+				index = std::clamp(index + direction, 0, count - 1);
 			held++;
 		}
-		return wheel_for(s, index);
+		return pack ? pack_wheel(index, pack_shown, pack_total) : wheel_for(s, index);
 	}
 
 private:
