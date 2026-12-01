@@ -511,7 +511,9 @@ static void scenery_lists()
 				assert(pose[0] == 1 && pose[4] == 1 && pose[8] == 1);
 				assert(pose[9] == 10 && pose[10] == 21.5f && pose[11] == 30);
 			}
-		assert(boards == int((full || (rear && nearby)) && !visible));
+		assert(boards == int(full || (rear && nearby && !visible)));
+		assert(callbacks.object(0x407900, 0x40123, 500, 1, nullptr).hidden == full);
+		assert(!callbacks.object(0x407900, 0x40123, 500, 0, nullptr).hidden);
 		assert(ram == before);
 	}
 	machine.set_rear_view(false);
@@ -615,7 +617,7 @@ static void animated_scenery_settings()
 		for (uint32_t caller : { 0xffd809u, 0xffd85au, 0xffd9e8u, 0xffda21u, 0xffda67u,
 			0xffdb49u, 0xffdb9au, 0xffdbd5u, 0xffb254u, 0xffb81cu, 0xffb859u, 0xffc235u, 0xffc251u,
 			0xffab97u, 0xffb72cu, 0xffddd4u, 0xffddebu, 0xffde6eu, 0xffdedcu, 0xffdf42u,
-			0xffd19cu, 0xffc0a1u, 0xffb607u, 0xffcec9u, 0xff846fu, 0xffd72bu, 0u }) {
+			0xffd19cu, 0xffc0a1u, 0xffb607u, 0xffcec9u, 0xffd5d3u, 0xffd603u, 0xff846fu, 0xffd72bu, 0u }) {
 			machine.write32(0x500100, caller);
 			for (uint32_t pc : { 0xff84a2u, 0xff848au, 0xff8571u }) {
 				machine.cpu().pc_ref() = pc;
@@ -624,7 +626,8 @@ static void animated_scenery_settings()
 					caller == 0xffb254 || caller == 0xffb81c || caller == 0xffb859 || caller == 0xffc235 ||
 					caller == 0xffc251 || caller == 0xffab97 || caller == 0xffb72c ||
 					caller == 0xffddd4 || caller == 0xffddeb || caller == 0xffde6e ||
-					caller == 0xffdedc || caller == 0xffdf42 || caller == 0xffd19c || caller == 0xffc0a1;
+					caller == 0xffdedc || caller == 0xffdf42 || caller == 0xffd19c || caller == 0xffc0a1 ||
+					caller == 0xffcec9 || caller == 0xffd5d3 || caller == 0xffd603;
 				assert(machine.read32(0x5011b0) ==
 					((full || rear) && ((animated && pc != 0xff8571) ||
 						(pending && caller == 0xff846f && pc == 0xff84a2)) ? 0x7fffffffu : 1234u));
