@@ -90,6 +90,10 @@ The remapping also applies to off-screen BVH face colours. Its nonvisual regress
 
 The lettering on the animated start and checkpoint banners is likewise rasterized normally
 but excluded from ray tracing; the banner fabric and supports remain in the BVH.
+The start-line traffic lights (polygon `0x106ec4`) are likewise drawn normally but kept out of
+the BVH, so they cast no shadow.
+The screen-space GAME OVER model (`0x100ede`) is also excluded from the BVH, for both shadows
+and reflections. Its nonvisual regression is `build/bin/model1_video_test --raytrace-game-over-rom build/vr`.
 
 Rebuilding the BVH and tracing at render resolution can be expensive. It only sees
 geometry submitted in the same viewport batch: objects
@@ -2022,6 +2026,10 @@ their drawing does not enable distant collisions. Originally visible instances k
 results. Scene-enable checks, stored masks, stored budgets and object command sizes are unchanged.
 Only these props' drawing calls bypass the submission-budget comparison, even with LOD On.
 Each part's matrix is attributed to its R25 record rather than a stale car record for smooth motion.
+The Expert course's roadside advertisement uses the same ownership at caller `FFB607`; otherwise
+the camera-follow interpolation for the stale car makes the sign move as the camera turns.
+`build/bin/model1_video_test build/vr --expert-billboard` checks its retained matrices against the
+interpolated world camera at several fractions of real Expert-course lists.
 
 Acropolis's ten sailboats share a render-only narrow-mask check at `FFBF7B`. Full overrides
 that read and the submission-budget check for caller `FFC0A1`, with R25 matrix ownership
