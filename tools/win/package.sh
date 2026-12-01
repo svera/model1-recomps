@@ -14,6 +14,10 @@ release_games "$@"
 release_deps zlib
 tools/release/licenses.sh   # build/LICENSES.txt
 T=x86_64-w64-mingw32
+# How many compilers run at a time: JOBS, or the processor count of the Mac (sysctl) or of Linux (nproc).
+# Linux has no hw.ncpu: "make -j$(sysctl -n hw.ncpu)" was "make -j" there, with no limit.
+JOBS=${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 2)}
+case "$JOBS" in ''|*[!0-9]*|0) JOBS=2 ;; esac
 D=$PWD/build/win
 mkdir -p "$D"
 
@@ -35,7 +39,7 @@ if [ ! -f $D/sdl/bin/SDL3.dll ]; then
 	cp -R $SDL_SRC $D/SDL-src
 	cmake -S $D/SDL-src -B $D/sdl-build -G "Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=$D/toolchain.cmake -DCMAKE_BUILD_TYPE=Release \
 		-DCMAKE_INSTALL_PREFIX=$D/sdl -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF >/dev/null
-	cmake --build $D/sdl-build -j8 >/dev/null
+	cmake --build $D/sdl-build -j$JOBS >/dev/null
 	cmake --install $D/sdl-build >/dev/null
 fi
 # FreeType (static), built once
@@ -45,7 +49,7 @@ if [ ! -f $D/ft/lib/libfreetype.a ]; then
 	cmake -S $D/ft-src -B $D/ft-build -G "Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=$D/toolchain.cmake -DCMAKE_BUILD_TYPE=Release \
 		-DCMAKE_INSTALL_PREFIX=$D/ft -DBUILD_SHARED_LIBS=OFF -DFT_DISABLE_ZLIB=ON -DFT_DISABLE_BZIP2=ON \
 		-DFT_DISABLE_PNG=ON -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON >/dev/null
-	cmake --build $D/ft-build -j8 >/dev/null
+	cmake --build $D/ft-build -j$JOBS >/dev/null
 	cmake --install $D/ft-build >/dev/null
 fi
 # zlib (static), built once
@@ -107,7 +111,7 @@ RC
 	done
 
 	# the game: libgcc, libstdc++ and winpthreads linked in, so SDL3.dll is the only DLL it brings
-	make -j$(sysctl -n hw.ncpu) CC=$T-gcc CXX=$T-g++ HOSTCC=cc ARCH=x86_64 TARGET_OS=windows \
+	make -j$JOBS CC=$T-gcc CXX=$T-g++ HOSTCC=cc ARCH=x86_64 TARGET_OS=windows \
 		OBJ=$W/obj BIN=$W/bin \
 		EXTRA_CFLAGS="-I$D/zlib/include -D_USE_MATH_DEFINES" \
 		LDLIBS="$W/${G}_res.o -L$D/zlib/lib -lz -mwindows -static -Wl,--stack,16777216" \
