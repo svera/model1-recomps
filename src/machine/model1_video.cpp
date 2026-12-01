@@ -2982,19 +2982,31 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 						for (size_t n = 0; n < extra->size(); n++) {
 							const auto &object = (*extra)[n];
 							float blended[12];
+							float shade_from[12], shade_to[12];
 							if (m_replaying && smooth_matrix(object.polygon, blended)) m_view->set_translation_matrix(blended);
 							if (object.transform) {
 								float local[12];
 								smooth_extra(n, *object.transform, local);
-								float parent[12];
-								std::copy_n(m_view->translation, 12, parent);
-								for (int c = 0; c < 3; c++)
+								auto compose = [](const float *parent, const float *pose, float *out) {
+									for (int c = 0; c < 3; c++)
+										for (int r = 0; r < 3; r++)
+											out[c * 3 + r] = parent[r] * pose[c * 3] +
+												parent[3 + r] * pose[c * 3 + 1] + parent[6 + r] * pose[c * 3 + 2];
 									for (int r = 0; r < 3; r++)
-										blended[c * 3 + r] = parent[r] * local[c * 3] +
-											parent[3 + r] * local[c * 3 + 1] + parent[6 + r] * local[c * 3 + 2];
-								for (int r = 0; r < 3; r++)
-									blended[9 + r] = parent[9 + r] + parent[r] * local[9] +
-										parent[3 + r] * local[10] + parent[6 + r] * local[11];
+										out[9 + r] = parent[9 + r] + parent[r] * pose[9] +
+											parent[3 + r] * pose[10] + parent[6 + r] * pose[11];
+								};
+								compose(m_view->translation, local, blended);
+								if (m_shade_from && m_shade_to) {
+									const float *previous = object.transform->data();
+									if (size_t(m_replay_slot) < m_extra_pair.size() && n < m_extra_pair[m_replay_slot].size() &&
+										m_extra_pair[m_replay_slot][n] >= 0)
+										previous = (*m_extra_from[m_replay_slot])[m_extra_pair[m_replay_slot][n]].transform->data();
+									compose(m_shade_from, previous, shade_from);
+									compose(m_shade_to, object.transform->data(), shade_to);
+									m_shade_from = shade_from;
+									m_shade_to = shade_to;
+								}
 								m_view->set_translation_matrix(blended);
 							}
 							quad_t *first = m_quadpt;

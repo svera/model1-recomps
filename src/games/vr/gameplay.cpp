@@ -178,29 +178,85 @@ std::vector<render_object> scenery_objects(model1 &machine, gameplay_state &stat
 			objects.push_back({ read_rom(list + 4, 4), polygon, 0, car, transform });
 		}
 	}
-	// The breakable boards' visibility gate also freezes their physics. Draw missing boards
-	// from their saved poses instead of running that handler outside the arcade mask.
+	// These visibility gates also control collision handling. Full draws saved poses throughout
+	// instead of switching drawing paths at the mask or running extra collision logic.
 	const uint32_t end = machine.read32(0x501368);
 	if (end && (end < 0x407900 || end > 0x410000 || (end - 0x407900) % 0x80)) {
 		fprintf(stderr, "VR draw distance: invalid scenery records end %06x\n", end);
 		std::abort();
 	}
 	for (uint32_t record = 0x407900; record < end; record += 0x80) {
-		if (machine.read32(record + 0xa) != 0xffcc7d) continue;
+		const uint32_t handler = machine.read32(record + 0xa);
+		if (handler != 0xffcc7d && handler != 0xffd2d8 &&
+			!(state.extended_draw_distance && (handler == 0xffc380 || handler == 0xffacf0))) continue;
 		const uint32_t cell = machine.read16(record + 0x34);
 		if (cell >= 256) {
-			fprintf(stderr, "VR draw distance: invalid breakable board cell %u\n", cell);
+			fprintf(stderr, "VR draw distance: invalid trackside object cell %u\n", cell);
 			std::abort();
 		}
 		if (!supplement_cell(state, cell)) continue;
-		if (machine.read32(0x501ac0 + cell / 32 * 4) & (1u << (cell % 32))) continue;
+		if (!state.extended_draw_distance &&
+			(machine.read32(0x501ac0 + cell / 32 * 4) & (1u << (cell % 32)))) continue;
 		auto number = [&](uint32_t offset) { return std::bit_cast<float>(machine.read32(record + offset)); };
+		if (handler == 0xffacf0) {
+			const uint32_t list = machine.read32(record + 0x18);
+			const auto pose = record_pose(machine, record, {0, int16_t(machine.read16(record + 0x2e)), 0}, 0, 0);
+			objects.push_back({read_rom(list + 4, 4), read_rom(list, 12), 0,
+				record, pose, 1, {}, uint64_t(record) << 2});
+			continue;
+		}
+		if (handler == 0xffc380) {
+			const int count = machine.read8(record + 0x5a);
+			if (count > 3) {
+				fprintf(stderr, "VR draw distance: invalid cow count %d for record %06x\n", count, record);
+				std::abort();
+			}
+			if (!count) continue;
+			const int yaw = int16_t(machine.read16(record + 0x2c));
+			const auto base = record_pose(machine, record, {
+				int16_t(yaw + 0x8000), int16_t(machine.read16(record + 0x2a)), 0
+			}, 0, 0);
+			const uint32_t list = read_rom(0xfd9503 + (machine.read16(record + 0x4a) & 15) * 4, 4);
+			const uint32_t polygon = read_rom(list, 12), texture = read_rom(list + 4, 4);
+			// FFC744 scales the last cow in each group from its saved age.
+			const float calf_scale = (uint8_t(machine.read8(record + 0x5b) - 1) + 76.5f) / 331.5f;
+			for (int i = 0; i < count; i++) {
+				auto pose = base;
+				if (count > 1) {
+					const int offset = std::array<int, 3>{0xd556, 0x2aaa, 0x8000}[i];
+					const float angle = int16_t(-yaw - offset) * (2.0f * 3.14159265358979323846f / 65536.0f);
+					pose[9] += 2 * std::sin(angle);
+					pose[11] += 2 * std::cos(angle);
+				}
+				if (i == count - 1)
+					for (int k = 0; k < 9; k++) pose[k] *= calf_scale;
+				objects.push_back({ texture, polygon, 0, record, pose,
+					1, {}, (uint64_t(record) << 2) | uint64_t(i) });
+			}
+			continue;
+		}
+		if (handler == 0xffd2d8) {
+			const int yaw = int16_t(machine.read16(record + 0x2c));
+			const int roll = int16_t(machine.read16(record + 0x2e));
+			const auto base = record_pose(machine, record, { yaw, 0, 0 }, 0, 0);
+			auto arm = record_pose(machine, record, { yaw, 0, roll }, 0, 0);
+			for (int axis = 0; axis < 3; axis++)
+				arm[9 + axis] += number(0x4c) * base[3 + axis] - 0.2f * base[6 + axis];
+			const uint32_t base_list = machine.read32(record + 0x44);
+			const uint32_t arm_list = machine.read32(record + 0x18);
+			objects.push_back({ read_rom(base_list + 4, 4), read_rom(base_list, 12), 0,
+				record, base, 1, {}, (uint64_t(record) << 2) | 1 });
+			objects.push_back({ read_rom(arm_list + 4, 4), read_rom(arm_list, 12), 0,
+				record, arm, 1, {}, (uint64_t(record) << 2) | 2 });
+			continue;
+		}
 		const auto transform = record_pose(machine, record, {
 			int16_t(machine.read16(record + 0x2c)), int16_t(machine.read16(record + 0x2a)),
 			int16_t(machine.read16(record + 0x2e))
 		}, number(0x5e), number(0x67));
 		const uint32_t list = machine.read32(record + 0x4c);
-		objects.push_back({ read_rom(list + 4, 4), read_rom(list, 12), 0, record, transform });
+		objects.push_back({ read_rom(list + 4, 4), read_rom(list, 12), 0, record, transform,
+			1, {}, uint64_t(record) << 2 });
 	}
 	return objects;
 }
@@ -339,7 +395,8 @@ gameplay_callbacks create_gameplay(model1 &machine)
 					caller == 0xffc251 || caller == 0xffab97 || caller == 0xffb72c ||
 					caller == 0xffddd4 || caller == 0xffddeb || caller == 0xffde6e ||
 					caller == 0xffdedc || caller == 0xffdf42 || caller == 0xffd19c ||
-					caller == 0xffc0a1) return 0x7fffffffu;
+					caller == 0xffc0a1 || caller == 0xffd5d3 || caller == 0xffd603 ||
+					caller == 0xffcec9) return 0x7fffffffu;
 			}
 		}
 		// Render-only scenery and flags use the narrow mask; collidable props use the wider one.
@@ -356,8 +413,17 @@ gameplay_callbacks create_gameplay(model1 &machine)
 			return value ^ 0x8000;
 		return value;
 	};
-	callbacks.object = [&machine, state](uint32_t owner, uint32_t, uint32_t polygon, uint32_t, const float *) {
+	callbacks.object = [&machine, state](uint32_t owner, uint32_t, uint32_t polygon, uint32_t size, const float *) {
 		object_effects effect;
+		// Full draws collidable props from saved poses throughout, not just outside the mask.
+		// Arcade calls have a nonzero face limit; renderer-only copies walk to the terminator.
+		if (state->extended_draw_distance && size && owner >= 0x407900 && owner < 0x410000) {
+			const uint32_t handler = machine.read32(owner + 0xa);
+			if (handler == 0xffcc7d || handler == 0xffd2d8 || handler == 0xffc380 || handler == 0xffacf0) {
+				effect.hidden = true;
+				return effect;
+			}
+		}
 		const uint8_t phase = machine.work_ram()[0x1138];
 		if (!state->standalone_car_color || (phase != 0x12 && phase != 0x14) ||
 			machine.read8(0x40dc8c) || owner != machine.read32(0x501320)) return effect;
