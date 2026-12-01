@@ -334,6 +334,8 @@ struct video_traits
 	std::optional<sky_camera> sky_scroll;      // none: the sky's scroll as the tile chip has it
 	std::vector<unset_texture_pen> unset_texture_pens;
 	std::optional<draw_records> records;   // none: the parts matched from the lists alone
+	// Nonzero keys opt related objects into geometric occlusion ordering within their group.
+	uint16_t (*occlusion_group)(uint32_t owner) = nullptr;
 };
 
 class auto_play;

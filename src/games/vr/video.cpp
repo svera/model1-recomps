@@ -5,20 +5,32 @@
 
 namespace game::vr {
 
+namespace {
+
+uint16_t car_group(uint32_t owner)
+{
+	return owner >= 0x400d00 && owner <= 0x403280 && (owner - 0x400d00) % 0x280 == 0
+		? uint16_t((owner - 0x400d00) / 0x280 + 1) : 0;
+}
+
+}
+
 bool water_surface(uint32_t object, uint16_t pen, const std::array<float, 3> &normal)
 {
-	const glm::vec3 n(normal[0], normal[1], normal[2]);
 	return object < 0x80000 && ((pen >= 0x259 && pen <= 0x25b) ||
 		pen == 0x275 || pen == 0x277 || pen == 0x278 ||
 		(pen >= 0x315 && pen <= 0x317) ||
-		(pen >= 0x2bb && pen <= 0x2be)) && n.y < 0 &&
-		n.y * n.y >= 0.64f * glm::dot(n, n);
+		(pen >= 0x2bb && pen <= 0x2be)) && normal[1] < 0 &&
+		normal[1] * normal[1] >= 0.64f *
+			(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
 }
 
-bool car_paint(uint16_t pen, uint16_t body_paint)
+bool car_paint(uint16_t pen, uint16_t body_paint, bool rival_body)
 {
 	return pen == 0x1f || pen == 0x02 || pen == 0xee || pen == 0xf6 ||
-		(body_paint != 0xffff && pen == body_paint);
+		(body_paint != 0xffff && pen == body_paint) ||
+		(rival_body && (pen == 0x104 || (pen >= 0x106 && pen <= 0x10f) ||
+			pen == 0x07 || pen == 0x08 || pen == 0x13 || pen == 0x1f0));
 }
 
 object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, const float *data)
@@ -34,10 +46,11 @@ object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, 
 	const bool banner = (polygon >= 0x180004 && polygon <= 0x18ac17 &&
 		(polygon - 0x180004) % 0x58d == 0) ||
 		(polygon >= 0x18b1a4 && polygon <= 0x1b45f1 && (polygon - 0x18b1a4) % 0x533 == 0);
+	const bool car_owner = car_group(owner) != 0;
 	bool car_body = false;
+	bool rival_body = false;
 	uint16_t body_paint = 0xffff;
-	if (reflections && machine.program_rom().size() >= 0xfd4a45 &&
-		owner >= 0x400d00 && owner <= 0x401e80 && (owner - 0x400d00) % 0x280 == 0) {
+	if (reflections && machine.maincpu_rom().size() >= 0xfd4a45 && car_owner) {
 		const auto model_at = [&](uint32_t slot) {
 			const uint32_t address = machine.read32(slot);
 			return address >= 0x200000 && address <= 0x2ffff8 ? machine.read32(address) : UINT32_MAX;
@@ -56,12 +69,20 @@ object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, 
 			}
 		}
 		car_body |= polygon == model_at(0xfcd395 + 4);
-		for (int i = 0; i < 16; i++) car_body |= polygon == model_at(0xfd377a + i * 4);
-		for (int i = 0; i < 3; i++) car_body |= polygon == model_at(0xfd4a39 + i * 4);
+		for (int i = 0; i < 16; i++)
+			car_body |= polygon == model_at(0xfd377a + i * 4);
+		for (int i = 0; i < 3; i++)
+			car_body |= polygon == model_at(0xfd4a39 + i * 4);
+		// Rival liveries have separate near, medium and far body models.
+		for (int i = 1; i < 16 && !rival_body; i++)
+			for (int field : {0, 4, 12, 16})
+				rival_body |= polygon == model_at(0xfcd395 + i * 32 + field);
 		if (car_body && owner == machine.read32(0x501320)) {
 			const uint8_t selected = machine.read8(0x40dca2);
-			if (selected > 0 && selected < 8)
-				body_paint = paint_at(machine.read32(0xfcd195 + selected * 32 + 16));
+			if (selected > 0 && selected < 8) {
+				const uint32_t body = machine.read32(0xfcd195 + selected * 32 + 16);
+				body_paint = paint_at(body);
+			}
 		}
 	}
 	effect.surface = [=](int face, uint32_t flags, const std::array<float, 3> &normal, bool collect, surface_effects &surface) {
@@ -79,7 +100,7 @@ object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, 
 		if (road_marking) surface.depth_bias = 0.05f;
 		surface.hidden = collect && shadows && polygon == 0x12a822 && (flags & 0x2000);
 		if (reflections && water_surface(polygon, pen, normal)) surface.reflection = reflection_surface::water;
-		else if (reflections && car_body && car_paint(pen, body_paint)) surface.reflection = reflection_surface::paint;
+		else if (reflections && car_owner && car_paint(pen, body_paint, rival_body)) surface.reflection = reflection_surface::paint;
 	};
 	return effect;
 }
@@ -129,6 +150,7 @@ const video_traits VIDEO{ .smooth_frames = true,
 		animated_scenery_writer(0xffddd4), animated_scenery_writer(0xffddeb),
 		animated_scenery_writer(0xffde6e), animated_scenery_writer(0xffdedc), animated_scenery_writer(0xffdf42),
 		{ 0xff8500, 19 }, { 0xff85d8, 25, 0, 0, false, false }
-	}, 0x400000, 0x410000, 0x501b00 } };
+	}, 0x400000, 0x410000, 0x501b00 },
+	.occlusion_group = car_group };
 
 }

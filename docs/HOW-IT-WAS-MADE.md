@@ -298,6 +298,29 @@ The surface's own face is ignored and the ray origin offset to reduce self-hits.
 Unlike shadow receivers, reflection receivers need not face the light. The GPU
 compute paths trace only the final visible face; CPU replay traces while rasterizing.
 
+Rival cars use separate livery and distance-detail models, including in attract
+mode. Their coloured paint materials are recognized only on bodies from the
+rival model table; tagging shared white trim alone does not cover the main paint.
+Tyres and dark chassis materials remain nonreflective. The nonvisual regression
+`build/bin/model1_video_test --raytrace-vr-car-reflections-rom build/vr` checks the
+15 rival records across all body-detail table entries using the local ROM regions.
+
+Car bodies and wheels retain the arcade flat-depth sort, with a same-car
+occlusion correction shared by CPU and GPU rendering. Where projected parts
+overlap, separating face planes establish their back-to-front order, preventing
+long body panels from covering a nearer tyre in attract-mode close-ups.
+Overlapping faces within each model retain their original order. Ambiguous pairs
+add no constraints; a cycle leaves that car's original ordering intact.
+Other cars, scenery, shadows and foreground overlays are not regrouped.
+This applies with reflections Off as well.
+The nonvisual `--object-part-order` video test covers near/far tyres,
+both sort paths and excluded objects; appearance is checked manually.
+VR's car records, model tables and reflection-material rules live in
+`src/games/vr/video.cpp`. Its `video_traits` callback identifies occlusion groups;
+its object and surface effects classify reflection materials and tracing
+exclusions. The shared renderer only consumes that metadata and performs the
+geometry ordering and tracing; other games do not opt into these VR treatments.
+
 For reflections, GPU BVH traversal visits nearer child bounds first and skips
 branches beyond the closest hit; equal-distance hits retain the original traversal
 order. Reflection-only batches with no reflective receiver skip BVH construction
