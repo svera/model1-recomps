@@ -361,6 +361,20 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		return machine.read8(0x501d02) != 1 && owner == machine.read32(0x501320) &&
 			machine.cpu().pc() == 0xff8500 && machine.read32(machine.cpu().reg(31)) == 0xfefb46;
 	};
+	callbacks.rear_view_model = [&machine](uint32_t owner, uint32_t &texture, uint32_t &polygon, uint32_t &size) {
+		if (machine.read32(0x501a28) != 2 || owner < 0x400d00 || owner > 0x403280 ||
+			owner != machine.read32(0x501320)) return;
+		const uint32_t nose = machine.read32(owner + 0xa2);
+		if (nose < 0x200000 || nose > 0x2ffff8 || polygon != machine.read32(nose)) return;
+		const uint32_t body = machine.read32(owner + 0x18);
+		if (body < 0x200000 || body > 0x2ffff8) {
+			fprintf(stderr, "VR rear view: invalid player body descriptor %08x\n", body);
+			std::abort();
+		}
+		polygon = machine.read32(body);
+		texture = machine.read32(body + 4);
+		size = 0;
+	};
 	callbacks.copro_result = [&machine, state](uint32_t pc, uint32_t value) {
 		// Full-distance props must retain the arcade's collision visibility.
 		if ((state->extended_draw_distance || machine.rear_view()) &&
