@@ -368,6 +368,21 @@ struct model1_video_test
 		assert(reflected_triangles.size() == 2);
 		for (const auto &t : reflected_triangles)
 			assert(t.colour == (t.source == 11 ? 0x112233u : 0xaabbccu));
+		const std::array decal_triangles{
+			model1_raytrace::triangle{{-1, -1, 2}, {1, -1, 2}, {0, 1, 2}, 13, 0xffffff, false, true}
+		};
+		model1_raytrace::bvh decal_scene(decal_triangles);
+		nearest = decal_scene.nearest({0, 0, 0}, {0, 0, 1}, UINT32_MAX);
+		assert(nearest && nearest->source == 13 && nearest->color == 0xffffff);
+		assert(!decal_scene.occluded({0, 0, 0}, {0, 0, 1}, UINT32_MAX));
+		reflected_nodes.clear();
+		reflected_triangles.clear();
+		decal_scene.append_gpu(reflected_nodes, reflected_triangles);
+		assert(reflected_triangles.size() == 1 && reflected_triangles[0].colour == (0xffffffu | RT_REFLECTION_DECAL));
+		auto opaque = decal_triangles;
+		opaque[0].reflection_decal = false;
+		assert(decal_scene.update(opaque));
+		assert(decal_scene.occluded({0, 0, 0}, {0, 0, 1}, UINT32_MAX));
 		const std::array deck_triangles{
 			model1_raytrace::triangle{{-1, -1, 2}, {1, -1, 2}, {0, 1, 2}, 1, 0xabcdef, true},
 			model1_raytrace::triangle{{-1, -1, 4}, {1, -1, 4}, {0, 1, 4}, 2, 0xff0000}
@@ -622,6 +637,18 @@ struct model1_video_test
 		const auto reflected = dark_floor.reflected(blocker_scene, 75, 50);
 		assert(reflected && reflected->source == 3);
 		assert(!dark_floor.reflected(blocker_scene, 25, 50));
+		const std::array overhead{
+			model1_raytrace::triangle{{-6, -5, 6}, {6, -5, 6}, {0, -5, 14}, 4, 0x123456}
+		};
+		const model1_raytrace::bvh overhead_scene(overhead);
+		const model1_raytrace::receiver smoothed(receiver_points, receiver_screen, {0, 0, -1}, 2, {0, 1, 1});
+		assert(!floor.reflected(overhead_scene, 50, 50));
+		const auto upward = smoothed.reflected(overhead_scene, 50, 50);
+		assert(upward && upward->source == 4);
+		assert(smoothed.shadowed(blocker_scene, 75, 50) == floor.shadowed(blocker_scene, 75, 50));
+		const auto gpu_smoothed = smoothed.gpu_data(0, RT_CAR | RT_SHADOW);
+		assert(std::fabs(gpu_smoothed.reflection_normal[1] - std::sqrt(0.5f)) < 1e-6f);
+		assert(gpu_smoothed.faces[0].normal[2] == -1);
 		const model1_raytrace::receiver self(receiver_points, receiver_screen, {0, 0, -1}, 3);
 		assert(!self.shadowed(blocker_scene, 75, 50));
 		const std::array sloped_points{
@@ -790,6 +817,27 @@ struct model1_video_test
 			assert(push(0x800000, 1) == 1);
 			assert(m.m_quaddb[0].rt_source == UINT32_MAX && m.m_rt_triangles.empty());
 		}
+		m.set_raytrace_reflections(true);
+		for (uint16_t pen : {0x23d, 0x243, 0x24e, 0x24f, 0x2b0, 0x344, 0x28c, 0x28d,
+				0x28e, 0x28f, 0x2b2, 0x2b3, 0x361, 0x362}) {
+			m.m_tgp_ram[0] = pen;
+			assert(push(0x800000, 1) == 1 && m.m_rt_triangles.size() == 2);
+			for (const auto &triangle : m.m_rt_triangles) assert(triangle.reflection_decal);
+			assert(m.m_quaddb[0].p[0]->z == 8);
+			assert(std::fabs(m.m_rt_triangles[0].a.z - 7.998f) < 1e-5f);
+			const model1_raytrace::bvh markings(m.m_rt_triangles);
+			assert(!markings.occluded({0, 0, 0}, {0, 0, 1}, UINT32_MAX));
+			auto layered = m.m_rt_triangles;
+			for (auto triangle : m.m_rt_triangles) {
+				triangle.a.z = triangle.b.z = triangle.c.z = 8;
+				triangle.source = 99;
+				triangle.reflection_decal = false;
+				layered.push_back(triangle);
+			}
+			const auto hit = model1_raytrace::bvh(layered).nearest({0, 0, 0}, {0, 0, 1}, UINT32_MAX);
+			assert(hit && hit->source == m.m_quaddb[0].rt_source);
+		}
+		m.set_raytrace_reflections(false);
 		m.m_tgp_ram[0] = 0x28e;
 		assert(push(0x800000, 0x400d00) == 1);
 		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
@@ -835,15 +883,28 @@ struct model1_video_test
 		model1::regions regions{};
 		regions.title = game::id{"vr"};
 		regions.maincpu.resize(0x1000000);
-		regions.polygons.resize((0x9020 + 16) * sizeof(uint32_t));
+		regions.polygons.resize((0x9080 + 16) * sizeof(uint32_t));
 		const uint32_t descriptor = 0x200000, polygon = 0x9000;
 		std::memcpy(regions.maincpu.data() + 0xfcd395 + 15 * 32 + 12, &descriptor, sizeof descriptor);
 		std::memcpy(regions.maincpu.data() + descriptor, &polygon, sizeof polygon);
+		const auto write_rom = [&](uint32_t address, uint32_t value) {
+			std::memcpy(regions.maincpu.data() + address, &value, sizeof value);
+		};
+		write_rom(0xfcd195 + 3 * 32 + 8, 0x200010);
+		write_rom(0x200010, 0x9020);
+		write_rom(0xfcd195 + 3 * 32 + 16, 0x200020);
+		write_rom(0x200020, 0x9040);
+		write_rom(0x200024, 0x40010);
+		write_rom(0xfcd195 + 8, 0x200030);
+		write_rom(0x200030, 0x9060);
+		write_rom(0x200034, 0x40020);
 		const uint32_t flags = 0x4901;
-		for (uint32_t address : {0x9000, 0x9020}) {
+		for (uint32_t address : {0x9000, 0x9020, 0x9060, 0x9080}) {
 			std::memcpy(regions.polygons.data() + address * sizeof(uint32_t), object, sizeof object);
 			std::memcpy(regions.polygons.data() + (address + 6) * sizeof(uint32_t), &flags, sizeof flags);
 		}
+		const float nose_normal[] = {0, -0.97f, -0.23f};
+		std::memcpy(regions.polygons.data() + (0x9020 + 7) * sizeof(uint32_t), nose_normal, sizeof nose_normal);
 		model1 m(std::move(regions));
 		m.m_view->scale = 1;
 		m.m_view->ayyc = 1;
@@ -872,6 +933,27 @@ struct model1_video_test
 		}
 		assert(!reflect(0x400d01, 0x104));
 		assert(!reflect(0x403500, 0x104));
+		m.write32(0x501320, 0x400d00);
+		m.write8(0x40dca2, 3);
+		m.m_tgp_ram[0x11] = 0x08;
+		m.m_tgp_ram[0x20] = 0x02;
+		assert(reflect(0x400d00, 0x08, 0x9020));
+		assert(m.m_quaddb[0].rt_reflection_normal == glm::vec3(0, -1, 0));
+		const auto nose_effect = m.m_gameplay.object(0x400d00, 0x40000, 0x9020, 1,
+			reinterpret_cast<const float *>(m.polygon_rom().data()));
+		game::surface_effects nose{0x08};
+		nose_effect.surface(0, flags, {0, -0.97f, -0.23f}, true, nose);
+		assert(nose.reflection_normal && (*nose.reflection_normal)[1] == -1);
+		game::surface_effects nose_side{0x08};
+		nose_effect.surface(0, flags, {0.5f, -0.8f, -0.2f}, true, nose_side);
+		assert(!nose_side.reflection_normal);
+		const auto other_car = m.m_gameplay.object(0x400f80, 0x40000, 0x9020, 1,
+			reinterpret_cast<const float *>(m.polygon_rom().data()));
+		game::surface_effects other_nose{0x08};
+		other_car.surface(0, flags, {0, -0.97f, -0.23f}, true, other_nose);
+		assert(!other_nose.reflection_normal);
+		for (uint16_t pen : {0x02, 0x08, 0x13, 0x1f, 0x104})
+			assert(!reflect(0x400d00, pen, 0x9080));
 		auto original_object = m.m_gameplay.object;
 		m.m_gameplay.object = {};
 		assert(!reflect(0x400f80, 0x104));
@@ -933,6 +1015,71 @@ struct model1_video_test
 					painted += expected;
 				}
 				assert(painted > 0);
+			}
+		}
+		m.write32(0x501320, 0x400d00);
+		const auto *words = reinterpret_cast<const uint32_t *>(m.m_regions.polygons.data());
+		const auto *geometry = reinterpret_cast<const float *>(m.m_regions.polygons.data());
+		int sky_blue_paint = 0, sky_blue_accent = 0, sky_blue_chassis = 0;
+		int black_paint = 0, black_chassis = 0;
+		for (int color = 0; color < 8; color++) {
+			m.write8(0x40dca2, uint8_t(color));
+			const uint32_t livery = 0xfcd195 + color * 32;
+			for (int field : {0, 4, 8, 12, 16}) {
+				const uint32_t descriptor = m.read32(livery + field);
+				const auto effect = m.m_gameplay.object(0x400d00, m.read32(descriptor + 4),
+					m.read32(descriptor), 0, reinterpret_cast<const float *>(m.polygon_rom().data()));
+				assert(effect.surface);
+				const uint32_t reference = m.read32(0xfcd195 + field);
+				uint32_t texture = m.read32(descriptor + 4);
+				uint32_t reference_texture = m.read32(reference + 4);
+				const uint32_t polygon = m.read32(descriptor), reference_polygon = m.read32(reference);
+				int painted = 0, unpainted = 0, nose_top = 0;
+				for (uint32_t face = 0; face < 5500; face++) {
+					const uint32_t flags = words[polygon + 6 + face * 10];
+					const uint32_t reference_flags = words[reference_polygon + 6 + face * 10];
+					assert(bool(flags & 3) == bool(reference_flags & 3));
+					if (!(flags & 3)) break;
+					if (flags & 0x1000) texture++;
+					if (reference_flags & 0x1000) reference_texture++;
+					if (!((flags >> 8) & 3) || (flags & 0x2000)) continue;
+					const uint16_t pen = m.texture_word(texture - 0x40000) & 0x3ff;
+					const uint16_t ref = m.texture_word(reference_texture - 0x40000) & 0x3ff;
+					const bool expected = ref == 0x02 || ref == 0x13 || ref == 0x1f || ref == 0x18a;
+					game::surface_effects surface{pen};
+					const std::array<float, 3> normal{geometry[polygon + 7 + face * 10],
+						geometry[polygon + 8 + face * 10], geometry[polygon + 9 + face * 10]};
+					effect.surface(face, flags, normal, true, surface);
+					assert((surface.reflection == game::reflection_surface::paint) == expected);
+					if (field == 8 && expected && normal[1] < -0.95f && normal[2] < -0.15f) {
+						assert(surface.reflection_normal.has_value());
+						nose_top++;
+					}
+					if (color == 6 && pen == 0x1dc && expected) sky_blue_paint++;
+					if (color == 6 && field == 4 && pen == 0x063) (expected ? sky_blue_accent : sky_blue_chassis)++;
+					if (color == 4 && field == 0 && pen == 0x0e4) (expected ? black_paint : black_chassis)++;
+					(expected ? painted : unpainted)++;
+				}
+				assert(painted > 0 && (field == 16 || unpainted > 0));
+				if (field == 8) assert(nose_top > 0);
+			}
+		}
+		assert(sky_blue_paint > 0 && sky_blue_accent > 0 && sky_blue_chassis > 0);
+		assert(black_paint > 0 && black_chassis > 0);
+		const uint32_t standalone = m.read32(0xfcd395 + 8);
+		const auto standalone_effect = m.m_gameplay.object(0x400d00, m.read32(standalone + 4),
+			m.read32(standalone), 0, reinterpret_cast<const float *>(m.polygon_rom().data()));
+		game::surface_effects default_nose{0xf4};
+		standalone_effect.surface(15, 0x4901, {0, -0.967156f, -0.254183f}, true, default_nose);
+		assert(default_nose.reflection == game::reflection_surface::paint && default_nose.reflection_normal);
+		for (uint32_t wheel : {0x128975u, 0x129ad5u, 0x12a579u}) {
+			const auto effect = m.m_gameplay.object(0x400d00, 0x40000, wheel, 0,
+				reinterpret_cast<const float *>(m.polygon_rom().data()));
+			assert(effect.surface);
+			for (uint16_t pen : {0x02, 0x07, 0x08, 0x13, 0x1f, 0x104, 0x1dc}) {
+				game::surface_effects surface{pen};
+				effect.surface(0, 0x4901, {0, -1, 0}, true, surface);
+				assert(surface.reflection == game::reflection_surface::none);
 			}
 		}
 	}

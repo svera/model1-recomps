@@ -69,8 +69,12 @@ not a separate object: the three courses use palette entries `243`, `2b0` and `3
 with Beginner also using white-line variants `24e` and `24f`, and `23d` on its bridges.
 Their skid marks are also track-mesh faces, using entries `28c`–`28f`, `2b2`–`2b3`
 and `361`–`362`. For static world faces using these entries and a predominantly
-upward-facing normal, the renderer keeps the normal rasterized colour but excludes
-the face from both shadow rays and the BVH. The ownership and normal checks avoid
+upward-facing normal, the renderer keeps the normal rasterized colour and excludes
+the face from shadow casting. With reflections enabled, markings enter the BVH as
+reflection decals: their traced geometry is lifted by `0.002` model units toward the
+camera-facing normal so coplanar asphalt cannot hide their colour. Raster geometry
+and ordinary sort-depth bias are unchanged. CPU and GPU shadow rays ignore these
+decals. The ownership and normal checks avoid
 treating car parts or vertical scenery as road markings.
 Independently of ray tracing, these markings receive a `0.05` model-unit sort-depth
 bias, scaled by the object transform. The pit-exit skids sit slightly above the road;
@@ -304,6 +308,16 @@ rival model table; tagging shared white trim alone does not cover the main paint
 Tyres and dark chassis materials remain nonreflective. The nonvisual regression
 `build/bin/model1_video_test --raytrace-vr-car-reflections-rom build/vr` checks the
 15 rival records across all body-detail table entries using the local ROM regions.
+Player paint classification follows every livery body descriptor, including the separate
+cockpit nose. The livery models have corresponding faces; the red reference identifies
+painted faces independently of their current material, so sky-blue paint and accents
+reflect even when an accent shares a material with non-painted chassis. Other car-owned
+models, including separate wheels, are not reflection receivers. The ROM regression checks
+all eight liveries and their body faces, including shared-material chassis exclusions.
+The upper cockpit nose uses a car-relative up vector as its reflection shading normal:
+the coarse arcade polygon otherwise reflects the road where nearby bodywork reflects
+overhead scenery. This is a deliberate smooth-body approximation, not a geometry
+change; shadow normals and all other surfaces retain their original face normals.
 
 Car bodies and wheels retain the arcade flat-depth sort, with a same-car
 occlusion correction shared by CPU and GPU rendering. Where projected parts
@@ -335,10 +349,11 @@ The Beginner river uses upward-facing course geometry with palette entries
 car receivers use the game's car-body model tables and paint materials rather than
 all car-owned parts, excluding the separate wheels and shadow. This classification
 is experimental and may miss other water or paint variants. Only geometry submitted
-in the same viewport batch is reflected; the 2D sky, HUD, road markings excluded
-from the shadow BVH, and objects the game did not submit are not reflected. A miss
+in the same viewport batch is reflected, including road-marking decals; the 2D sky,
+HUD, and objects the game did not submit are not reflected. A miss
 leaves the original colour. Visible hit faces use their rasterized colour; faces
-culled before shading use an approximate palette colour. A back-side hit on a
+culled before shading use an approximate palette colour. Visible detail depends on what
+the reflected rays hit. A back-side hit on a
 single-sided surface stays opaque and uses a dark neutral underside, so water
 below a bridge does not show the road's
 top material. This approximates undersides absent from the original mesh;

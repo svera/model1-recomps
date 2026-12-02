@@ -435,6 +435,7 @@ public:
 		uint16_t occlusion_group = 0;
 		uint32_t rt_source = UINT32_MAX;
 		uint32_t rt_reflection = 0;
+		glm::vec3 rt_reflection_normal{};
 	};
 
 	// v60_bus

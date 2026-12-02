@@ -248,7 +248,7 @@ bool bvh::occluded(glm::vec3 origin, const ray_direction &direction, uint32_t ig
 		if (n.count) {
 			for (uint32_t i = n.first; i < n.first + n.count; i++) {
 				const triangle &t = m_triangles[m_order[i]];
-				if (t.source != ignore_source && hit_triangle(origin, direction.value, t)) return true;
+				if (!t.reflection_decal && t.source != ignore_source && hit_triangle(origin, direction.value, t)) return true;
 			}
 		} else if (count + 2 <= pending.size()) {
 			pending[count++] = n.left;
@@ -298,7 +298,8 @@ void bvh::append_gpu(std::vector<gpu3d_rt_node> &nodes, std::vector<gpu3d_rt_tri
 		const triangle &t = m_triangles[index];
 		triangles.push_back({{t.a.x, t.a.y, t.a.z}, {t.b.x, t.b.y, t.b.z},
 			{t.c.x, t.c.y, t.c.z}, t.source, (t.color & 0x00ffffffu) |
-				(t.single_sided ? RT_SINGLE_SIDED : 0u)});
+				(t.single_sided ? RT_SINGLE_SIDED : 0u) |
+				(t.reflection_decal ? RT_REFLECTION_DECAL : 0u)});
 	}
 }
 
@@ -321,8 +322,11 @@ uint32_t reflection_color(uint32_t color, uint32_t reflected, uint32_t strength)
 }
 
 receiver::receiver(const std::array<glm::vec3, 4> &points, const std::array<glm::vec2, 4> &screen,
-	glm::vec3 light, uint32_t source) : m_light(light), m_source(source)
+	glm::vec3 light, uint32_t source, glm::vec3 reflection_normal) : m_light(light), m_source(source)
 {
+	const float normal_length = glm::length(reflection_normal);
+	if (std::isfinite(normal_length) && normal_length > 1e-6f)
+		m_reflection_normal = reflection_normal / normal_length;
 	constexpr int indices[2][3] = { {0, 1, 2}, {0, 2, 3} };
 	for (int i = 0; i < 2; i++) {
 		face &f = m_faces[i];
@@ -381,7 +385,8 @@ std::optional<hit> receiver::reflected(const bvh &scene, float x, float y) const
 	if (!surface(x, y, origin, normal)) return std::nullopt;
 	const float length = glm::length(origin);
 	if (!std::isfinite(length) || length < 1e-6f) return std::nullopt;
-	const glm::vec3 direction = glm::reflect(origin / length, normal);
+	const glm::vec3 direction = glm::reflect(origin / length,
+		glm::dot(m_reflection_normal, m_reflection_normal) > 0 ? m_reflection_normal : normal);
 	const float bias = std::max(0.002f, length * 1e-4f);
 	return scene.nearest(origin + normal * bias, direction, m_source);
 }
@@ -392,6 +397,9 @@ gpu3d_rt_receiver receiver::gpu_data(uint32_t batch, uint32_t flags) const
 	data.source = m_source;
 	data.batch = batch;
 	data.flags = flags;
+	data.reflection_normal[0] = m_reflection_normal.x;
+	data.reflection_normal[1] = m_reflection_normal.y;
+	data.reflection_normal[2] = m_reflection_normal.z;
 	for (int i = 0; i < 2; i++) {
 		const face &f = m_faces[i];
 		gpu3d_rt_face &out = data.faces[i];
