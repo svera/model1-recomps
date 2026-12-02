@@ -26,14 +26,19 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         assert result.returncode == 0, result.stderr
         return result.stderr
 
-    solo = run("40:status,60:close", "--split-screen", "--split-layout", "top-bottom")
+    solo = run("10:p,20:p,40:status,60:close", "--split-screen", "--split-layout", "top-bottom")
     assert "1 cabinet(s) running, 0/0 link exchanges" in solo
     assert "cabinet 2 compiled" not in solo
     assert "on-demand split-screen top-bottom" in solo
+    for action in ("paused", "resumed"):
+        assert re.search(rf"local session: {action} at frame \d+ "
+                         r"\(player cabinets=1, live monitor=off, retired cabinets=0\)", solo)
 
     (data / "settings.ini").write_text("renderer_3d = 0\nlive_monitor = 1\n", encoding="utf-8")
-    monitor = run("40:status,60:close")
+    monitor = run("10:p,20:p,40:status,60:close")
     assert "Live Monitor: status role=" in monitor
+    assert re.search(r"local session: paused at frame \d+ "
+                     r"\(player cabinets=1, live monitor=on, retired cabinets=0\)", monitor)
     (data / "settings.ini").write_text("renderer_3d = 0\nlive_monitor = 0\n", encoding="utf-8")
 
     controllers = run("10:fourpads,20:tap4,100:tap1,180:tap3,260:tap2,340:status,360:tap3,400:status,420:close")
@@ -50,7 +55,7 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         events = joins + ",300:tab,1500:status,1501:unplug2,1520:status,1521:unplug1,1540:status"
         if count == 4:
             events += ",1541:unplug3,1560:status"
-        race = run(events + ",1561:close", frames=20000)
+        race = run(events + ",1561:p,1563:p,1565:close", frames=20000)
         states = re.findall(
             r"player=(\d+) phase=([0-9a-f]+) .*participants=(\d+) machine_frame=(\d+)", race)
         assert len(states) == sum(range(1, count + 1)), race
@@ -69,6 +74,9 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
             previous_frames = current_frames
             offset += remaining
         assert "reset complete" not in race, race
+        assert re.search(rf"local session: paused at frame \d+ "
+                         rf"\(player cabinets=1, live monitor={'on' if monitor_mode else 'off'}, "
+                         rf"retired cabinets={count - 1}\)", race), race
         if monitor_mode:
             assert re.search(r"Live Monitor: status .*racers=3 .*layout=above", race), race
     (data / "settings.ini").write_text("renderer_3d = 0\nlive_monitor = 0\n", encoding="utf-8")
@@ -99,10 +107,12 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
     (data / "settings.ini").write_text("renderer_3d = 0\nlive_monitor = 0\n", encoding="utf-8")
     (data / "two-cabinets/2/settings.ini").write_text("renderer_3d = 0\n", encoding="utf-8")
 
-    joined = run("10:2,120:status,160:f3,240:status,260:close")
+    joined = run("10:2,120:status,130:p,140:p,160:f3,240:status,260:close")
     assert "on-demand split-screen side-by-side" in joined
     assert "player 2 joined, two cabinets running" in joined
     assert re.search(r"cabinets=2 .*join=0 role=1", joined)
+    assert re.search(r"local session: paused at frame \d+ "
+                     r"\(player cabinets=2, live monitor=off, retired cabinets=0\)", joined)
     assert re.search(r"cabinets=1 .*join=0 role=0", joined)
     assert "reset complete, 1 cabinet(s) running" in joined
 

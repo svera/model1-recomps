@@ -51,6 +51,10 @@ int main()
 		{{-60, -10, -3}, {-40, -10, -3}, {-50, 10, -3}, 5, 0xff0000},
 		{{-90, -10, -1}, {-70, -10, -1}, {-80, 10, -1}, 6, 0xabcdef, true},
 		{{-120, -10, -1}, {-110, 10, -1}, {-100, -10, -1}, 7, 0xabcdef},
+		{{-150, -10, 3}, {-130, -10, 3}, {-140, 10, 3}, 8, 0xffffff, false, true},
+		{{-150, -10, -1}, {-130, -10, -1}, {-140, 10, -1}, 9, 0xffff00, false, true},
+		{{-180, -10, 3}, {-160, -10, 3}, {-170, 10, 3}, 10, 0x112233},
+		{{-180, -3, -9}, {-160, -3, -9}, {-170, -3, 11}, 11, 0xaacc11},
 	};
 	for (uint32_t i = 0; i < 8193; i++) {
 		const float x = 30 + float(i % 128) * 3, y = float(i / 128) * 3;
@@ -66,7 +70,7 @@ int main()
 	std::vector<gpu3d_rt_triangle> gpu_triangles(1);
 	scene.append_gpu(nodes, gpu_triangles);
 
-	constexpr uint32_t count = 32, width = count * 2;
+	constexpr uint32_t count = 34, width = count * 2;
 	const std::array<uint32_t, 8> sources{UINT32_MAX, 1, 2, 3, 1, 2, UINT32_MAX, UINT32_MAX};
 	const std::array<glm::vec3, 8> normals{{
 		{0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1},
@@ -82,10 +86,11 @@ int main()
 	std::array<gpu3d_rt_batch, count> batches{};
 	std::array<uint32_t, count> expected{};
 	for (uint32_t i = 0; i < count; i++) {
-		const glm::vec3 origin = i < 8 ? glm::vec3{0, 0, 1} :
+		const glm::vec3 origin = i == 33 ? glm::vec3{-170, 0, 1} : i == 32 ? glm::vec3{-140, 0, 1} : i < 8 ? glm::vec3{0, 0, 1} :
 			i >= 29 ? glm::vec3{-110 + float(i - 29) * 30, 0, 1} :
 			glm::vec3{48 + float(i % 5), float(i % 3) * 0.25f, 1};
-		const glm::vec3 normal = i < 8 ? normals[i] : glm::normalize(glm::normalize(origin) - glm::vec3{0, 0, -1});
+		const glm::vec3 normal = i == 33 ? glm::vec3{0, 0, 1} :
+			i < 8 ? normals[i] : glm::normalize(glm::normalize(origin) - glm::vec3{0, 0, -1});
 		const glm::vec3 light = i < 8 ? lights[i] :
 			glm::vec3{i % 2 ? 5e-9f : -5e-9f, 0, 1};
 		const uint32_t source = i < 8 ? sources[i] : i % 3 == 0 ? 10000u : i % 3 == 1 ? 20000u : UINT32_MAX;
@@ -109,7 +114,11 @@ int main()
 		batches[i].node_count = uint32_t(nodes.size() - 1);
 		const glm::vec3 start = origin + normal * std::max(0.002f, glm::length(origin) * 1e-4f);
 		const bool shadow = glm::dot(normal, light) > 1e-4f && scene.occluded(start, light, source);
-		const auto reflected = scene.nearest(start, glm::reflect(glm::normalize(origin), normal), source);
+		const glm::vec3 reflection_normal = i == 33 ?
+			glm::normalize(glm::normalize(origin) - glm::vec3{0, -1, 0}) : normal;
+		if (i == 33)
+			for (int axis = 0; axis < 3; axis++) receiver.reflection_normal[axis] = reflection_normal[axis];
+		const auto reflected = scene.nearest(start, glm::reflect(glm::normalize(origin), reflection_normal), source);
 		expected[i] = 0xa0000000u | (shadow ? 0x10000000u : 0u) |
 			(reflected ? 0x40000000u | (reflected->color & 0x00ffffffu) : 0u);
 	}
@@ -120,6 +129,8 @@ int main()
 	require((expected[29] & 0x00ffffffu) == 0xabcdef, "fixture: two-sided back material");
 	require((expected[30] & 0x00ffffffu) == 0xabcdef, "fixture: single-sided front material");
 	require((expected[31] & 0x00ffffffu) == 0x202020, "fixture: opaque single-sided underside");
+	require(expected[32] == 0xe0ffff00u, "fixture: decals reflect without casting shadows");
+	require(expected[33] == 0xf0aacc11u, "fixture: independent reflection and shadow normals");
 
 	const void *data[] = {owners.data(), receivers.data(), batches.data(), nodes.data(), gpu_triangles.data(), indices.data()};
 	const uint32_t sizes[] = {sizeof owners, sizeof receivers, sizeof batches, uint32_t(nodes.size() * sizeof nodes[0]),

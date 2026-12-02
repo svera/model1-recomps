@@ -1042,7 +1042,7 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count, const g
 			points[k] = {q.p[k]->x, q.p[k]->y, q.p[k]->z};
 			screen[k] = {q.p[k]->fx, q.p[k]->fy};
 		}
-		const model1_raytrace::receiver receiver(points, screen, light, q.rt_source);
+		const model1_raytrace::receiver receiver(points, screen, light, q.rt_source, q.rt_reflection_normal);
 		std::optional<model1_raytrace::half_reflection_cache> reflection_cache;
 		std::optional<model1_raytrace::half_shadow_cache> shadow_cache;
 		if (m_rt_reflections_half && q.rt_reflection) reflection_cache.emplace(bitmap.width());
@@ -2005,8 +2005,19 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 
 		if (m_rt_collect && effect.raytrace && surface.raytrace && !foreground && !(flags & 0x00002000)) {
 			const auto point = [](const point_t *p) { return glm::vec3(p->x, p->y, p->z); };
-			const glm::vec3 a = point(cquad.p[0]), b = point(cquad.p[1]);
-			const glm::vec3 c = point(cquad.p[2]), d = point(cquad.p[3]);
+			glm::vec3 a = point(cquad.p[0]), b = point(cquad.p[1]);
+			glm::vec3 c = point(cquad.p[2]), d = point(cquad.p[3]);
+			if (surface.reflection_decal) {
+				glm::vec3 normal = glm::cross(b - a, c - a);
+				if (glm::dot(normal, normal) < 1e-12f) normal = glm::cross(c - a, d - a);
+				const float length = glm::length(normal);
+				if (std::isfinite(length) && length > 1e-6f) {
+					if (glm::dot(normal, -a) < 0) normal = -normal;
+					// Lift only the traced decal, so the road cannot hide its coplanar paint.
+					const glm::vec3 offset = normal * (0.002f / length);
+					a += offset; b += offset; c += offset; d += offset;
+				}
+			}
 			cquad.rt_source = uint32_t(m_rt_triangles.size() / 2);
 			uint32_t rt_colour = 0;
 			if (rt_reflections_enabled() && tex_adr >= 0x40000) {
@@ -2019,10 +2030,15 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 					case game::reflection_surface::paint: cquad.rt_reflection = RT_CAR; break;
 					case game::reflection_surface::none: break;
 				}
+				if (cquad.rt_reflection && surface.reflection_normal) {
+					const auto &n = *surface.reflection_normal;
+					cquad.rt_reflection_normal = {n[0], n[1], n[2]};
+					m_view->transform_vector(cquad.rt_reflection_normal);
+				}
 			}
 			const bool single_sided = !(flags & 0x00004000);
-			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided});
-			m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour, single_sided});
+			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal});
+			m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal});
 		}
 
 		if (!(flags & 0x00004000) && view_determinant(old_p1, old_p0, p0) > 0)
@@ -3452,7 +3468,7 @@ void model1::record_quads(view_t *view, int count)
 					screen[k] = {q.p[k]->fx, q.p[k]->fy};
 				}
 				receiver_index = uint32_t(m_rec_rt_receivers.size());
-				m_rec_rt_receivers.push_back(model1_raytrace::receiver(points, screen, light, q.rt_source).gpu_data(
+				m_rec_rt_receivers.push_back(model1_raytrace::receiver(points, screen, light, q.rt_source, q.rt_reflection_normal).gpu_data(
 					batch, (rt_shadows_enabled() ? RT_SHADOW : 0) | q.rt_reflection));
 			}
 			m_rec_rt_indices.push_back(receiver_index);

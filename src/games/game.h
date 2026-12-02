@@ -101,6 +101,8 @@ struct surface_effects
 	bool hidden = false;
 	reflection_surface reflection = reflection_surface::none;
 	float depth_bias = 0; // model units along the face normal; positive sorts toward the camera
+	bool reflection_decal = false; // reflected coplanar detail, not a shadow caster
+	std::optional<std::array<float, 3>> reflection_normal; // model-space reflection shading normal
 };
 
 // Optional per-object effects, in model coordinates and BGR555 colour components.

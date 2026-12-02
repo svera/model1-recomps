@@ -153,7 +153,7 @@ struct rt_face {
 	packed_float3 normal;
 	float inverse_area;
 };
-struct rt_receiver { rt_face faces[2]; uint source, batch, flags; };
+struct rt_receiver { rt_face faces[2]; uint source, batch, flags; packed_float3 reflection_normal; };
 struct rt_node { packed_float3 minimum, maximum; uint first, count, left, right; };
 struct rt_triangle { packed_float3 a, b, c; uint source, colour; };
 struct rt_batch { packed_float3 light; uint node_base, triangle_base, node_count; };
@@ -207,7 +207,7 @@ bool rt_occluded(float3 origin, const device rt_batch &batch, uint source,
 		if (n.count) {
 			for (uint i = 0; i < n.count; i++) {
 				const device rt_triangle &t = triangles[batch.triangle_base + n.first + i];
-				if (t.source != source && rt_hit(origin, direction, t) > 0) return true;
+				if (!(t.colour & 0x02000000u) && t.source != source && rt_hit(origin, direction, t) > 0) return true;
 			}
 		} else if (count + 2 <= 64) {
 			pending[count++] = n.left;
@@ -303,7 +303,9 @@ uint rt_colour(uint colour, float2 pixel, const device rt_receiver &receiver, co
 		}
 		if (!reflection_done) {
 			if (length(origin) > 1e-6f)
-				reflected = rt_reflection(start, reflect(normalize(origin), normal), batch, receiver.source, nodes, triangles, hit_colour);
+				reflected = rt_reflection(start, reflect(normalize(origin),
+					dot(float3(receiver.reflection_normal), float3(receiver.reflection_normal)) > 0
+						? float3(receiver.reflection_normal) : normal), batch, receiver.source, nodes, triangles, hit_colour);
 			reflection_done = true;
 		}
 		if (shadow_done && reflection_done) break;
@@ -397,7 +399,7 @@ kernel void k_rt_pixels(uint2 g [[thread_position_in_grid]], constant uint4 &k [
 
 struct mpoly { float x[4], y[4]; int32_t cx0, cx1, cy0, cy1, y0, rows; uint32_t span0, colour, flags, batch; };
 static_assert(sizeof(mpoly) == sizeof(gpu3d_poly), "gpu3d_poly is the shader's poly");
-static_assert(sizeof(gpu3d_rt_face) == 76 && sizeof(gpu3d_rt_receiver) == 164 &&
+static_assert(sizeof(gpu3d_rt_face) == 76 && sizeof(gpu3d_rt_receiver) == 176 &&
 	sizeof(gpu3d_rt_node) == 40 && sizeof(gpu3d_rt_triangle) == 44 && sizeof(gpu3d_rt_batch) == 24);
 
 class gpu3d_metal final : public gpu3d

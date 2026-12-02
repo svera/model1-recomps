@@ -3682,7 +3682,9 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 						continue;
 					}
 					paused = !paused;
-					fprintf(stderr, "two cabinets: %s both at frame %d\n", paused ? "paused" : "resumed", frames);
+					fprintf(stderr, "local session: %s at frame %d (player cabinets=%d, live monitor=%s, retired cabinets=%zu)\n",
+						paused ? "paused" : "resumed", frames, cabinet_count,
+						cabinets[monitor_slot] ? "on" : "off", retired_cabinets.size());
 					if (audio) SDL_ClearAudioStream(audio.get());
 				} else if (event.key.scancode == SDL_SCANCODE_F3 &&
 						   (event.key.mod & SDL_KMOD_SHIFT) && cabinets[0]->game->supports_quick_restart_race()) {

@@ -173,7 +173,8 @@ bool rt_occluded(float3 origin, uint batch_at, uint source)
 		if (n) {
 			for (uint i = 0; i < n; i++) {
 				const uint triangle_at = (triangle_base + first + i) * 44u;
-				if (triangles.Load(triangle_at + 36u) != source && rt_hit(origin, direction, triangle_at) > 0) return true;
+				if (!(triangles.Load(triangle_at + 40u) & 0x02000000u) &&
+					triangles.Load(triangle_at + 36u) != source && rt_hit(origin, direction, triangle_at) > 0) return true;
 			}
 		} else if (count + 2u <= 64u) {
 			pending[count++] = nodes.Load(at + 32u);
@@ -249,7 +250,7 @@ uint rt_colour(uint colour, uint polygon, float2 pixel, bool reuse_reflection, b
 {
 	const uint receiver_index = LD(indices, polygon);
 	if (receiver_index == 0xffffffffu) return colour;
-	const uint receiver_at = receiver_index * 164u;
+	const uint receiver_at = receiver_index * 176u;
 	const uint source = receivers.Load(receiver_at + 152u);
 	const uint batch_at = receivers.Load(receiver_at + 156u) * 24u;
 	const uint flags = receivers.Load(receiver_at + 160u);
@@ -280,7 +281,9 @@ uint rt_colour(uint colour, uint polygon, float2 pixel, bool reuse_reflection, b
 		}
 		if (!reflection_done) {
 			if (length(origin) > 1e-6f)
-				reflected = rt_reflection(start, reflect(normalize(origin), normal), batch_at, source, hit_colour);
+				reflected = rt_reflection(start, reflect(normalize(origin),
+					dot(load3(receivers, receiver_at + 164u), load3(receivers, receiver_at + 164u)) > 0
+						? load3(receivers, receiver_at + 164u) : normal), batch_at, source, hit_colour);
 			reflection_done = true;
 		}
 		if (shadow_done && reflection_done) break;
@@ -334,7 +337,7 @@ void main(uint3 g : SV_DispatchThreadID)
 	if (sample_y < y + 2u && sample_y <= k_y1 && sample_y < k_H) {
 		const uint o = LD(owner, sample_y * k_W + x);
 		const uint index = o ? LD(indices, o - 1u) : 0xffffffffu;
-		const uint flags = index != 0xffffffffu ? receivers.Load(index * 164u + 160u) : 0u;
+		const uint flags = index != 0xffffffffu ? receivers.Load(index * 176u + 160u) : 0u;
 		const bool sample_reflection = (flags & 6u) && (k_mode & 1u);
 		const bool sample_shadow = (flags & 1u) && (k_mode & 2u);
 		if ((sample_reflection || sample_shadow) && rt_same_owner(x, y, k_W, k_H, k_y0, k_y1)) {
