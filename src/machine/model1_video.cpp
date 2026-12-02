@@ -1667,6 +1667,10 @@ void model1::free_cam_point(point_t *p, bool rear) const
 // through the wall.
 void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner, const game::model_bounds *bounds, bool rear)
 {
+	const bool foreground = std::find(m_video->foreground_objects.begin(), m_video->foreground_objects.end(), poly_adr) != m_video->foreground_objects.end();
+	rear = rear && !foreground;
+	if (rear && m_gameplay.rear_view_model)
+		m_gameplay.rear_view_model(owner, tex_adr, poly_adr, size);
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
 	auto *counts = m_probing ? nullptr : benchmark_geometry;
 	if (counts) ++counts->objects;
@@ -1696,8 +1700,6 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	else
 		poly_data = (float *)m_poly_rom;
 
-	const bool foreground = std::find(m_video->foreground_objects.begin(), m_video->foreground_objects.end(), poly_adr) != m_video->foreground_objects.end();
-	rear = rear && !foreground;
 	const size_t polygon_words = poly_adr & 0x800000 ? 0x400000 : m_regions.polygons.size() / sizeof(uint32_t);
 	poly_adr &= 0x7fffff;
 	if (poly_adr > polygon_words || polygon_words - poly_adr < 6) {

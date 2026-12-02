@@ -716,6 +716,19 @@ static void car_distance()
 }
 
 struct model1_video_test {
+	static void observe_rear_body(model1 &machine, int &replaced)
+	{
+		const auto rear_model = machine.m_gameplay.rear_view_model;
+		machine.m_gameplay.rear_view_model = [&, rear_model](uint32_t owner, uint32_t &texture, uint32_t &polygon, uint32_t &size) {
+			const uint32_t original = polygon;
+			rear_model(owner, texture, polygon, size);
+			if (polygon == original) return;
+			assert(machine.read32(0x501a28) == 2 && owner == machine.read32(0x501320));
+			const uint32_t body = machine.read32(owner + 0x18);
+			assert(polygon == machine.read32(body) && texture == machine.read32(body + 4) && size == 0);
+			replaced++;
+		};
+	}
 	static void omit_extra_cars(model1 &machine, int &added)
 	{
 		const auto objects = machine.m_gameplay.matrix_objects;
@@ -1112,12 +1125,16 @@ static void rom_rear_camera(const char *dir, bool native, bool smooth, bool arca
 	}
 	assert(machine.work_ram()[0x1138] == 0x14);
 	machine.set_drawing(true);
+	int replaced = 0;
+	model1_video_test::observe_rear_body(machine, replaced);
+	// End the automatic race-start camera so selected cockpit views are actually drawn.
+	machine.write8(0x501a35, 1);
 	game::vr::camera_cycle cycle;
 	auto frame = [&](bool change, bool rear) {
 		std::fill(std::begin(machine.m_inputs), std::end(machine.m_inputs), 0xff);
 		cycle.update(machine, change);
 		machine.set_rear_view(rear);
-		assert(machine.set_analog_input(1, 0xff));
+		assert(machine.set_analog_input(1, 0x30));
 		machine.run_frame();
 		if (smooth) machine.render_smooth(double(machine.frame_number()) - 0.5, true);
 	};
@@ -1129,26 +1146,54 @@ static void rom_rear_camera(const char *dir, bool native, bool smooth, bool arca
 	};
 	unsigned visited = 0;
 	for (int view = 0; view < 4; view++) {
-		for (int f = 0; f < 40; f++) frame(view && f < 6, false);
+		for (int f = 0; f < 240; f++) frame(view && f < 6, false);
 		const int camera = machine.read8(0x501d02);
 		assert(camera >= 0 && camera < 4);
 		visited |= 1u << camera;
 		capture("forward-" + std::to_string(camera));
+		const int before_rear = replaced;
 		for (int f = 0; f < 40; f++) {
 			frame(false, true);
 			if (f == 0 && view == 0) capture("rear-press");
 		}
 		assert(machine.rear_view() && !machine.free_cam());
 		assert(machine.read8(0x501d02) == camera);
-		assert(machine.m_analog_inputs[1] == 0xff);
+		assert(machine.m_analog_inputs[1] == 0x30);
+		assert((replaced > before_rear) == (machine.read32(0x501a28) == 2));
 		capture(std::string(arcade ? "rear-arcade-" : smooth ? "rear-smooth-" : "rear-") + std::to_string(camera));
+		const int before_release = replaced;
 		for (int f = 0; f < 20; f++) {
 			frame(false, false);
 			if (f == 0 && view == 0) capture("rear-release");
 		}
 		assert(!machine.rear_view() && machine.read8(0x501d02) == camera);
+		assert(replaced == before_release);
 	}
 	assert(visited == 15);
+	const auto callbacks = game::vr::create_gameplay(machine);
+	const uint32_t player = machine.read32(0x501320);
+	for (int color = 0; color < 8; color++) {
+		const uint32_t livery = 0xfcd195 + color * 32;
+		machine.write32(player + 0xa2, machine.read32(livery + 8));
+		machine.write32(player + 0x18, machine.read32(livery + 4));
+		for (uint32_t mode : {0u, 1u, 2u})
+		for (uint32_t owner : {player, player + 0x280})
+		for (bool wheel : {false, true}) {
+			machine.write32(0x501a28, mode);
+			uint32_t polygon = wheel ? 0x128975 : machine.read32(machine.read32(livery + 8));
+			uint32_t texture = 0x40000, size = 100;
+			const uint32_t original = polygon;
+			const auto ram = machine.work_ram(), nvram = machine.nvram();
+			callbacks.rear_view_model(owner, texture, polygon, size);
+			if (mode == 2 && owner == player && !wheel) {
+				const uint32_t body = machine.read32(livery + 4);
+				assert(polygon == machine.read32(body) && texture == machine.read32(body + 4) && size == 0);
+			} else {
+				assert(polygon == original && texture == 0x40000 && size == 100);
+			}
+			assert(machine.work_ram() == ram && machine.nvram() == nvram);
+		}
+	}
 	if (native) assert(rec::fallback_count() == 0);
 	printf("VR rear camera (%s, smooth %s, %s distance): all four selected views held and restored\n",
 		native ? "native" : "interpreter", smooth ? "on" : "off", arcade ? "arcade" : "full");

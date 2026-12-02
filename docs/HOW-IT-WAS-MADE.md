@@ -1102,7 +1102,11 @@ use the original stored masks. Full distance continues to supplement the entire 
 External views orbit the player's car origin and upright axis from the world-space matrix
 submitted by `FEFB46`, keeping the car's distance and on-screen position rather than turning
 away from it. The pivot is recorded with each display list and follows the car's interpolated
-matrix in smooth frames. The onboard view turns in place. The panorama column selection is
+matrix in smooth frames. The onboard view turns in place. While looking back onboard,
+the renderer replaces the player's cockpit nose model with its normal full body descriptor,
+including its texture, without changing the emulated display list or car state. Forward
+onboard views, external cameras, separate wheels and damage models remain unchanged.
+The panorama column selection is
 shifted by half a turn without changing
 the camera heading in RAM. Releasing the control restores the selected camera and draw-distance
 behavior; free camera remains a separate mode.
