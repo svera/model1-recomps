@@ -3528,15 +3528,61 @@ struct model1_video_test
 		model1 &m;
 		std::vector<game::render_object> reference;
 		std::map<uint32_t, int> matching, wrong;
+		// The transition to culled: the parts that the CPU drew last for each record (world space), and
+		// for each handler the culled copies that keep that pose (held) or show another one (jumped).
+		// A record counts only when the CPU drew it in the update just before (a course change reuses records).
+		std::map<uint32_t, std::pair<int, std::vector<std::pair<uint32_t, glm::mat4>>>> last_drawn;
+		int updates = 0;
+		std::map<uint32_t, int> held, jumped;
+		std::vector<std::string> jumps;   // the first jumps, for the report
 
+		static bool struck_palm(model1 &m, uint32_t record)
+		{
+			return m.read32(record + 0xa) == 0xffdc3e && (m.read8(record + 0x36) & 2);
+		}
 		void capture()
 		{
 			auto state = std::static_pointer_cast<game::vr::gameplay_state>(m.game_state());
 			if (m.cpu().pc() != 0xff8500 || m.read32(m.cpu().reg(31)) != 0xff846f || !state->scenery_pending) return;
 			reference.clear();
-			for (const auto &[record, visible] : state->gated_props)
-				if (visible && !(m.read32(record + 0xa) == 0xffdc3e && (m.read8(record + 0x36) & 2)))
-					for (auto &o : game::vr::animated_prop_objects(m, record, true)) reference.push_back(o);
+			for (const auto &[record, visible] : state->gated_props) {
+				if (struck_palm(m, record)) continue;
+				if (visible) {
+					for (auto &o : game::vr::animated_prop_objects(m, record)) reference.push_back(o);
+					continue;
+				}
+				// The gate culls a record that the CPU drew before: its copy must keep the last pose.
+				const auto last = last_drawn.find(record);
+				if (last == last_drawn.end()) continue;
+				if (last->second.first != updates) {
+					last_drawn.erase(last);
+					continue;
+				}
+				const uint32_t handler = m.read32(record + 0xa);
+				for (const auto &o : game::vr::animated_prop_objects(m, record)) {
+					glm::mat4 expected(1);
+					const float *v = o.transform->data();
+					for (int c = 0; c < 3; c++) for (int k = 0; k < 3; k++) expected[c][k] = v[c * 3 + k];
+					for (int k = 0; k < 3; k++) expected[3][k] = v[9 + k];
+					float best = std::numeric_limits<float>::infinity();
+					for (const auto &[polygon, actual] : last->second.second) {
+						if (polygon != o.polygon) continue;
+						float error = 0;
+						for (int c = 0; c < 4; c++)
+							for (int r = 0; r < 3; r++) error = std::max(error, std::fabs(actual[c][r] - expected[c][r]));
+						best = std::min(best, error);
+					}
+					// Another model (the next frame of a banner, a flag or a palm) is another pose too.
+					(best < .01f ? held : jumped)[handler]++;
+					if (best >= .01f && jumps.size() < 8) {
+						char line[200];
+						snprintf(line, sizeof line, "frame %d record %06x handler %06x polygon %06x error %g (%zu drawn parts)",
+							int(m.frame_number()), record, handler, o.polygon, double(best), last->second.second.size());
+						jumps.push_back(line);
+					}
+				}
+				last_drawn.erase(last);
+			}
 		}
 		// After a frame: a new list holds the matrices that the CPU drew with.
 		void compare()
@@ -3550,10 +3596,13 @@ struct model1_video_test
 				return r;
 			};
 			const glm::mat4 camera = glm::inverse(mat(list.camera.data()));
+			updates++;
+			std::map<uint32_t, std::vector<std::pair<uint32_t, glm::mat4>>> drawn;
 			for (const auto &slot : list.slots) {
 				if (slot.owner < 0x407900 || slot.owner >= 0x410000 || slot.polys.empty()) continue;
 				const uint32_t handler = m.read32(slot.owner + 0xa);
 				if (!game::vr::animated_prop_gate(handler)) continue;
+				if (!struck_palm(m, slot.owner)) drawn[slot.owner].push_back({ slot.polys[0], camera * mat(slot.mat) });
 				// Boats share models, so a part matches the closest copy with its model.
 				float best = std::numeric_limits<float>::infinity();
 				for (const auto &object : reference) {
@@ -3566,6 +3615,16 @@ struct model1_video_test
 				}
 				if (best < std::numeric_limits<float>::infinity()) (best < .01f ? matching : wrong)[handler]++;
 			}
+			for (auto &[record, parts] : drawn) last_drawn[record] = { updates, std::move(parts) };
+		}
+		void report_transitions(const char *name) const
+		{
+			for (const auto &[handler, count] : held)
+				printf("%s: handler %06x keeps its last pose in %d culled parts\n", name, handler, count);
+			for (const auto &[handler, count] : jumped)
+				printf("%s: handler %06x shows another pose in %d culled parts\n", name, handler, count);
+			for (const auto &line : jumps) printf("%s: jump at %s\n", name, line.c_str());
+			fflush(stdout);
 		}
 		int count(const std::map<uint32_t, int> &counts, uint32_t handler) const
 		{
@@ -3791,6 +3850,10 @@ struct model1_video_test
 				racing_breakable_pixels, calls[7]);
 			assert(calls[7] > 100);
 		}
+		poses.report_transitions("Trackside");
+		// The first culled update after a drawn one keeps the pose that the CPU drew last.
+		assert(poses.jumped.empty());
+		if (smooth && !racing) assert(!poses.held.empty());
 		for (int type = 0; type < 8; type++) {
 			const int matching = type < 7 ? poses.count(poses.matching, handlers[type]) : 0;
 			const int wrong = type < 7 ? poses.count(poses.wrong, handlers[type]) : 0;
@@ -4349,6 +4412,9 @@ struct model1_video_test
 		printf("Acropolis boats (%s, smooth %s, LOD %s): %d calls, %d outside mask, %d matrix writes, %d renderer copies, %d/%d matching poses, %d in-mask and %d distant pixel samples (%d near final curve), %zu matching simulation updates\n",
 			native ? "native" : "interpreter", smooth ? "on" : "off", lod ? "on" : "off",
 			calls, outside, matrices, copies, matching, matching + wrong, inside_pixels, outside_pixels, late_pixels, compared);
+		poses.report_transitions("Acropolis boats");
+		// The first culled update after a drawn one keeps the pose that the CPU drew last.
+		assert(poses.jumped.empty());
 		// The gate keeps the arcade's mask: the CPU draws the visible fleet (ten matrices, two
 		// 16-bit writes each), and the renderer draws the culled fleet from its record.
 		assert(calls > 100 && outside > 100 && matrices == (calls - outside) * 20 && copies == outside * 10);
@@ -4459,6 +4525,9 @@ struct model1_video_test
 		printf("Attract scenery (%s, %s, smooth %s, LOD %s): %d complete lists; wheel %d calls, %d outside, %d culled, %d part writes, %d renderer copies; %d/%d matching prop poses (%d rides)\n",
 			native ? "native" : "interpreter", full ? "full" : "arcade", smooth ? "on" : "off", lod ? "on" : "off",
 			checks, wheels, outside, culled, parts, copies, matching, matching + wrong, rides);
+		poses.report_transitions("Attract scenery");
+		// The first culled update after a drawn one keeps the pose that the CPU drew last.
+		assert(poses.jumped.empty());
 		assert(wheels > 100 && outside > 100 && active > 0);
 		assert(parts == active * 3 * 2); // Each matrix command is written as two 16-bit words.
 		// The gate keeps the arcade's mask in both modes. Full draws the culled wheel from its record.

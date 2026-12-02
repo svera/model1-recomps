@@ -2102,6 +2102,14 @@ windmill, palm, banner, flag, sailboat fleet or ride stays in its last pose. It 
 it enters the arcade's mask, where the CPU draws it as before. A struck palm that leaves the mask
 keeps its shake angle and its falling fronds from the record.
 
+The last pose is the pose that the CPU drew, not the record's next step. A banner, a flag and a
+palm step their frame counter after the draw, so the copy draws the frame before the counter.
+The windmill, the wheel, the rides and the fleet step before the draw, so the copy draws the
+counter as it is. An earlier version of this branch drew the next step for a culled copy: at the
+visibility boundary, a banner, a flag or a palm jumped one frame forward, and the windmill and the
+rides one step back. The pose tests now also follow each record from its last drawn update to its
+first culled update, and they require the same matrices and models in both.
+
 Each part's matrix is attributed to its R25 record rather than a stale car record for smooth motion.
 The Expert course's roadside advertisement uses the same ownership at caller `FFB607`; otherwise
 the camera-follow interpolation for the stale car makes the sign move as the camera turns.

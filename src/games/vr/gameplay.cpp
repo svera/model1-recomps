@@ -337,7 +337,7 @@ std::vector<render_object> scenery_objects(model1 &machine, gameplay_state &stat
 		if (!supplement_cell(state, int(cell))) continue;
 		const bool ride = prop->handler == 0xffd76b || prop->handler == 0xffd919 || prop->handler == 0xffdaab;
 		if (ride && !machine.read8(RIDES_ENABLED)) continue;
-		for (auto &object : animated_prop_objects(machine, record, false)) objects.push_back(std::move(object));
+		for (auto &object : animated_prop_objects(machine, record)) objects.push_back(std::move(object));
 	}
 	state.gated_props.clear();
 	return objects;
@@ -630,10 +630,11 @@ uint32_t animated_prop_mask(uint32_t handler)
 	return prop ? prop->mask : 0;
 }
 
-// Each case follows its handler's drawing path after the gate, and changes nothing. Where the
-// handler steps its animation before it draws, the next update draws the stepped value. Where
-// it steps after it draws, this update drew the value before the step.
-std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t record, bool drawn)
+// Each case follows its handler's drawing path after the gate, and changes nothing. It gives the
+// pose that the handler drew last, so a culled copy keeps the last pose and does not jump. Where
+// the handler steps its animation before it draws, the record holds the drawn value. Where it
+// steps after it draws, the drawn value is one step before the record's.
+std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t record)
 {
 	std::vector<render_object> objects;
 	const uint32_t handler = machine.read32(record + 0xa);
@@ -663,7 +664,7 @@ std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t recor
 	};
 	auto frame = [&](uint32_t mask, bool step_after) {
 		// The list table at 18 holds one model for each animation frame.
-		const uint16_t count = uint16_t(field16(0x1c) - (drawn && step_after ? 1 : 0));
+		const uint16_t count = uint16_t(field16(0x1c) - (step_after ? 1 : 0));
 		return rom_word(machine, machine.read32(record + 0x18) + (count & mask) * 4, 4);
 	};
 	switch (handler) {
@@ -678,13 +679,13 @@ std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t recor
 		tgp_matrix m = origin();
 		draw(m, machine.read32(record + 0x18), 0);
 		m.translate(0, std::bit_cast<float>(0x4138a3d7u), std::bit_cast<float>(0xc08e147bu));
-		m.rotate_z(int16_t(field16(0x2e) - (drawn ? 0 : 0x200)));
+		m.rotate_z(int16_t(field16(0x2e)));
 		draw(m, 0x2e00e0, 1);
 		break;
 	}
 	case 0xffbf6c: {   // ten sailboats (FFBF86): the fleet turns and bobs before the draw
-		const uint16_t heading = uint16_t(field16(0x2c) - (drawn ? 0 : 0x20));
-		uint32_t wave = uint16_t(field16(0x1c) + (drawn ? 0 : 1)) & 0xff;
+		const uint16_t heading = field16(0x2c);
+		uint32_t wave = field16(0x1c) & 0xff;
 		const uint32_t models = machine.read32(record + 0x18);
 		for (int i = 0; i < 10; i++, wave += 0x19) {
 			tgp_matrix m;
@@ -719,7 +720,7 @@ std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t recor
 		tgp_matrix m = fixed_origin(0xffd8e3);
 		draw(m, machine.read32(record + 0x18), 0);
 		m.translate(0, std::bit_cast<float>(0x41d40000u), 0);
-		const uint16_t step = uint16_t(field16(0x1c) + (drawn ? 0 : 1));
+		const uint16_t step = field16(0x1c);
 		int16_t swing = int16_t(rom_word(machine, 0xffd863 + (step & 0x3f) * 2, 2));
 		if (step & 0x40) swing = int16_t(-swing);
 		m.rotate_z(swing);
@@ -736,14 +737,14 @@ std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t recor
 		draw(m, 0x2e0140, 1);
 		m = base;
 		m.translate(0, std::bit_cast<float>(0x4230cccdu), 2);
-		m.rotate_z(int16_t(field16(0x2e) - (drawn ? 0 : 0x80)));
+		m.rotate_z(int16_t(field16(0x2e)));
 		draw(m, 0x2e0150, 2);
 		break;
 	}
 	case 0xffdaab: {   // ride (FFDB17): swings by 40 before the draw
 		tgp_matrix m = fixed_origin(0xffdbde);
 		draw(m, machine.read32(record + 0x18), 0);
-		const uint16_t swing = uint16_t(field16(0x2a) - (drawn ? 0 : 0x40));
+		const uint16_t swing = field16(0x2a);
 		int16_t tilt = int16_t(0x3fff - (swing >> 1));
 		if (tilt < 0) tilt = int16_t(-tilt);
 		m.translate(0, 4, std::bit_cast<float>(0xc04147aeu));

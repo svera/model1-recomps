@@ -36,8 +36,8 @@ float lod_distance(bool enabled, uint32_t caller, float distance);
 uint32_t animated_prop_gate(uint32_t handler);
 uint32_t animated_prop_mask(uint32_t handler);
 // Renderer-only copies of an animated prop, posed from its record as its handler draws it.
-// drawn: as the CPU drew it in this update; otherwise as it draws it in the next update.
-std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t record, bool drawn);
+// The pose that the CPU drew last: a culled record's fields stay as that drawing left them.
+std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t record);
 int language_value(model1 &machine);   // 0 Japanese, 1 English, -1 before EEPROM initialization
 bool set_language(model1 &machine, int language);
 inline constexpr int FREE_PLAY = 26;
