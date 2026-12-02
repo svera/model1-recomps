@@ -231,8 +231,9 @@ public:
 	void free_cam_reset();
 	void free_cam_move(float forward, float right, float up, float yaw, float pitch);
 	void set_free_cam_pose(const free_cam_pose &pose);
-	void set_xr_view(const float *matrix);
+	bool set_xr_view(const std::array<float, 12> &matrix, const std::array<float, 4> &tangents);
 	void clear_xr_view();
+	void set_xr_content(bool enabled) { m_xr_content = enabled; }
 	void set_rear_view(bool on) { m_rear_view = on; }
 	bool rear_view() const { return m_rear_view && !m_free_cam; }
 	// Antialiasing's Low: the 3D's edges smoothed after it's drawn (edge_aa.cpp), at the render
@@ -284,6 +285,7 @@ public:
 	static constexpr int PAD = 32;                  // arcade pixels round a moved backdrop's image
 	enum { TEX_L6, TEX_L4, TEX_L6M, TEX_L4M, TEX_MID, TEX_TOP, TEX_SKY, TEX_3D, TEX_SIDES, TEX_OVERLAY, TEX_COUNT };
 	struct gpu_image { const uint32_t *px = nullptr; int w = 0, h = 0; size_t stride = 0; uint64_t gen = 0; };
+	gpu_image xr_hud();
 	struct gpu_op { int tex = -1; float sx = 0, sy = 0, sw = 0, sh = 0, dx = 0, dy = 0, dw = 0, dh = 0; int clip_x0 = 0, clip_x1 = 1 << 30; uint32_t colour = 0; };
 	struct gpu_parts {
 		gpu_image img[TEX_COUNT];
@@ -541,6 +543,7 @@ private:
 	bool m_extra_crossed = false;                   // that picture carried the eye through a face (push_object)
 	bool m_probing = false;                         // a walk of the list for m_extra_crossed alone: nothing drawn
 	bool m_smooth = false, m_replaying = false;
+	bool m_xr_content = false;
 	float m_alpha = 1;
 	float m_object_fade = 1;                        // the extra object being drawn's render_object::fade
 	int m_smooth_stats[3] = {};                     // per picture: unmatched, jumped, blended objects
@@ -1150,6 +1153,7 @@ private:
 		float vxx = 0, vyy = 0, vzz = 0, ayy = 0, ayyc = 0, ayys = 0;
 		float translation[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 		float xr_view[12] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
+		std::array<float, 4> xr_tangents = {};
 		bool xr_view_enabled = false;
 		glm::vec3 light;
 		lightparam_t lightparams[256];
@@ -1194,10 +1198,12 @@ private:
 	void    cross_product(point_t* o, const point_t* p, const point_t* q) const;
 	float   view_determinant(const point_t *p1, const point_t *p2, const point_t *p3) const;
 
+	static bool fclip_isc_near(view_t*, point_t*);
 	static bool fclip_isc_bottom(view_t*, point_t*);
 	static bool fclip_isc_top(view_t*, point_t*);
 	static bool fclip_isc_left(view_t*, point_t*);
 	static bool fclip_isc_right(view_t*, point_t*);
+	static void fclip_clip_near(view_t*, point_t*, point_t*, point_t*);
 	static void fclip_clip_bottom(view_t*, point_t*, point_t*, point_t*);
 	static void fclip_clip_top(view_t*, point_t*, point_t*, point_t*);
 	static void fclip_clip_left(view_t*, point_t*, point_t*, point_t*);

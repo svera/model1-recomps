@@ -813,16 +813,23 @@ void model1::set_free_cam_pose(const free_cam_pose &pose)
 			- m_free_cam_matrix[row * 3 + 2] * m_free_cam_pose.position[2];
 }
 
-void model1::set_xr_view(const float *matrix)
+bool model1::set_xr_view(const std::array<float, 12> &matrix, const std::array<float, 4> &tangents)
 {
-	if (!matrix) return;
-	std::copy_n(matrix, 12, m_view->xr_view);
+	if (!std::all_of(matrix.begin(), matrix.end(), [](float v) { return std::isfinite(v); }) ||
+		!std::all_of(tangents.begin(), tangents.end(), [](float v) { return std::isfinite(v); }) ||
+		!std::isfinite(tangents[1] - tangents[0]) || !std::isfinite(tangents[3] - tangents[2]) ||
+		tangents[1] - tangents[0] < 0.0001f || tangents[3] - tangents[2] < 0.0001f) return false;
+	std::copy(matrix.begin(), matrix.end(), m_view->xr_view);
+	m_view->xr_tangents = tangents;
 	m_view->xr_view_enabled = true;
+	m_view->recompute_frustum();
+	return true;
 }
 
 void model1::clear_xr_view()
 {
 	m_view->xr_view_enabled = false;
+	m_view->recompute_frustum();
 }
 
 void model1::resize_frame()
@@ -1928,7 +1935,7 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 
 	if (m_parts) {
 		if (m_above_hud_seen && title().name != "swa") m_parts_whole = true;
-	} else {
+	} else if (!m_view->xr_view_enabled) {
 		draw_tiles(bitmap, cliprect, 7, 0);
 		draw_tiles(bitmap, cliprect, 5, 0);
 		draw_tiles(bitmap, cliprect, 3, 0);

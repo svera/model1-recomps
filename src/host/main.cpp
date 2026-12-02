@@ -26,6 +26,7 @@
 #include "window_fullscreen.h"
 #ifdef __ANDROID__
 #include "openxr_android.h"
+#include "xr_math.h"
 #endif
 #include "../machine/parallel.h"
 #include "../rt/rec_rt.h"
@@ -81,6 +82,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #ifdef __ANDROID__
 #include <android/performance_hint.h>
 #include <sched.h>
+#include <sys/system_properties.h>
 #include "touch_controller.h"
 #endif
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
@@ -4565,9 +4567,13 @@ int main(int argc, char **argv)
 		return 2;
 	}
 #ifdef __ANDROID__
+	char android_manufacturer[PROP_VALUE_MAX] = {};
+	__system_property_get("ro.product.manufacturer", android_manufacturer);
+	const bool quest_openxr = (!strcmp(android_manufacturer, "Oculus") || !strcmp(android_manufacturer, "Meta")) &&
+		(!getenv("M1_OPENXR") || strcmp(getenv("M1_OPENXR"), "0"));
 	const bool automatic_local_multiplayer = game_part.local_multiplayer() && !split_screen &&
 		!arg_arcade && !link_player && !link_port_set && !replay_mode && record_path.empty() &&
-		recompiler_map.empty() && !getenv("M1_SCRIPT") && !hud_benchmark;
+		recompiler_map.empty() && !getenv("M1_SCRIPT") && !hud_benchmark && !quest_openxr;
 #else
 	const bool automatic_local_multiplayer = game_part.local_multiplayer() && !split_screen &&
 		!arg_arcade && !link_player && !link_port_set && !replay_mode && record_path.empty() &&
@@ -4965,6 +4971,7 @@ int main(int argc, char **argv)
 		} else {
 			SDL_PropertiesID props = SDL_CreateProperties();
 			SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_ENABLE_BOOLEAN, true);
+			SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
 			SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_INSTANCE_POINTER, &xr_instance);
 			SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_SYSTEM_ID_POINTER, &xr_system);
 			SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_APPLICATION_NAME_STRING, host_title());
@@ -5067,8 +5074,9 @@ int main(int argc, char **argv)
 #ifdef __ANDROID__
 	if (xr_device) {
 		xr = std::make_unique<openxr_android>();
-		if (!xr->init(xr_device, xr_instance, xr_system))
+		if (!xr->init(xr_device, xr_instance, xr_system, quest_openxr))
 			return fail(xr->error());
+		m.set_xr_content(true);
 		fprintf(stderr, "OpenXR: stereo session initialized\n");
 	}
 #endif
@@ -6348,7 +6356,11 @@ int main(int argc, char **argv)
 		}) {}
 		~game_thread() { { std::lock_guard<std::mutex> l(mu); quit = true; } cv.notify_all(); th.join(); }
 	};
-	static const bool no_game_thread = getenv("M1_NO_GAME_THREAD") != nullptr;
+	const bool no_game_thread = getenv("M1_NO_GAME_THREAD") != nullptr
+#ifdef __ANDROID__
+		|| bool(xr)
+#endif
+		;
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
 	game_thread gt(benchmark_worker_4_7);
 #else
@@ -7401,32 +7413,37 @@ int main(int argc, char **argv)
 		display_trace.log("menu render returned", win);
 #ifdef __ANDROID__
 		if (xr) {
-			// XR supplies an eye pose in the local reference space. Model 1's
-			// renderer accepts the same row-major inverse transform for each eye.
-			// The flat-screen image is restored after the stereo submission.
-			if (!xr->frame(ren, tex, [&](int, const XrPosef &pose) {
-				const float x = pose.orientation.x, y = pose.orientation.y;
-				const float z = pose.orientation.z, w = pose.orientation.w;
-				const float right[3] = {1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)};
-				const float up[3] = {2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)};
-				const float fwd[3] = {2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)};
-				const float px = pose.position.x, py = pose.position.y, pz = pose.position.z;
-				const float view[12] = {
-					right[0], up[0], fwd[0], right[1], up[1], fwd[1],
-					right[2], up[2], fwd[2],
-					-(right[0] * px + right[1] * py + right[2] * pz),
-					-(up[0] * px + up[1] * py + up[2] * pz),
-					-(fwd[0] * px + fwd[1] * py + fwd[2] * pz)};
-				m.set_xr_view(view);
+			bool rendered_eye = false;
+			if (!xr->frame(ren, tex, menu.is_open(), [&](int, const XrView &eye, const xr_math::cockpit_anchor &origin) {
+				const auto &pose = eye.pose;
+				const auto &fov = eye.fov;
+				// Virtua Racing's full car model is about 4.2 units long; this is
+				// only an initial estimate and has not been calibrated on a headset.
+				constexpr float units_per_meter = 1.0f;
+				const auto view = xr_math::make_anchored_eye_view(origin,
+					{pose.position.x, pose.position.y, pose.position.z},
+					{pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w},
+					{fov.angleLeft, fov.angleRight, fov.angleDown, fov.angleUp}, units_per_meter);
+				if (!view || !m.set_xr_view(view->matrix, view->tangents)) {
+					fprintf(stderr, "OpenXR: invalid eye pose or field of view\n");
+					return false;
+				}
+				rendered_eye = true;
 				m.redraw();
 				upload();
-			})) {
+				return true;
+			}, [&] {
+				const auto image = m.xr_hud();
+				return openxr_android::hud_image{image.px, image.w, image.h, image.stride, image.gen};
+			}, [&] { menu.render(); })) {
 				fprintf(stderr, "OpenXR: frame submission failed: %s\n", xr->error());
 				running = false;
 			}
-			m.clear_xr_view();
-			m.redraw();
-			upload();
+			if (rendered_eye) {
+				m.clear_xr_view();
+				m.redraw();
+				upload();
+			}
 		}
 #endif
 		for (uint64_t i = 0; i < record_frames_due && recorder.active(); i++) {
@@ -7655,6 +7672,7 @@ int main(int argc, char **argv)
 	audio.reset();
 #ifdef __ANDROID__
 	android_touch_shutdown();
+	xr.reset();
 #endif
 	if (link.failed()) { SDL_Quit(); return 1; }
 	if (hud_benchmark || replay_mode || (quit_after >= 0 && !getenv("M1_SAVE"))) { SDL_Quit(); return 0; }   // replay and test runs leave saves and settings alone

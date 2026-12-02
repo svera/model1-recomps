@@ -2,6 +2,13 @@ plugins {
     id 'com.android.application'
 }
 
+def openxrLoader = 'org.khronos.openxr:openxr_loader_for_android:1.1.65'
+configurations { openxrLoaderLicense }
+dependencies {
+    implementation openxrLoader
+    openxrLoaderLicense openxrLoader
+}
+
 def repo = file('../../..')
 def sdl = new File(repo, 'build/deps/SDL-openxr')
 def generatedAssets = new File(repo, 'build/android/common-assets')
@@ -42,6 +49,11 @@ tasks.register('prepareGameAssets', Sync) {
     into generatedAssets
     from new File(repo, 'LICENSE')
     from new File(repo, 'build/LICENSES.txt')
+    from({ zipTree(configurations.openxrLoaderLicense.singleFile) }) {
+        include 'META-INF/LICENSE'
+        eachFile { path = 'OpenXR-Loader-LICENSE.txt' }
+        includeEmptyDirs = false
+    }
     into('assets/ui') { from new File(repo, 'assets/ui') }
     into('assets/fonts') { from new File(repo, 'assets/fonts') }
 }
@@ -57,7 +69,7 @@ games.each { id, game ->
 
 android {
     namespace 'recomp.vr1.android'
-    compileSdk 35
+    compileSdk 36
     ndkVersion '28.2.13676358'
 
     defaultConfig {

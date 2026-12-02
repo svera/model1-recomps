@@ -198,13 +198,7 @@ void model1::view_t::transform_vector(glm::vec3& p) const
 	glm::vec3 row2(translation[1], translation[4], translation[7]);
 	glm::vec3 row3(translation[2], translation[5], translation[8]);
 	p = glm::vec3(glm::dot(q, row1), glm::dot(q, row2), glm::dot(q, row3));
-	if (xr_view_enabled) {
-		const glm::vec3 q2 = p;
-		p = glm::vec3(
-			glm::dot(q2, glm::vec3(xr_view[0], xr_view[3], xr_view[6])),
-			glm::dot(q2, glm::vec3(xr_view[1], xr_view[4], xr_view[7])),
-			glm::dot(q2, glm::vec3(xr_view[2], xr_view[5], xr_view[8])));
-	}
+	// Lighting is in the game's camera space, independent of the headset pose.
 	//p->set_x(translation[0] * q.x() + translation[3] * q.y() + translation[6] * q.z());
 	//p->set_y(translation[1] * q.x() + translation[4] * q.y() + translation[7] * q.z());
 	//p->set_z(translation[2] * q.x() + translation[5] * q.y() + translation[8] * q.z());
@@ -233,8 +227,14 @@ void model1::view_t::project_point(point_t *p) const
 {
 	p->xx = p->x / p->z;
 	p->yy = p->y / p->z;
-	p->fx = (xc + (p->xx * zoomx + viewx) + ext) * scale;
-	p->fy = (yc - (p->yy * zoomy + viewy)) * scale;
+	if (xr_view_enabled) {
+		const auto &[left, right, down, up] = xr_tangents;
+		p->fx = (p->xx - left) * (SCREEN_W + 2 * ext) / (right - left) * scale;
+		p->fy = (up - p->yy) * SCREEN_H / (up - down) * scale;
+	} else {
+		p->fx = (xc + (p->xx * zoomx + viewx) + ext) * scale;
+		p->fy = (yc - (p->yy * zoomy + viewy)) * scale;
+	}
 	p->s.x = int32_t(p->fx);
 	p->s.y = int32_t(p->fy);
 }
@@ -1068,10 +1068,34 @@ void model1::view_t::recompute_frustum()
 	// MAME's frustum runs through the last pixel's corner; the crack-free filler samples pixel
 	// centres, so above 1x it reaches the far edge of the last row and column
 	const float edge = hd_raster ? 1.0f : 0.0f;
+	if (xr_view_enabled) {
+		const auto &[left, right, down, up] = xr_tangents;
+		a_left = left + (lx1 + ext) * (right - left) / (SCREEN_W + 2 * ext);
+		a_right = left + (lx2 + edge + ext) * (right - left) / (SCREEN_W + 2 * ext);
+		a_bottom = up - ly1 * (up - down) / SCREEN_H;
+		a_top = up - (ly2 + edge) * (up - down) / SCREEN_H;
+		return;
+	}
 	a_left   = ( lx1 - xc - viewx) / zoomx;
 	a_right  = ( lx2 + edge - xc - viewx) / zoomx;
 	a_bottom = (-ly1 + yc - viewy) / zoomy;
 	a_top    = (-(ly2 + edge) + yc - viewy) / zoomy;
+}
+
+// A numerical guard in game units, not a calibrated physical clipping distance.
+static constexpr float xr_near_z = 0.00001f;
+
+bool model1::fclip_isc_near(view_t *, point_t *p)
+{
+	return p->z < xr_near_z;
+}
+
+void model1::fclip_clip_near(view_t *, point_t *pt, point_t *p1, point_t *p2)
+{
+	const double t = (double(xr_near_z) - p1->z) / (double(p2->z) - p1->z);
+	pt->x = float(double(p1->x) + t * (double(p2->x) - p1->x));
+	pt->y = float(double(p1->y) + t * (double(p2->y) - p1->y));
+	pt->z = xr_near_z;
 }
 
 bool model1::fclip_isc_bottom(view_t *view, point_t *p)
@@ -1087,7 +1111,7 @@ void model1::fclip_clip_bottom(view_t *view, point_t *pt, point_t *p1, point_t *
 	pt->x = p1->x * t + p2->x * (1 - t);
 	pt->y = p1->y * t + p2->y * (1 - t);
 	pt->z = p1->z * t + p2->z * (1 - t);
-	view->project_point(pt);
+	if (!view->xr_view_enabled) view->project_point(pt);
 }
 
 bool model1::fclip_isc_top(view_t *view, point_t *p)
@@ -1102,7 +1126,7 @@ void model1::fclip_clip_top(view_t *view, point_t *pt, point_t *p1, point_t *p2)
 	pt->x = p1->x * t + p2->x * (1 - t);
 	pt->y = p1->y * t + p2->y * (1 - t);
 	pt->z = p1->z * t + p2->z * (1 - t);
-	view->project_point(pt);
+	if (!view->xr_view_enabled) view->project_point(pt);
 }
 
 bool model1::fclip_isc_left(view_t *view, point_t *p)
@@ -1117,7 +1141,7 @@ void model1::fclip_clip_left(view_t *view, point_t *pt, point_t *p1, point_t *p2
 	pt->x = p1->x * t + p2->x * (1 - t);
 	pt->y = p1->y * t + p2->y * (1 - t);
 	pt->z = p1->z * t + p2->z * (1 - t);
-	view->project_point(pt);
+	if (!view->xr_view_enabled) view->project_point(pt);
 }
 
 bool model1::fclip_isc_right(view_t *view, point_t *p)
@@ -1132,7 +1156,7 @@ void model1::fclip_clip_right(view_t *view, point_t *pt, point_t *p1, point_t *p
 	pt->x = p1->x * t + p2->x * (1 - t);
 	pt->y = p1->y * t + p2->y * (1 - t);
 	pt->z = p1->z * t + p2->z * (1 - t);
-	view->project_point(pt);
+	if (!view->xr_view_enabled) view->project_point(pt);
 }
 
 void model1::fclip_push_quad_next(int level, quad_t& q, point_t *p1, point_t *p2, point_t *p3, point_t *p4)
@@ -1167,6 +1191,7 @@ unsigned model1::fclip_classify(int &level, const quad_t &q) const
 	// or a recursive call per plane; only a crossing needs the intersection routine.
 	for (; level < 4; ++level) {
 		switch (level) {
+		case -1: out = classify.operator()<fclip_isc_near>(); break;
 		case 0: out = classify.operator()<fclip_isc_bottom>(); break;
 		case 1: out = classify.operator()<fclip_isc_top>(); break;
 		case 2: out = classify.operator()<fclip_isc_left>(); break;
@@ -1189,6 +1214,8 @@ void model1::fclip_push_quad(int level, quad_t& q, unsigned out)
 	if (level == 4)
 	{
 		require_geometry_space(0, 1);
+		if (view->xr_view_enabled)
+			for (point_t *p : q.p) view->project_point(p);
 		M1_LOG(LOG_TGP, "VIDEOCQ %d", level);
 		for (int i = 0; i < 4; i++)
 			M1_LOG(LOG_TGP, " (%f, %f, %f)", q.p[i]->x, q.p[i]->y, q.p[i]->z);
@@ -1203,7 +1230,7 @@ void model1::fclip_push_quad(int level, quad_t& q, unsigned out)
 	if (benchmark_geometry && !m_probing) ++benchmark_geometry->clip_crossings;
 #endif
 	static constexpr auto clips = std::array{ fclip_clip_bottom, fclip_clip_top, fclip_clip_left, fclip_clip_right };
-	const auto clip = clips[level];
+	const auto clip = level == -1 ? fclip_clip_near : clips[level];
 
 	// Find n so that point n is clipped and n-1 isn't
 	int i;
@@ -1522,17 +1549,18 @@ void model1::close_steps()
 				if (v[k].x > v[k].z * m_view->a_right) code |= 2;
 				if (v[k].y > v[k].z * m_view->a_bottom) code |= 4;
 				if (v[k].y < v[k].z * m_view->a_top) code |= 8;
-				if (v[k].z <= 0) code |= 16;
+				if (m_view->xr_view_enabled ? v[k].z < xr_near_z : v[k].z <= 0) code |= 16;
 				clipped &= code;
 			}
 			if (clipped) { m_pointpt -= 4; continue; }
 			for (point_t *p : q) {
+				if (m_view->xr_view_enabled) continue;
 				if (p->z > 0) m_view->project_point(p);
 				else { p->s.x = p->s.y = 0; p->fx = p->fy = 0; }
 			}
 			quad_t step(int(col), std::numeric_limits<float>::max(), q[0], q[1], q[2], q[3]);
 			step.foreground = low.foreground;
-			fclip_push_quad(0, step);
+			fclip_push_quad(m_view->xr_view_enabled ? -1 : 0, step);
 		}
 	}
 	edges.clear();
@@ -1651,7 +1679,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			}
 		}
 	}
-	const bool clipped_object = bounds && !rear && !effect.point && m_view->outside(*bounds);
+	const bool clipped_object = bounds && !rear && !effect.point && !m_view->xr_view_enabled && m_view->outside(*bounds);
 	std::vector<uint32_t> *colours = nullptr;
 	// Periodic copies share their rotation and lighting; translation and distance fade do not affect this colour.
 	if (bounds && !clipped_object && !effect.point && !effect.normal && !effect.polygon && !effect.material && !effect.colour && effect.lightmode < 0) {
@@ -1828,6 +1856,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	transform(old_p1);
 
 	const auto project = [&](point_t *p) {
+		if (m_view->xr_view_enabled) return;
 		if (p->z > 0)
 			m_view->project_point(p);
 		else {
@@ -1919,7 +1948,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		quad_t cquad;
 		cquad.foreground = foreground;
 		int appearance = 0;
-		int clip_level = 0;
+		int clip_level = m_view->xr_view_enabled ? -1 : 0;
 		unsigned clip_out = 0;
 		bool projected = false;
 		// VR's road paint and skid marks use these course-specific palette entries.
@@ -2017,7 +2046,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		if (bounds) {
 			// Preserve the sort-depth update above even when no pixels can survive clipping.
 			if (clipped_object) goto next;
-			unsigned clipped = 15;
+			unsigned clipped = m_view->xr_view_enabled ? 31 : 15;
 			unsigned crossing = 0;
 			for (const point_t *p : cquad.p) {
 				unsigned code = 0;
@@ -2025,6 +2054,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 				if (p->x > p->z * m_view->a_right) code |= 2;
 				if (p->y > p->z * m_view->a_bottom) code |= 4;
 				if (p->y < p->z * m_view->a_top) code |= 8;
+				if (m_view->xr_view_enabled && p->z < xr_near_z) code |= 16;
 				clipped &= code;
 				crossing |= code;
 			}
@@ -2141,7 +2171,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		if (!old_p1_projected) project(old_p1);
 		old_p0_projected = old_p1_projected = true;
 		project(p0);
-		if (type == 2) {
+		if (type == 2 && !m_view->xr_view_enabled) {
 			p1->xx = p0->xx; p1->yy = p0->yy;
 			p1->fx = p0->fx; p1->fy = p0->fy;
 			p1->s = p0->s;

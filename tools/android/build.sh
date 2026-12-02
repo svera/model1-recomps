@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 . tools/release/deps.sh
 if [ -z "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}" ]; then
-    echo "Set ANDROID_HOME or ANDROID_SDK_ROOT to an Android SDK with platform 35 and an NDK." >&2
+    echo "Set ANDROID_HOME or ANDROID_SDK_ROOT to an Android SDK with platform 36 and an NDK." >&2
     exit 1
 fi
 release_deps ""

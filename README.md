@@ -116,8 +116,19 @@ the on-screen **Start** button or press **Start** on a controller.
 
 **OpenXR on Meta Quest (experimental):** install the APK through the Quest
 runtime's normal Android app flow. The app advertises the Khronos and Quest VR
-categories and automatically uses OpenXR when the runtime is present. Existing
-game controls remain active; OpenXR controller bindings are not required.
+categories and automatically uses OpenXR when the runtime is present. The
+renderer uses the runtime's per-eye field of view and places the tile HUD on a
+cockpit-fixed panel aligned with the headset's initial horizontal heading. World
+scale, backgrounds and other overlays are not calibrated and can be uncomfortable;
+do not use the immersive view until this
+is fixed. Quest Touch steering, accelerator and Start have been observed to
+respond; brake, menu and the new HUD remain unverified on the headset. A also
+selects items while the menu is open.
+
+The Android log reports OpenXR timing every 120 submitted frames: frame pacing,
+swapchain waits, eye redraws, GPU-idle waits and elapsed submission time. Frames
+whose submission time exceeds the predicted display period are counted separately;
+this is not a measurement of compositor-dropped frames.
 
 ### Controls
 

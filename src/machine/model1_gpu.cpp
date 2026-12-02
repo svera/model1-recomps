@@ -222,6 +222,12 @@ void model1::parts_composite(bitmap_rgb32 &out, uint64_t &key, uint64_t &gen, st
 	gen++;
 }
 
+model1::gpu_image model1::xr_hud()
+{
+	parts_composite(m_top, m_top_key, m_top_gen, { 7, 5, 3, 1 });
+	return {m_top.data(), m_top.width(), m_top.height(), size_t(m_top.width()), m_top_gen};
+}
+
 // A backdrop's middle 496 columns padded by PAD on each side, the edge texels repeated: moved by a
 // whole number of pixels, or stretched, the GPU then picks exactly the texel the CPU's clamp did.
 const bitmap_rgb32 &model1::padded_middle(const bitmap_rgb32 &src, bitmap_rgb32 &out, uint64_t &key, uint64_t &gen, uint64_t src_gen)

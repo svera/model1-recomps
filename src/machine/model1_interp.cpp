@@ -151,6 +151,16 @@ void model1::index_objects(logic_frame &lf)
 	bool has_light = false;
 	projection_view viewport{};
 	std::optional<std::array<float, 2>> zoom;
+	const bool xr_vr_hud = m_xr_content && title().name == "vr";
+	auto xr_screen_space = [&] {
+		const float x = std::bit_cast<float>(viewport[6]), y = std::bit_cast<float>(viewport[7]);
+		return std::any_of(m_video->edge_views.begin(), m_video->edge_views.end(),
+			[&](const auto &view) { return x == view.x && y == view.y; }) ||
+			std::any_of(m_video->edge_viewports.begin(), m_video->edge_viewports.end(),
+				[&](const auto &view) {
+					return int16_t(viewport[0]) == view.x && 383 - (int16_t(viewport[1]) - 39) == view.y;
+				});
+	};
 	auto record_zoom = [&] {
 		if (!zoom) return;
 		auto [it, inserted] = lf.zooms.try_emplace(viewport, view_zoom{*zoom});
@@ -161,6 +171,11 @@ void model1::index_objects(logic_frame &lf)
 		case 0: off += 2; break;
 		case 1: case 0x41:
 			record_zoom();
+			if (xr_vr_hud) {
+				slot &sl = lf.slots.back();
+				const bool screen_space = xr_screen_space();
+				sl.screen_space = sl.polys.empty() ? screen_space : sl.screen_space && screen_space;
+			}
 			if (rdi(off) == 0x41) lf.above_hud = lf.slots.back().above_hud = true;
 			lf.slots.back().polys.push_back(rdi(off + 4));
 			if (rdi(off) == 1 && lf.slots.back().visibility)
@@ -222,6 +237,7 @@ void model1::index_objects(logic_frame &lf)
 			if (auto it = m_list_extra[m_picture_buffer].find(off); it != m_list_extra[m_picture_buffer].end()) {
 				sl.extra = it->second;
 				for (const auto &object : sl.extra) sl.polys.push_back(object.polygon);
+				if (xr_vr_hud && !sl.polys.empty()) sl.screen_space = xr_screen_space();
 			}
 			lf.slots.push_back(sl);
 			off += 26;
@@ -2060,6 +2076,7 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 		((&a == &m_logic[0] && &b == &m_logic[1]) || (&a == &m_logic_prev && &b == &m_logic[0])));
 	auto first = [](const slot &sl) { return sl.polys.empty() ? 0u : sl.polys[0]; };
 	const std::vector<uint32_t> &overlays = m_video->foreground_objects;
+	const bool xr_vr_hud = m_xr_content && title().name == "vr";
 	auto overlay = [&](const slot &sl) { return sl.screen_space ||
 		(!sl.polys.empty() && std::find(overlays.begin(), overlays.end(), sl.polys[0]) != overlays.end()); };
 	using owners_t = std::unordered_map<uint32_t, std::vector<size_t>>;
@@ -2100,10 +2117,27 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 		std::unordered_map<uint64_t, std::vector<size_t>> shown;
 		for (size_t q = 0; q < x.slots.size(); q++) if (overlay(x.slots[q])) shown[overlay_key(x.slots[q])].push_back(q);
 		std::unordered_map<uint64_t, size_t> nth_shown;
+		std::vector<bool> xr_reserved;
+		if (xr_vr_hud) {
+			xr_reserved.resize(x.slots.size());
+			for (size_t i = 0; i < ny; i++)
+				if (y.slots[i].screen_space && match[i] >= 0 && x.slots[match[i]].screen_space &&
+					first(x.slots[match[i]]) == first(y.slots[i]))
+					xr_reserved[match[i]] = true;
+		}
 		for (size_t i = 0; i < ny; i++) {
 			if (!overlay(y.slots[i])) continue;
 			const uint64_t f = overlay_key(y.slots[i]);
 			auto m = shown.find(f);
+			if (xr_vr_hud && y.slots[i].screen_space) {
+				if (match[i] >= 0 && x.slots[match[i]].screen_space &&
+					first(x.slots[match[i]]) == first(y.slots[i])) continue;
+				match[i] = -1;
+				if (m != shown.end())
+					for (size_t q : m->second)
+						if (!xr_reserved[q]) { xr_reserved[q] = true; match[i] = int(q); break; }
+				continue;
+			}
 			const size_t k = nth_shown[f]++;
 			match[i] = m != shown.end() && k < m->second.size() ? int(m->second[k]) : -1;
 		}
@@ -2112,6 +2146,7 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 		for (const slot &sl : x.slots) if (!sl.polys.empty()) uses[sl.polys[0]]++;
 		for (const slot &sl : y.slots) if (!sl.polys.empty()) uses[sl.polys[0]]++;
 		for (size_t i = 0; i < ny; i++) {           // (one a record drew in the older list)
+			if (xr_vr_hud && y.slots[i].screen_space) continue;
 			if (y.slots[i].owner != 1 || match[i] >= 0 || y.slots[i].polys.empty() || uses[y.slots[i].polys[0]] != 2) continue;
 			for (size_t q = 0; q < x.slots.size(); q++)
 				if (!x.slots[q].polys.empty() && x.slots[q].polys[0] == y.slots[i].polys[0]) match[i] = int(q);

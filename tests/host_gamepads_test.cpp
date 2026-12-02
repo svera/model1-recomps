@@ -1,5 +1,7 @@
 #include "../src/host/gamepads.h"
+#include "../src/host/quest_input.h"
 #include <cassert>
+#include <limits>
 
 static SDL_JoystickID attach_pad(Uint16 product)
 {
@@ -62,6 +64,23 @@ int main()
 	assert(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
 	SDL_UpdateJoysticks();
 	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_LEFTX) == 24000);
+	assert(SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_SOUTH));
+	assert(!update_quest_gamepad(joystick, std::numeric_limits<float>::quiet_NaN(), 0, 0, 0, false, false, false));
+	assert(update_quest_gamepad(joystick, 0.5f, -0.5f, 1, 0, true, true, false));
+	SDL_UpdateJoysticks();
+	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_LEFTX) > 16000);
+	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_LEFTY) < -16000);
+	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 32000);
+	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_LEFT_TRIGGER) == 0);
+	assert(SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_START));
+	assert(SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_BACK));
+	assert(!SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_SOUTH));
+	assert(update_quest_gamepad(joystick, 0, 0, 0, 1, true, false, true));
+	SDL_UpdateJoysticks();
+	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) == 0);
+	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 32000);
+	assert(!SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_START));
+	assert(!SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_BACK));
 	assert(SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_SOUTH));
 
 	assert(refresh_gamepads(pads, ctl, true));

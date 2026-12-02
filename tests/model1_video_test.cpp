@@ -7,6 +7,8 @@
 #include "../src/games/script.h"
 #include "../src/host/regions.h"
 #include "../src/host/free_cam_path.h"
+#include "../src/host/xr_math.h"
+#include "../src/host/xr_timing.h"
 #include "../src/rt/native.h"
 #include <array>
 #include <cassert>
@@ -23,6 +25,207 @@
 
 struct model1_video_test
 {
+	static void xr_projection()
+	{
+		xr_frame_timings timings;
+		timings.record(100, 8, 2, 3, 4, 10, 10);
+		timings.record(120, 7, 1, 2, 3, 11, 10);
+		timings.record(140, 6, 0, 1, 2, 12, 0);
+		assert(timings.started == 100 && timings.frames == 3 && timings.over_budget == 1);
+		assert(timings.wait == 21 && timings.image_wait == 3 && timings.eye == 6);
+		assert(timings.gpu_wait == 9 && timings.work == 33 && timings.max_work == 12);
+		timings = {};
+		timings.record(200, 1, 0, 0, 0, 2, -1);
+		assert(timings.started == 200 && timings.frames == 1 && timings.over_budget == 0);
+		const auto close = [](float a, float b) { return std::fabs(a - b) < 0.0001f; };
+		const auto hud_panel = xr_math::hud_panel_size(false, {640, 384}, {1024, 768}, 1.6f);
+		const auto menu_panel = xr_math::hud_panel_size(true, {640, 384}, {1024, 768}, 1.6f);
+		assert(hud_panel && close((*hud_panel)[0] / (*hud_panel)[1], 640.0f / 384));
+		assert(menu_panel && close((*menu_panel)[0] / (*menu_panel)[1], 1024.0f / 768));
+		assert(!xr_math::hud_panel_size(true, {640, 384}, {0, 768}, 1.6f));
+		assert(!xr_math::hud_panel_size(false, {640, 384}, {1024, 768}, 0));
+		const std::array<float, 4> angles = {
+			std::atan(-0.8f), std::atan(1.2f), std::atan(-0.7f), std::atan(1.1f)
+		};
+		const auto eye = xr_math::make_eye_view({0.03f, 0.02f, -0.1f}, {0, 0, 0, 1}, angles, 1);
+		assert(eye);
+		assert(close(eye->matrix[9], -0.03f));
+		assert(close(eye->matrix[10], -0.02f));
+		assert(close(eye->matrix[11], -0.1f));
+		const float half = std::sqrt(0.5f);
+		const auto turned = xr_math::make_eye_view({0, 0, 0}, {0, half, 0, half}, angles, 1);
+		assert(turned);
+		assert(close(-turned->matrix[0], 0));
+		assert(close(-turned->matrix[2], 1));
+		const glm::quat heading = glm::angleAxis(1.57079632679f, glm::vec3(0, 1, 0));
+		const glm::quat tilt = glm::angleAxis(0.3f, glm::vec3(1, 0, 0));
+		const glm::quat initial = heading * tilt;
+		const auto anchor = xr_math::make_cockpit_anchor({2, 1, -3},
+			{initial.x, initial.y, initial.z, initial.w});
+		assert(anchor);
+		const auto panel = xr_math::cockpit_point(*anchor, {0, 0, -2});
+		assert(close(panel[0], 0) && close(panel[1], 1) && close(panel[2], -3));
+		assert(close(anchor->sin_half_yaw, half) && close(anchor->cos_half_yaw, half));
+		const glm::vec3 relative_position(0.03f, 0.02f, 0.1f);
+		const glm::vec3 absolute_position = glm::vec3(2, 1, -3) + heading * relative_position;
+		const auto anchored = xr_math::make_anchored_eye_view(*anchor,
+			{absolute_position.x, absolute_position.y, absolute_position.z},
+			{initial.x, initial.y, initial.z, initial.w}, angles, 1);
+		const auto relative = xr_math::make_eye_view(
+			{relative_position.x, relative_position.y, relative_position.z},
+			{tilt.x, tilt.y, tilt.z, tilt.w}, angles, 1);
+		assert(anchored && relative);
+		for (size_t i = 0; i < anchored->matrix.size(); i++)
+			assert(close(anchored->matrix[i], relative->matrix[i]));
+		const auto reversed_quaternion = xr_math::make_cockpit_anchor({2, 1, -3},
+			{-initial.x, -initial.y, -initial.z, -initial.w});
+		assert(reversed_quaternion && close(reversed_quaternion->sin_yaw, anchor->sin_yaw) &&
+			close(reversed_quaternion->cos_yaw, anchor->cos_yaw));
+		assert(!xr_math::make_cockpit_anchor({0, 0, 0}, {0, 0, 0, 0}));
+		assert(!xr_math::make_cockpit_anchor({0, 0, 0}, {half, 0, 0, half}));
+		assert(!xr_math::make_cockpit_anchor({std::numeric_limits<float>::quiet_NaN(), 0, 0}, {0, 0, 0, 1}));
+		for (float yaw : {-3.0f, -0.8f, 0.0f, 0.8f, 3.0f}) {
+			const glm::quat basis = glm::angleAxis(yaw, glm::vec3(0, 1, 0));
+			const glm::quat moved = basis * glm::normalize(glm::quat(0.9f, -0.1f, 0.2f, 0.3f));
+			const glm::vec3 offset(0.2f, -0.1f, 0.3f);
+			const glm::vec3 absolute = glm::vec3(2, 1, -3) + basis * offset;
+			const auto ref = xr_math::make_cockpit_anchor({2, 1, -3}, {basis.x, basis.y, basis.z, basis.w});
+			assert(ref);
+			const auto rebased = xr_math::make_anchored_eye_view(*ref, {absolute.x, absolute.y, absolute.z},
+				{moved.x, moved.y, moved.z, moved.w}, angles, 2);
+			const glm::quat local = glm::inverse(basis) * moved;
+			const auto expected_eye = xr_math::make_eye_view({offset.x, offset.y, offset.z},
+				{local.x, local.y, local.z, local.w}, angles, 2);
+			assert(rebased && expected_eye);
+			for (size_t i = 0; i < rebased->matrix.size(); i++)
+				assert(close(rebased->matrix[i], expected_eye->matrix[i]));
+		}
+		const auto scaled = xr_math::make_eye_view({0.03f, 0, 0}, {0, 0, 0, 1}, angles, 2);
+		assert(scaled && close(scaled->matrix[9], -0.06f));
+		assert(!xr_math::make_eye_view({0, 0, 0}, {0, 0, 0, 1}, angles, 0));
+		assert(!xr_math::make_eye_view({0, 0, 0}, {0, 0, 0, 0}, angles, 1));
+		const glm::quat rotation = glm::normalize(glm::quat(0.7f, 0.2f, -0.3f, 0.1f));
+		const glm::vec3 position(0.2f, -0.1f, 0.3f), world(1.0f, 0.4f, 2.0f);
+		const auto rotated = xr_math::make_eye_view({position.x, position.y, position.z},
+			{rotation.x, rotation.y, rotation.z, rotation.w}, angles, 1);
+		assert(rotated);
+		const glm::vec3 expected = glm::inverse(rotation) * (glm::vec3(world.x, world.y, -world.z) - position);
+		for (int row = 0; row < 3; row++) {
+			const float actual = rotated->matrix[row] * world.x + rotated->matrix[3 + row] * world.y +
+				rotated->matrix[6 + row] * world.z + rotated->matrix[9 + row];
+			assert(close(actual, row == 2 ? -expected.z : expected[row]));
+		}
+		auto invalid_angles = angles;
+		invalid_angles[0] = invalid_angles[1];
+		assert(!xr_math::make_eye_view({0, 0, 0}, {0, 0, 0, 1}, invalid_angles, 1));
+		invalid_angles = angles;
+		invalid_angles[0] = invalid_angles[1] - 0.000001f;
+		assert(!xr_math::make_eye_view({0, 0, 0}, {0, 0, 0, 1}, invalid_angles, 1));
+		invalid_angles[0] = std::numeric_limits<float>::quiet_NaN();
+		assert(!xr_math::make_eye_view({0, 0, 0}, {0, 0, 0, 1}, invalid_angles, 1));
+
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		model1 m(std::move(regions));
+		auto &v = *m.m_view;
+		v.ext = 40;
+		v.scale = 2;
+		v.hd_raster = true;
+		v.set_viewport(248, 192, 0, 495, 0, 383);
+		v.set_zoom(200, 200);
+		const std::array<float, 12> identity = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+		const float object_rotation[] = {0, 0, -1, 0, 1, 0, 1, 0, 0, 0, 0, 0};
+		v.set_translation_matrix(object_rotation);
+		v.set_light_direction(1, -1, 0);
+		glm::vec3 normal(0, 0, 1);
+		v.transform_vector(normal);
+		const float baseline_light = glm::dot(normal, v.light);
+		assert(close(normal.x, 1) && close(normal.y, 0) && close(normal.z, 0));
+		assert(m.set_xr_view(turned->matrix, turned->tangents));
+		glm::vec3 xr_normal(0, 0, 1);
+		v.transform_vector(xr_normal);
+		assert(close(xr_normal.x, normal.x) && close(xr_normal.y, normal.y) && close(xr_normal.z, normal.z));
+		assert(close(glm::dot(xr_normal, v.light), baseline_light));
+		assert(m.set_xr_view(identity, eye->tangents));
+		model1::point_t top_left{eye->tangents[0], eye->tangents[3], 1};
+		model1::point_t bottom_right{eye->tangents[1], eye->tangents[2], 1};
+		v.project_point(&top_left);
+		v.project_point(&bottom_right);
+		assert(close(top_left.fx, 0) && close(top_left.fy, 0));
+		assert(close(bottom_right.fx, (496 + 80) * 2) && close(bottom_right.fy, 384 * 2));
+		assert(close(v.a_left, eye->tangents[0]) && close(v.a_right, eye->tangents[1]));
+		assert(close(v.a_top, eye->tangents[2]) && close(v.a_bottom, eye->tangents[3]));
+		assert(!m.set_xr_view(identity, {1, -1, -1, 1}));
+		assert(v.xr_view_enabled && close(v.a_left, eye->tangents[0]));
+		const float largest = std::numeric_limits<float>::max();
+		assert(!m.set_xr_view(identity, {-largest, largest, -1, 1}));
+		v.set_viewport(248, 192, 100, 399, 40, 319);
+		model1::point_t clipped{v.a_left, v.a_bottom, 1};
+		v.project_point(&clipped);
+		assert(close(clipped.fx, (100 + 40) * 2) && close(clipped.fy, 40 * 2));
+		v.set_viewport(248, 192, 0, 495, 0, 383);
+		auto clip_xr = [&](std::array<model1::point_t, 4> &points) {
+			m.m_pointpt = m.m_pointdb.get();
+			m.m_quadpt = m.m_quaddb.get();
+			model1::quad_t quad(0x123456, 7, &points[0], &points[1], &points[2], &points[3]);
+			quad.foreground = true;
+			m.fclip_push_quad(-1, quad);
+			for (auto *q = m.m_quaddb.get(); q < m.m_quadpt; ++q) {
+				assert(q->col == 0x123456 && q->z == 7 && q->foreground);
+				for (const auto *p : q->p) {
+					assert(p->z >= 0.0000099f && std::isfinite(p->fx) && std::isfinite(p->fy));
+					assert(p->fx >= -0.02f && p->fx <= (496 + 80) * 2 + 0.02f);
+					assert(p->fy >= -0.02f && p->fy <= 384 * 2 + 0.02f);
+				}
+			}
+			return m.m_quadpt - m.m_quaddb.get();
+		};
+		std::array<model1::point_t, 4> crossing{{
+			{-0.2f, -0.2f, 1}, {0.2f, -0.2f, 1}, {0.2f, 0.2f, 1}, {0, 0, -0.5f}
+		}};
+		assert(clip_xr(crossing) > 0);
+		std::array<model1::point_t, 4> behind{{
+			{-0.2f, -0.2f, -1}, {0.2f, -0.2f, -1}, {0.2f, 0.2f, -1}, {-0.2f, 0.2f, -1}
+		}};
+		assert(clip_xr(behind) == 0);
+		std::array<model1::point_t, 4> eye_plane{{
+			{0, 0, 0}, {0.2f, -0.2f, 1}, {0.2f, 0.2f, 1}, {-0.2f, 0.2f, 1}
+		}};
+		assert(clip_xr(eye_plane) > 0);
+		std::array<model1::point_t, 4> almost_eye{{
+			{0.1f, 0, 1e-12f}, {0.2f, -0.2f, 1}, {0.2f, 0.2f, 1}, {-0.2f, 0.2f, 1}
+		}};
+		assert(clip_xr(almost_eye) > 0);
+		v.set_translation_matrix(identity.data());
+		v.ayyc = 1;
+		float *poly = reinterpret_cast<float *>(m.m_poly_ram.get());
+		const float triangle[] = {
+			-0.1f, -0.1f, 1, 0.1f, -0.1f, 1,
+			0, 0, 0, 1, 0, 0.1f, -0.2f, 0, 0, 0
+		};
+		std::copy(std::begin(triangle), std::end(triangle), poly);
+		const uint32_t triangle_flags = 0x4000 | (1 << 8) | 2;
+		std::memcpy(poly + 6, &triangle_flags, sizeof triangle_flags);
+		m.m_tgp_ram[0] = 0x400;
+		const game::model_bounds bounds{{0, 0, 0.4f}, {0.1f, 0.1f, 0.6f}, 1};
+		for (bool use_bounds : {false, true}) {
+			m.m_pointpt = m.m_pointdb.get();
+			m.m_quadpt = m.m_quaddb.get();
+			float depth = 0;
+			m.push_object(0x40000, 0x800000, 1, depth, 0, use_bounds ? &bounds : nullptr);
+			assert(m.m_quadpt > m.m_quaddb.get());
+			for (auto *q = m.m_quaddb.get(); q < m.m_quadpt; ++q)
+				for (const auto *p : q->p)
+					assert(p->z >= 0.0000099f && std::isfinite(p->fx) && std::isfinite(p->fy));
+		}
+		m.clear_xr_view();
+		model1::point_t center{0, 0, 1};
+		v.project_point(&center);
+		assert(close(center.fx, (248 + 40) * 2) && close(center.fy, 192 * 2));
+		assert(!m.set_xr_view(identity, {1, -1, -1, 1}));
+		assert(!v.xr_view_enabled);
+	}
+
 	static void raytrace_switch()
 	{
 		struct lazy_gpu : gpu3d {
@@ -4453,6 +4656,78 @@ struct model1_video_test
 		assert(m.m_list_owner[0][40] == 0x401700);
 	}
 
+	static void xr_hud_interpolation()
+	{
+		model1::regions regions;
+		regions.title = game::id{"vr"};
+		model1 m(std::move(regions));
+		m.m_list_owner[0].resize(0x8000);
+		auto make_frame = [&](float offset) {
+			model1::logic_frame frame;
+			auto word = [&](uint32_t value) {
+				frame.list.push_back(uint16_t(value));
+				frame.list.push_back(uint16_t(value >> 16));
+			};
+			auto view = [&](float x, float y) {
+				word(0xc); word(std::bit_cast<uint32_t>(x)); word(std::bit_cast<uint32_t>(y));
+			};
+			auto matrix = [&] {
+				m.m_list_owner[0][frame.list.size()] = 1;
+				word(0xb);
+				const float values[] = {1, 0, 0, 0, 1, 0, 0, 0, 1, offset, 0, 20};
+				for (float value : values) word(std::bit_cast<uint32_t>(value));
+			};
+			auto object = [&](uint32_t polygon) { word(1); word(0x40000); word(polygon); word(1); };
+			view(149, 12); matrix(); object(0x1234);
+			view(0, 0); matrix(); object(0x5678);
+			view(-232, 134); matrix(); object(0x9abc);
+			matrix(); object(0x7777);
+			view(0, 0); object(0xdef0);
+			word(0xf);
+			frame.list.resize(0x8000);
+			m.index_objects(frame);
+			frame.has_camera = true;
+			frame.camera[0] = frame.camera[4] = frame.camera[8] = 1;
+			return frame;
+		};
+		auto flat = make_frame(0);
+		assert(!flat.slots[1].screen_space);
+		m.set_xr_content(true);
+		auto a = make_frame(0), b = make_frame(2);
+		assert(a.slots[1].screen_space && !a.slots[2].screen_space &&
+			a.slots[3].screen_space && !a.slots[4].screen_space);
+		a.frame = 0;
+		b.frame = 2;
+		b.camera[9] = 5;
+		m.blend_slots(a, b, 0.5);
+		assert(m.m_blend_ok[1]);
+		assert(std::fabs(m.m_blend[1][9] - 1) < 0.0001f);
+		model1::logic_frame old_icons, new_icons;
+		old_icons.frame = 0; new_icons.frame = 2;
+		old_icons.has_camera = new_icons.has_camera = true;
+		old_icons.camera[0] = old_icons.camera[4] = old_icons.camera[8] = 1;
+		new_icons.camera = old_icons.camera;
+		model1::slot first = a.slots[1], second = first;
+		first.owner = 0x401000; first.mat[9] = 1;
+		second.owner = 0x402000; second.mat[9] = 9;
+		old_icons.slots = {first, second};
+		first.mat[9] = 2; second.mat[9] = 10;
+		new_icons.slots = {second, first};
+		m.blend_slots(old_icons, new_icons, 0.5);
+		assert(m.m_blend_ok[0] && m.m_blend_ok[1]);
+		assert(std::fabs(m.m_blend[0][9] - 9.5f) < 0.0001f);
+		assert(std::fabs(m.m_blend[1][9] - 1.5f) < 0.0001f);
+		first.owner = 1;
+		second = first;
+		second.screen_space = false;
+		old_icons.slots = {second};
+		new_icons.slots = {first};
+		m.blend_slots(old_icons, new_icons, 0.5);
+		assert(!m.m_blend_ok[0]);
+		m.set_xr_content(false);
+		assert(!make_frame(0).slots[1].screen_space);
+	}
+
 	static void camera_zoom()
 	{
 		model1::regions regions;
@@ -6103,6 +6378,14 @@ struct model1_video_test
 
 int main(int argc, char **argv)
 {
+	if (argc > 1 && std::string(argv[1]) == "--xr-projection") {
+		model1_video_test::xr_projection();
+		model1_video_test::frustum_clipping();
+		model1_video_test::deferred_object_projection();
+		puts("XR projection, pose and frustum clipping tests passed");
+		return 0;
+	}
+	model1_video_test::xr_projection();
 	model1_video_test::world_space_camera_motion();
 	if (argc > 1 && std::string(argv[1]) == "--raytrace-stands") {
 		model1_video_test::raytrace_stand_seating();
@@ -6206,6 +6489,7 @@ int main(int argc, char **argv)
 	}
 	if (argc > 1 && std::string(argv[1]) == "--record-interpolation") {
 		model1_video_test::scenery_records();
+		model1_video_test::xr_hud_interpolation();
 		model1_video_test::swaying_camera();
 		model1_video_test::culled_records();
 		puts("Record interpolation metadata tests passed");
