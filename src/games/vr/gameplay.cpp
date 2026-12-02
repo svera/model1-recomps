@@ -186,6 +186,8 @@ std::vector<render_object> scenery_objects(model1 &machine, gameplay_state &stat
 		std::abort();
 	}
 	for (uint32_t record = 0x407900; record < end; record += 0x80) {
+		// FE1C09 skips inactive records, whose old course's handler and pose may remain.
+		if (!(machine.read32(record) & 0x80000000)) continue;
 		const uint32_t handler = machine.read32(record + 0xa);
 		if (handler != 0xffcc7d && handler != 0xffd2d8 &&
 			!(state.extended_draw_distance && (handler == 0xffc380 || handler == 0xffacf0))) continue;
@@ -358,6 +360,20 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		// FEFB46 submits the car's world-space origin; HUD writers can leave R19 at the car too.
 		return machine.read8(0x501d02) != 1 && owner == machine.read32(0x501320) &&
 			machine.cpu().pc() == 0xff8500 && machine.read32(machine.cpu().reg(31)) == 0xfefb46;
+	};
+	callbacks.rear_view_model = [&machine](uint32_t owner, uint32_t &texture, uint32_t &polygon, uint32_t &size) {
+		if (machine.read32(0x501a28) != 2 || owner < 0x400d00 || owner > 0x403280 ||
+			owner != machine.read32(0x501320)) return;
+		const uint32_t nose = machine.read32(owner + 0xa2);
+		if (nose < 0x200000 || nose > 0x2ffff8 || polygon != machine.read32(nose)) return;
+		const uint32_t body = machine.read32(owner + 0x18);
+		if (body < 0x200000 || body > 0x2ffff8) {
+			fprintf(stderr, "VR rear view: invalid player body descriptor %08x\n", body);
+			std::abort();
+		}
+		polygon = machine.read32(body);
+		texture = machine.read32(body + 4);
+		size = 0;
 	};
 	callbacks.copro_result = [&machine, state](uint32_t pc, uint32_t value) {
 		// Full-distance props must retain the arcade's collision visibility.

@@ -3,6 +3,7 @@
 #include "android_frame_trace.h"
 #include <set>
 #include <mutex>
+#include <queue>
 #include "parallel.h"
 #include <array>
 #include <bit>
@@ -760,6 +761,7 @@ void model1::sort_quads() const
 		std::sort(m_quadind.get(), m_quadind.get() + count, [](const quad_t *a, const quad_t *b) {
 			return a->compare(b) < 0;
 		});
+		order_object_parts();
 		return;
 	}
 	// Stable depth passes retain the original address order for equal depths.
@@ -799,6 +801,120 @@ void model1::sort_quads() const
 		std::swap(from, to);
 	}
 	for (int i = 0; i < count; i++) m_quadind[i] = &m_quadbase[from[i].index & 0x7fffffffu];
+	order_object_parts();
+}
+
+void model1::order_object_parts() const
+{
+	if (!m_video->occlusion_group) return;
+	std::map<uint16_t, std::vector<int>> groups;
+	for (int i = 0; i < m_quadpt - m_quadbase; i++) {
+		const quad_t &q = *m_quadind[i];
+		if (q.occlusion_group && !q.foreground && !(q.col & MOIRE)) groups[q.occlusion_group].push_back(i);
+	}
+	struct face {
+		quad_t *quad;
+		glm::vec3 normal{};
+		float distance = 0;
+		glm::vec2 minimum, maximum;
+		bool planar = false;
+	};
+	const auto position = [](const point_t *p) { return glm::vec3(p->x, p->y, p->z); };
+	const auto screen = [](const point_t *p) { return glm::vec2(p->fx, p->fy); };
+	const auto overlaps = [&](const face &a, const face &b) {
+		if (a.minimum.x >= b.maximum.x || b.minimum.x >= a.maximum.x ||
+			a.minimum.y >= b.maximum.y || b.minimum.y >= a.maximum.y) return false;
+		for (const face *f : {&a, &b}) {
+			for (int edge = 0; edge < 4; edge++) {
+				const glm::vec2 d = screen(f->quad->p[(edge + 1) % 4]) - screen(f->quad->p[edge]);
+				const glm::vec2 axis(-d.y, d.x);
+				if (glm::dot(axis, axis) < 1e-12f) continue;
+				float amin = glm::dot(axis, screen(a.quad->p[0])), amax = amin;
+				float bmin = glm::dot(axis, screen(b.quad->p[0])), bmax = bmin;
+				for (int k = 1; k < 4; k++) {
+					const float av = glm::dot(axis, screen(a.quad->p[k]));
+					const float bv = glm::dot(axis, screen(b.quad->p[k]));
+					amin = std::min(amin, av); amax = std::max(amax, av);
+					bmin = std::min(bmin, bv); bmax = std::max(bmax, bv);
+				}
+				if (amax <= bmin || bmax <= amin) return false;
+			}
+		}
+		return true;
+	};
+	const auto side = [&](const face &a, const face &plane) {
+		if (!plane.planar) return 0;
+		float lo = std::numeric_limits<float>::max(), hi = -lo;
+		for (const point_t *p : a.quad->p) {
+			const float distance = glm::dot(plane.normal, position(p)) - plane.distance;
+			lo = std::min(lo, distance); hi = std::max(hi, distance);
+		}
+		const float epsilon = 1e-4f * std::max(1.0f, plane.distance);
+		if (lo >= -epsilon && hi > epsilon) return 1;
+		if (hi <= epsilon && lo < -epsilon) return -1;
+		return 0;
+	};
+	for (const auto &[group, indices] : groups) {
+		if (indices.size() < 2) continue;
+		std::vector<face> faces;
+		faces.reserve(indices.size());
+		for (int i : indices) {
+			quad_t *q = m_quadind[i];
+			face f{q, {}, 0, screen(q->p[0]), screen(q->p[0])};
+			for (int k = 1; k < 4; k++) {
+				f.minimum = glm::min(f.minimum, screen(q->p[k]));
+				f.maximum = glm::max(f.maximum, screen(q->p[k]));
+			}
+			const glm::vec3 origin = position(q->p[0]);
+			f.normal = glm::cross(position(q->p[1]) - origin, position(q->p[2]) - origin);
+			if (glm::length(f.normal) < 1e-6f)
+				f.normal = glm::cross(position(q->p[2]) - origin, position(q->p[3]) - origin);
+			const float length = glm::length(f.normal);
+			if (std::isfinite(length) && length > 1e-6f) {
+				f.normal /= length;
+				f.distance = glm::dot(f.normal, origin);
+				if (f.distance < 0) { f.normal = -f.normal; f.distance = -f.distance; }
+				f.planar = f.distance > 1e-6f;
+				for (const point_t *p : q->p)
+					f.planar &= std::abs(glm::dot(f.normal, position(p)) - f.distance) <= 1e-4f;
+			}
+			faces.push_back(f);
+		}
+		std::vector<std::vector<size_t>> after(faces.size());
+		std::vector<int> incoming(faces.size());
+		for (size_t i = 0; i < faces.size(); i++) {
+			for (size_t j = i + 1; j < faces.size(); j++) {
+				if (!overlaps(faces[i], faces[j])) continue;
+				if (faces[i].quad->obj == faces[j].quad->obj) {
+					after[i].push_back(j);
+					incoming[j]++;
+					continue;
+				}
+				const int a = side(faces[i], faces[j]), b = side(faces[j], faces[i]);
+				if ((!a && !b) || (a && a == b)) continue;
+				const bool i_first = a ? a > 0 : b < 0;
+				after[i_first ? i : j].push_back(i_first ? j : i);
+				incoming[i_first ? j : i]++;
+			}
+		}
+		// Extended panels can have a nearer flat-Z key than a part in front of them.
+		// Keep arcade order unless overlapping parts' planes establish an occlusion.
+		std::priority_queue<size_t, std::vector<size_t>, std::greater<size_t>> ready;
+		for (size_t i = 0; i < incoming.size(); i++) if (!incoming[i]) ready.push(i);
+		std::vector<quad_t *> ordered;
+		while (!ready.empty()) {
+			const size_t i = ready.top();
+			ready.pop();
+			ordered.push_back(faces[i].quad);
+			for (size_t j : after[i]) if (!--incoming[j]) ready.push(j);
+		}
+		// Intersecting parts can have cyclic visibility; retain their original ordering.
+		if (ordered.size() != faces.size()) {
+			M1_LOG(LOG_TGP, "VIDEO: cyclic part ordering for group %u\n", unsigned(group));
+			continue;
+		}
+		for (size_t i = 0; i < indices.size(); i++) m_quadind[indices[i]] = ordered[i];
+	}
 }
 
 void model1::unsort_quads() const
@@ -926,7 +1042,7 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count, const g
 			points[k] = {q.p[k]->x, q.p[k]->y, q.p[k]->z};
 			screen[k] = {q.p[k]->fx, q.p[k]->fy};
 		}
-		const model1_raytrace::receiver receiver(points, screen, light, q.rt_source);
+		const model1_raytrace::receiver receiver(points, screen, light, q.rt_source, q.rt_reflection_normal);
 		std::optional<model1_raytrace::half_reflection_cache> reflection_cache;
 		std::optional<model1_raytrace::half_shadow_cache> shadow_cache;
 		if (m_rt_reflections_half && q.rt_reflection) reflection_cache.emplace(bitmap.width());
@@ -1551,6 +1667,10 @@ void model1::free_cam_point(point_t *p, bool rear) const
 // through the wall.
 void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner, const game::model_bounds *bounds, bool rear)
 {
+	const bool foreground = std::find(m_video->foreground_objects.begin(), m_video->foreground_objects.end(), poly_adr) != m_video->foreground_objects.end();
+	rear = rear && !foreground;
+	if (rear && m_gameplay.rear_view_model)
+		m_gameplay.rear_view_model(owner, tex_adr, poly_adr, size);
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
 	auto *counts = m_probing ? nullptr : benchmark_geometry;
 	if (counts) ++counts->objects;
@@ -1580,8 +1700,6 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	else
 		poly_data = (float *)m_poly_rom;
 
-	const bool foreground = std::find(m_video->foreground_objects.begin(), m_video->foreground_objects.end(), poly_adr) != m_video->foreground_objects.end();
-	rear = rear && !foreground;
 	const size_t polygon_words = poly_adr & 0x800000 ? 0x400000 : m_regions.polygons.size() / sizeof(uint32_t);
 	poly_adr &= 0x7fffff;
 	if (poly_adr > polygon_words || polygon_words - poly_adr < 6) {
@@ -1592,6 +1710,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	game::object_effects effect;
 	if (m_gameplay.object && !m_probing) effect = m_gameplay.object(owner, tex_adr, poly_adr, size, poly_data);
 	if (effect.hidden) return;
+	const uint16_t occlusion_group = m_video->occlusion_group ? m_video->occlusion_group(owner) : 0;
 	const bool clipped_object = bounds && !rear && !effect.point && m_view->outside(*bounds);
 	std::vector<uint32_t> *colours = nullptr;
 	// Periodic copies share their rotation and lighting; translation and distance fade do not affect this colour.
@@ -1859,6 +1978,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 
 		quad_t cquad;
 		cquad.foreground = foreground;
+		cquad.occlusion_group = occlusion_group;
 		int appearance = 0;
 		int clip_level = 0;
 		unsigned clip_out = 0;
@@ -1887,8 +2007,19 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 
 		if (m_rt_collect && effect.raytrace && surface.raytrace && !foreground && !(flags & 0x00002000)) {
 			const auto point = [](const point_t *p) { return glm::vec3(p->x, p->y, p->z); };
-			const glm::vec3 a = point(cquad.p[0]), b = point(cquad.p[1]);
-			const glm::vec3 c = point(cquad.p[2]), d = point(cquad.p[3]);
+			glm::vec3 a = point(cquad.p[0]), b = point(cquad.p[1]);
+			glm::vec3 c = point(cquad.p[2]), d = point(cquad.p[3]);
+			if (surface.reflection_decal) {
+				glm::vec3 normal = glm::cross(b - a, c - a);
+				if (glm::dot(normal, normal) < 1e-12f) normal = glm::cross(c - a, d - a);
+				const float length = glm::length(normal);
+				if (std::isfinite(length) && length > 1e-6f) {
+					if (glm::dot(normal, -a) < 0) normal = -normal;
+					// Lift only the traced decal, so the road cannot hide its coplanar paint.
+					const glm::vec3 offset = normal * (0.002f / length);
+					a += offset; b += offset; c += offset; d += offset;
+				}
+			}
 			cquad.rt_source = uint32_t(m_rt_triangles.size() / 2);
 			uint32_t rt_colour = 0;
 			if (rt_reflections_enabled() && tex_adr >= 0x40000) {
@@ -1901,10 +2032,15 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 					case game::reflection_surface::paint: cquad.rt_reflection = RT_CAR; break;
 					case game::reflection_surface::none: break;
 				}
+				if (cquad.rt_reflection && surface.reflection_normal) {
+					const auto &n = *surface.reflection_normal;
+					cquad.rt_reflection_normal = {n[0], n[1], n[2]};
+					m_view->transform_vector(cquad.rt_reflection_normal);
+				}
 			}
 			const bool single_sided = !(flags & 0x00004000);
-			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided});
-			m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour, single_sided});
+			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal});
+			m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal});
 		}
 
 		if (!(flags & 0x00004000) && view_determinant(old_p1, old_p0, p0) > 0)
@@ -3334,7 +3470,7 @@ void model1::record_quads(view_t *view, int count)
 					screen[k] = {q.p[k]->fx, q.p[k]->fy};
 				}
 				receiver_index = uint32_t(m_rec_rt_receivers.size());
-				m_rec_rt_receivers.push_back(model1_raytrace::receiver(points, screen, light, q.rt_source).gpu_data(
+				m_rec_rt_receivers.push_back(model1_raytrace::receiver(points, screen, light, q.rt_source, q.rt_reflection_normal).gpu_data(
 					batch, (rt_shadows_enabled() ? RT_SHADOW : 0) | q.rt_reflection));
 			}
 			m_rec_rt_indices.push_back(receiver_index);

@@ -21,6 +21,7 @@ struct triangle
 	uint32_t source;
 	uint32_t color = 0;
 	bool single_sided = false;
+	bool reflection_decal = false;
 };
 
 struct hit
@@ -102,7 +103,7 @@ class receiver
 {
 public:
 	receiver(const std::array<glm::vec3, 4> &points, const std::array<glm::vec2, 4> &screen,
-		glm::vec3 light, uint32_t source);
+		glm::vec3 light, uint32_t source, glm::vec3 reflection_normal = {});
 	bool shadowed(const bvh &scene, float x, float y) const;
 	std::optional<hit> reflected(const bvh &scene, float x, float y) const;
 	gpu3d_rt_receiver gpu_data(uint32_t batch, uint32_t flags = 1) const;
@@ -118,6 +119,7 @@ private:
 		bool lit = false;
 	};
 	std::array<face, 2> m_faces;
+	glm::vec3 m_reflection_normal{};
 	bool surface(float x, float y, glm::vec3 &origin, glm::vec3 &normal, bool lit_only = false) const;
 	ray_direction m_light;
 	uint32_t m_source;

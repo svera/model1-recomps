@@ -69,8 +69,12 @@ not a separate object: the three courses use palette entries `243`, `2b0` and `3
 with Beginner also using white-line variants `24e` and `24f`, and `23d` on its bridges.
 Their skid marks are also track-mesh faces, using entries `28c`–`28f`, `2b2`–`2b3`
 and `361`–`362`. For static world faces using these entries and a predominantly
-upward-facing normal, the renderer keeps the normal rasterized colour but excludes
-the face from both shadow rays and the BVH. The ownership and normal checks avoid
+upward-facing normal, the renderer keeps the normal rasterized colour and excludes
+the face from shadow casting. With reflections enabled, markings enter the BVH as
+reflection decals: their traced geometry is lifted by `0.002` model units toward the
+camera-facing normal so coplanar asphalt cannot hide their colour. Raster geometry
+and ordinary sort-depth bias are unchanged. CPU and GPU shadow rays ignore these
+decals. The ownership and normal checks avoid
 treating car parts or vertical scenery as road markings.
 Independently of ray tracing, these markings receive a `0.05` model-unit sort-depth
 bias, scaled by the object transform. The pit-exit skids sit slightly above the road;
@@ -298,6 +302,39 @@ The surface's own face is ignored and the ray origin offset to reduce self-hits.
 Unlike shadow receivers, reflection receivers need not face the light. The GPU
 compute paths trace only the final visible face; CPU replay traces while rasterizing.
 
+Rival cars use separate livery and distance-detail models, including in attract
+mode. Their coloured paint materials are recognized only on bodies from the
+rival model table; tagging shared white trim alone does not cover the main paint.
+Tyres and dark chassis materials remain nonreflective. The nonvisual regression
+`build/bin/model1_video_test --raytrace-vr-car-reflections-rom build/vr` checks the
+15 rival records across all body-detail table entries using the local ROM regions.
+Player paint classification follows every livery body descriptor, including the separate
+cockpit nose. The livery models have corresponding faces; the red reference identifies
+painted faces independently of their current material, so sky-blue paint and accents
+reflect even when an accent shares a material with non-painted chassis. Other car-owned
+models, including separate wheels, are not reflection receivers. The ROM regression checks
+all eight liveries and their body faces, including shared-material chassis exclusions.
+The upper cockpit nose uses a car-relative up vector as its reflection shading normal:
+the coarse arcade polygon otherwise reflects the road where nearby bodywork reflects
+overhead scenery. This is a deliberate smooth-body approximation, not a geometry
+change; shadow normals and all other surfaces retain their original face normals.
+
+Car bodies and wheels retain the arcade flat-depth sort, with a same-car
+occlusion correction shared by CPU and GPU rendering. Where projected parts
+overlap, separating face planes establish their back-to-front order, preventing
+long body panels from covering a nearer tyre in attract-mode close-ups.
+Overlapping faces within each model retain their original order. Ambiguous pairs
+add no constraints; a cycle leaves that car's original ordering intact.
+Other cars, scenery, shadows and foreground overlays are not regrouped.
+This applies with reflections Off as well.
+The nonvisual `--object-part-order` video test covers near/far tyres,
+both sort paths and excluded objects; appearance is checked manually.
+VR's car records, model tables and reflection-material rules live in
+`src/games/vr/video.cpp`. Its `video_traits` callback identifies occlusion groups;
+its object and surface effects classify reflection materials and tracing
+exclusions. The shared renderer only consumes that metadata and performs the
+geometry ordering and tracing; other games do not opt into these VR treatments.
+
 For reflections, GPU BVH traversal visits nearer child bounds first and skips
 branches beyond the closest hit; equal-distance hits retain the original traversal
 order. Reflection-only batches with no reflective receiver skip BVH construction
@@ -312,10 +349,11 @@ The Beginner river uses upward-facing course geometry with palette entries
 car receivers use the game's car-body model tables and paint materials rather than
 all car-owned parts, excluding the separate wheels and shadow. This classification
 is experimental and may miss other water or paint variants. Only geometry submitted
-in the same viewport batch is reflected; the 2D sky, HUD, road markings excluded
-from the shadow BVH, and objects the game did not submit are not reflected. A miss
+in the same viewport batch is reflected, including road-marking decals; the 2D sky,
+HUD, and objects the game did not submit are not reflected. A miss
 leaves the original colour. Visible hit faces use their rasterized colour; faces
-culled before shading use an approximate palette colour. A back-side hit on a
+culled before shading use an approximate palette colour. Visible detail depends on what
+the reflected rays hit. A back-side hit on a
 single-sided surface stays opaque and uses a dark neutral underside, so water
 below a bridge does not show the road's
 top material. This approximates undersides absent from the original mesh;
@@ -1079,7 +1117,11 @@ use the original stored masks. Full distance continues to supplement the entire 
 External views orbit the player's car origin and upright axis from the world-space matrix
 submitted by `FEFB46`, keeping the car's distance and on-screen position rather than turning
 away from it. The pivot is recorded with each display list and follows the car's interpolated
-matrix in smooth frames. The onboard view turns in place. The panorama column selection is
+matrix in smooth frames. The onboard view turns in place. While looking back onboard,
+the renderer replaces the player's cockpit nose model with its normal full body descriptor,
+including its texture, without changing the emulated display list or car state. Forward
+onboard views, external cameras, separate wheels and damage models remain unchanged.
+The panorama column selection is
 shifted by half a turn without changing
 the camera heading in RAM. Releasing the control restores the selected camera and draw-distance
 behavior; free camera remains a separate mode.
@@ -2113,6 +2155,9 @@ without bypassing that gate. Original copies are hidden only in Full mode; calle
 uses R25 matrix ownership. `build/bin/model1_video_test build/vr --palm-distance` also checks
 these palms' distant submission, matching upright and tilted poses, interpolation and unchanged
 simulation on both backends.
+Supplemental collidable scenery observes the active-record bit checked by the game's
+dispatcher at `FE1C09`. Inactive records can retain a previous course's handler and pose;
+rendering them would leak Medium-course palms and other props into a later Beginner race.
 When a supplemented part enters the arcade visibility mask, record-based interpolation can
 start from its previous supplemented pose instead of jumping to the newly submitted matrix.
 `build/bin/model1_video_test --record-interpolation` covers that handoff.

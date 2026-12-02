@@ -101,6 +101,8 @@ struct surface_effects
 	bool hidden = false;
 	reflection_surface reflection = reflection_surface::none;
 	float depth_bias = 0; // model units along the face normal; positive sorts toward the camera
+	bool reflection_decal = false; // reflected coplanar detail, not a shadow caster
+	std::optional<std::array<float, 3>> reflection_normal; // model-space reflection shading normal
 };
 
 // Optional per-object effects, in model coordinates and BGR555 colour components.
@@ -184,6 +186,8 @@ struct gameplay_callbacks
 	std::function<std::vector<game::record_visibility>(uint32_t)> record_visibility;
 	std::function<void()> render_begin;
 	std::function<void()> render_end;
+	// Look-back model replacement: owner, mutable texture, polygon and face limit. No display-list writes.
+	std::function<void(uint32_t, uint32_t &, uint32_t &, uint32_t &)> rear_view_model;
 	// Owner is the recorded RAM record, 1 for the static world, or 0 when unknown.
 	std::function<object_effects(uint32_t, uint32_t, uint32_t, uint32_t, const float *)> object;
 	// Diagnostic outlines instead of filled polygons; nullopt omits an object.
@@ -334,6 +338,8 @@ struct video_traits
 	std::optional<sky_camera> sky_scroll;      // none: the sky's scroll as the tile chip has it
 	std::vector<unset_texture_pen> unset_texture_pens;
 	std::optional<draw_records> records;   // none: the parts matched from the lists alone
+	// Nonzero keys opt related objects into geometric occlusion ordering within their group.
+	uint16_t (*occlusion_group)(uint32_t owner) = nullptr;
 };
 
 class auto_play;

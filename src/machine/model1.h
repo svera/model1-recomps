@@ -444,8 +444,10 @@ public:
 		int col = 0;
 		uint32_t obj = 0;      // the model it came from (its polygon data's address)
 		bool foreground = false;
+		uint16_t occlusion_group = 0;
 		uint32_t rt_source = UINT32_MAX;
 		uint32_t rt_reflection = 0;
+		glm::vec3 rt_reflection_normal{};
 	};
 
 	// v60_bus
@@ -1216,6 +1218,7 @@ private:
 	void    tgp_scan();
 
 	void        sort_quads() const;
+	void        order_object_parts() const;
 	void        unsort_quads() const;
 	void        draw_quads(bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	void        raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count, const glm::vec3 *light_override = nullptr);   // draw_quads' drawing (the CPU's)

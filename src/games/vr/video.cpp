@@ -1,24 +1,38 @@
 // Virtua Racing's data the shared video code works from (game::video_traits).
 #include "gameplay.h"
 #include "../../machine/model1.h"
+#include <cstdio>
+#include <cstring>
 #include <glm/glm.hpp>
 
 namespace game::vr {
 
+namespace {
+
+uint16_t car_group(uint32_t owner)
+{
+	return owner >= 0x400d00 && owner <= 0x403280 && (owner - 0x400d00) % 0x280 == 0
+		? uint16_t((owner - 0x400d00) / 0x280 + 1) : 0;
+}
+
+}
+
 bool water_surface(uint32_t object, uint16_t pen, const std::array<float, 3> &normal)
 {
-	const glm::vec3 n(normal[0], normal[1], normal[2]);
 	return object < 0x80000 && ((pen >= 0x259 && pen <= 0x25b) ||
 		pen == 0x275 || pen == 0x277 || pen == 0x278 ||
 		(pen >= 0x315 && pen <= 0x317) ||
-		(pen >= 0x2bb && pen <= 0x2be)) && n.y < 0 &&
-		n.y * n.y >= 0.64f * glm::dot(n, n);
+		(pen >= 0x2bb && pen <= 0x2be)) && normal[1] < 0 &&
+		normal[1] * normal[1] >= 0.64f *
+			(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
 }
 
-bool car_paint(uint16_t pen, uint16_t body_paint)
+bool car_paint(uint16_t pen, uint16_t body_paint, bool rival_body)
 {
 	return pen == 0x1f || pen == 0x02 || pen == 0xee || pen == 0xf6 ||
-		(body_paint != 0xffff && pen == body_paint);
+		(body_paint != 0xffff && pen == body_paint) ||
+		(rival_body && (pen == 0x104 || (pen >= 0x106 && pen <= 0x10f) ||
+			pen == 0x07 || pen == 0x08 || pen == 0x13 || pen == 0x1f0));
 }
 
 object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, const float *data)
@@ -34,10 +48,15 @@ object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, 
 	const bool banner = (polygon >= 0x180004 && polygon <= 0x18ac17 &&
 		(polygon - 0x180004) % 0x58d == 0) ||
 		(polygon >= 0x18b1a4 && polygon <= 0x1b45f1 && (polygon - 0x18b1a4) % 0x533 == 0);
+	const bool car_owner = car_group(owner) != 0;
 	bool car_body = false;
+	bool rival_body = false;
+	bool player_livery = false;
+	bool cockpit_nose = false;
+	bool standalone_nose = false;
+	std::vector<uint8_t> player_paint_faces;
 	uint16_t body_paint = 0xffff;
-	if (reflections && machine.program_rom().size() >= 0xfd4a45 &&
-		owner >= 0x400d00 && owner <= 0x401e80 && (owner - 0x400d00) % 0x280 == 0) {
+	if (reflections && machine.maincpu_rom().size() >= 0xfd4a45 && car_owner) {
 		const auto model_at = [&](uint32_t slot) {
 			const uint32_t address = machine.read32(slot);
 			return address >= 0x200000 && address <= 0x2ffff8 ? machine.read32(address) : UINT32_MAX;
@@ -48,20 +67,56 @@ object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, 
 			return texture >= 0x40000 && texture < 0xfffff
 				? uint16_t(machine.texture_word(texture - 0x40000 + 1) & 0x3ff) : uint16_t(0xffff);
 		};
-		for (int i = 0; i < 8; i++) {
-			const uint32_t body = machine.read32(0xfcd195 + i * 32 + 16);
-			if (polygon == model_at(0xfcd195 + i * 32 + 16)) {
-				car_body = true;
-				body_paint = paint_at(body);
-			}
+		for (int i = 0; i < 8 && !player_livery; i++) {
+			const uint32_t livery = 0xfcd195 + i * 32;
+			// The cockpit nose and distance-detail bodies use separate descriptors.
+			for (int field : {0, 4, 8, 12, 16})
+				if (polygon == model_at(livery + field)) {
+					car_body = true;
+					player_livery = true;
+					cockpit_nose = field == 8 && owner == machine.read32(0x501320);
+					body_paint = paint_at(machine.read32(livery + 16));
+					const uint32_t reference = model_at(0xfcd195 + field);
+					const uint32_t descriptor = machine.read32(0xfcd195 + field);
+					const auto &rom = machine.polygon_rom();
+					const size_t words = rom.size() / sizeof(uint32_t);
+					if (reference == UINT32_MAX || size_t(reference) + 16 > words) {
+						fprintf(stderr, "VR: invalid reference livery model at table field %d\n", field);
+						break;
+					}
+					uint32_t texture = machine.read32(descriptor + 4);
+					// All livery variants have corresponding faces; the red reference
+					// separates paint from chassis even when they share a material.
+					for (size_t at = size_t(reference) + 6; at + 10 <= words && texture < 0x100000; at += 10) {
+						uint32_t flags;
+						std::memcpy(&flags, rom.data() + at * sizeof(flags), sizeof(flags));
+						if (!(flags & 3)) break;
+						if (flags & 0x1000) texture++;
+						if (texture < 0x40000 || texture >= 0x100000) break;
+						const uint16_t pen = machine.texture_word(texture - 0x40000) & 0x3ff;
+						player_paint_faces.push_back(pen == 0x02 || pen == 0x13 || pen == 0x1f || pen == 0x18a);
+					}
+					break;
+				}
 		}
+		standalone_nose = owner == machine.read32(0x501320) && polygon == model_at(0xfcd395 + 8);
+		car_body |= standalone_nose;
+		cockpit_nose |= standalone_nose;
 		car_body |= polygon == model_at(0xfcd395 + 4);
-		for (int i = 0; i < 16; i++) car_body |= polygon == model_at(0xfd377a + i * 4);
-		for (int i = 0; i < 3; i++) car_body |= polygon == model_at(0xfd4a39 + i * 4);
+		for (int i = 0; i < 16; i++)
+			car_body |= polygon == model_at(0xfd377a + i * 4);
+		for (int i = 0; i < 3; i++)
+			car_body |= polygon == model_at(0xfd4a39 + i * 4);
+		// Rival liveries have separate near, medium and far body models.
+		for (int i = 1; i < 16 && !rival_body; i++)
+			for (int field : {0, 4, 12, 16})
+				rival_body |= polygon == model_at(0xfcd395 + i * 32 + field);
 		if (car_body && owner == machine.read32(0x501320)) {
 			const uint8_t selected = machine.read8(0x40dca2);
-			if (selected > 0 && selected < 8)
-				body_paint = paint_at(machine.read32(0xfcd195 + selected * 32 + 16));
+			if (selected > 0 && selected < 8) {
+				const uint32_t body = machine.read32(0xfcd195 + selected * 32 + 16);
+				body_paint = paint_at(body);
+			}
 		}
 	}
 	effect.surface = [=](int face, uint32_t flags, const std::array<float, 3> &normal, bool collect, surface_effects &surface) {
@@ -75,11 +130,18 @@ object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, 
 			(pen == 0x23d || pen == 0x243 || pen == 0x24e || pen == 0x24f || pen == 0x2b0 || pen == 0x344 ||
 			 (pen >= 0x28c && pen <= 0x28f) || (pen >= 0x2b2 && pen <= 0x2b3) ||
 			 (pen >= 0x361 && pen <= 0x362)) && n.y < 0 && n.y * n.y >= 0.64f * glm::dot(n, n);
-		surface.raytrace = !road_marking && !(banner && face >= 100);
+		surface.raytrace = (!road_marking || reflections) && !(banner && face >= 100);
+		surface.reflection_decal = road_marking;
 		if (road_marking) surface.depth_bias = 0.05f;
 		surface.hidden = collect && shadows && polygon == 0x12a822 && (flags & 0x2000);
 		if (reflections && water_surface(polygon, pen, normal)) surface.reflection = reflection_surface::water;
-		else if (reflections && car_body && car_paint(pen, body_paint)) surface.reflection = reflection_surface::paint;
+		else if (reflections && car_owner && (car_body || rival_body) &&
+			(player_livery ? size_t(face) < player_paint_faces.size() && player_paint_faces[face]
+				: car_paint(pen, body_paint, rival_body) || (standalone_nose && pen == 0xf4)))
+			surface.reflection = reflection_surface::paint;
+		if (surface.reflection == reflection_surface::paint && cockpit_nose &&
+			n.y < -0.95f && n.z < -0.15f)
+			surface.reflection_normal = std::array<float, 3>{0, -1, 0};
 	};
 	return effect;
 }
@@ -129,6 +191,7 @@ const video_traits VIDEO{ .smooth_frames = true,
 		animated_scenery_writer(0xffddd4), animated_scenery_writer(0xffddeb),
 		animated_scenery_writer(0xffde6e), animated_scenery_writer(0xffdedc), animated_scenery_writer(0xffdf42),
 		{ 0xff8500, 19 }, { 0xff85d8, 25, 0, 0, false, false }
-	}, 0x400000, 0x410000, 0x501b00 } };
+	}, 0x400000, 0x410000, 0x501b00 },
+	.occlusion_group = car_group };
 
 }

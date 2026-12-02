@@ -21,11 +21,12 @@
 namespace {
 
 constexpr uint32_t KEY = 0xff000000u, SHADOW_KEY = 0xfd000000u, MOIRE_MARK = 0x01000000u;
-static_assert(sizeof(gpu3d_rt_face) == 76 && sizeof(gpu3d_rt_receiver) == 164 &&
+static_assert(sizeof(gpu3d_rt_face) == 76 && sizeof(gpu3d_rt_receiver) == 176 &&
 	sizeof(gpu3d_rt_node) == 40 && sizeof(gpu3d_rt_triangle) == 44 && sizeof(gpu3d_rt_batch) == 24);
 static_assert(offsetof(gpu3d_rt_face, screen) == 36 && offsetof(gpu3d_rt_face, normal) == 60 &&
 	offsetof(gpu3d_rt_face, inverse_area) == 72 && offsetof(gpu3d_rt_receiver, source) == 152 &&
 	offsetof(gpu3d_rt_receiver, batch) == 156 && offsetof(gpu3d_rt_receiver, flags) == 160 &&
+	offsetof(gpu3d_rt_receiver, reflection_normal) == 164 &&
 	offsetof(gpu3d_rt_triangle, source) == 36 && offsetof(gpu3d_rt_triangle, colour) == 40 &&
 	offsetof(gpu3d_rt_batch, node_base) == 12 && offsetof(gpu3d_rt_node, first) == 24);
 using clk = std::chrono::steady_clock;
