@@ -16,6 +16,12 @@ constexpr game::matrix_writer animated_scenery_writer(uint32_t caller)
 // R19 still holds the last car checked for a collision, not the palm being drawn. Car records
 // lie at 400D00 on, 0x280 apart; non-RAM owners are the still world (the track, R19 pointing in ROM; the SEGA logo too, which is drawn
 // without the camera: blend_by_records tells it by its place). The camera it drew with is at 501B00. No scenery split for the shadow fix, no hi-res skies.
+// In the tested ROM set, FFE498 streams 32-column blocks into tile map 2 at row 6. Records at
+// 1118029, 121DD6E and 1315E98 match the intermediate, expert and beginner race maps respectively.
+// Each has 256 distinct columns even without its top row, as required by the existing sky matcher.
+// They are not enabled as hi-res skies: identifying them alone does not reproject them for XR.
+// In sampled beginner races, the world view uses translation (0, -30) and zoom (70, 70);
+// the full-screen HUD views use the same viewport, so viewport bounds alone do not identify it.
 const video_traits VIDEO{ .smooth_frames = true,
 	.pin_hud_edges = true,
 	.foreground_objects = { 0x1031c7 },   // the screen-space SEGA logo, also in close-up car views

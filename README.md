@@ -118,8 +118,11 @@ the on-screen **Start** button or press **Start** on a controller.
 runtime's normal Android app flow. The app advertises the Khronos and Quest VR
 categories and automatically uses OpenXR when the runtime is present. The
 renderer uses the runtime's per-eye field of view and places the tile HUD on a
-cockpit-fixed panel aligned with the headset's initial horizontal heading. World
-scale, backgrounds and other overlays are not calibrated and can be uncomfortable;
+cockpit-fixed panel aligned with the headset's initial horizontal heading, using
+the arcade display's pixel aspect ratio. Virtua Racing's identified map, position
+and inset-view objects below the tile HUD are projected onto the same plane within
+each eye's depth-sorted scene.
+World scale, backgrounds and other overlays are not calibrated and can be uncomfortable;
 do not use the immersive view until this
 is fixed. Quest Touch steering, accelerator and Start have been observed to
 respond; brake, menu and the new HUD remain unverified on the headset. A also

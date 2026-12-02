@@ -75,6 +75,13 @@ int main()
 	assert(SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_START));
 	assert(SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_BACK));
 	assert(!SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_SOUTH));
+	assert(reset_quest_gamepad(joystick));
+	SDL_UpdateJoysticks();
+	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_LEFTX) == 0);
+	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_LEFTY) == 0);
+	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) == 0);
+	assert(!SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_START));
+	assert(!SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_BACK));
 	assert(update_quest_gamepad(joystick, 0, 0, 0, 1, true, false, true));
 	SDL_UpdateJoysticks();
 	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) == 0);
@@ -82,6 +89,15 @@ int main()
 	assert(!SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_START));
 	assert(!SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_BACK));
 	assert(SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_SOUTH));
+	assert(reset_quest_gamepad(joystick));
+	SDL_UpdateJoysticks();
+	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_LEFTX) == 0);
+	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_LEFTY) == 0);
+	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) == 0);
+	assert(SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_LEFT_TRIGGER) == 0);
+	assert(!SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_START));
+	assert(!SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_BACK));
+	assert(!SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_SOUTH));
 
 	assert(refresh_gamepads(pads, ctl, true));
 	assert(SDL_GetGamepadID(pads[0]) == second && pads[1] == kept);

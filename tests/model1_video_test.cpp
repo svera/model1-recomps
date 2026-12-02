@@ -38,9 +38,11 @@ struct model1_video_test
 		timings.record(200, 1, 0, 0, 0, 2, -1);
 		assert(timings.started == 200 && timings.frames == 1 && timings.over_budget == 0);
 		const auto close = [](float a, float b) { return std::fabs(a - b) < 0.0001f; };
+		const auto arcade_panel = xr_math::hud_panel_size(false, {496, 384}, {1024, 768}, 1.6f);
 		const auto hud_panel = xr_math::hud_panel_size(false, {640, 384}, {1024, 768}, 1.6f);
 		const auto menu_panel = xr_math::hud_panel_size(true, {640, 384}, {1024, 768}, 1.6f);
-		assert(hud_panel && close((*hud_panel)[0] / (*hud_panel)[1], 640.0f / 384));
+		assert(arcade_panel && close((*arcade_panel)[0] / (*arcade_panel)[1], 4.0f / 3));
+		assert(hud_panel && close((*hud_panel)[0] / (*hud_panel)[1], (640.0f / 496) * (4.0f / 3)));
 		assert(menu_panel && close((*menu_panel)[0] / (*menu_panel)[1], 1024.0f / 768));
 		assert(!xr_math::hud_panel_size(true, {640, 384}, {0, 768}, 1.6f));
 		assert(!xr_math::hud_panel_size(false, {640, 384}, {1024, 768}, 0));
@@ -141,12 +143,12 @@ struct model1_video_test
 		v.transform_vector(normal);
 		const float baseline_light = glm::dot(normal, v.light);
 		assert(close(normal.x, 1) && close(normal.y, 0) && close(normal.z, 0));
-		assert(m.set_xr_view(turned->matrix, turned->tangents));
+		assert(m.set_xr_view(turned->matrix, turned->tangents, 1.6f, 2));
 		glm::vec3 xr_normal(0, 0, 1);
 		v.transform_vector(xr_normal);
 		assert(close(xr_normal.x, normal.x) && close(xr_normal.y, normal.y) && close(xr_normal.z, normal.z));
 		assert(close(glm::dot(xr_normal, v.light), baseline_light));
-		assert(m.set_xr_view(identity, eye->tangents));
+		assert(m.set_xr_view(identity, eye->tangents, 1.6f, 2));
 		model1::point_t top_left{eye->tangents[0], eye->tangents[3], 1};
 		model1::point_t bottom_right{eye->tangents[1], eye->tangents[2], 1};
 		v.project_point(&top_left);
@@ -155,10 +157,12 @@ struct model1_video_test
 		assert(close(bottom_right.fx, (496 + 80) * 2) && close(bottom_right.fy, 384 * 2));
 		assert(close(v.a_left, eye->tangents[0]) && close(v.a_right, eye->tangents[1]));
 		assert(close(v.a_top, eye->tangents[2]) && close(v.a_bottom, eye->tangents[3]));
-		assert(!m.set_xr_view(identity, {1, -1, -1, 1}));
+		assert(!m.set_xr_view(identity, {1, -1, -1, 1}, 1.6f, 2));
 		assert(v.xr_view_enabled && close(v.a_left, eye->tangents[0]));
 		const float largest = std::numeric_limits<float>::max();
-		assert(!m.set_xr_view(identity, {-largest, largest, -1, 1}));
+		assert(!m.set_xr_view(identity, {-largest, largest, -1, 1}, 1.6f, 2));
+		assert(!m.set_xr_view(identity, eye->tangents, 0, 2));
+		assert(!m.set_xr_view(identity, eye->tangents, 1.6f, 0));
 		v.set_viewport(248, 192, 100, 399, 40, 319);
 		model1::point_t clipped{v.a_left, v.a_bottom, 1};
 		v.project_point(&clipped);
@@ -218,12 +222,185 @@ struct model1_video_test
 				for (const auto *p : q->p)
 					assert(p->z >= 0.0000099f && std::isfinite(p->fx) && std::isfinite(p->fy));
 		}
+		v.set_view_translation(149, 12);
 		m.clear_xr_view();
+		m.m_pointpt = m.m_pointdb.get();
+		m.m_quadpt = m.m_quaddb.get();
+		float arcade_depth = 7;
+		m.push_object(0x40000, 0x800000, 1, arcade_depth, 0);
+		assert(m.m_quadpt - m.m_quaddb.get() == 1);
+		std::array<std::array<float, 2>, 4> arcade_points{};
+		for (int i = 0; i < 4; i++)
+			arcade_points[i] = {m.m_quaddb[0].p[i]->fx, m.m_quaddb[0].p[i]->fy};
+		const float sort_depth = m.m_quaddb[0].z;
+		for (float eye_offset : {-0.03f, 0.03f}) {
+			auto eye_matrix = identity;
+			eye_matrix[9] = eye_offset;
+			assert(m.set_xr_view(eye_matrix, eye->tangents, 1.6f, 2));
+			m.m_pointpt = m.m_pointdb.get();
+			m.m_quadpt = m.m_quaddb.get();
+			float depth = 7;
+			m.push_xr_hud_object(0x40000, 0x800000, 1, depth, 0);
+			assert(m.m_quadpt - m.m_quaddb.get() == 1);
+			assert(close(m.m_quaddb[0].z, sort_depth) && close(depth, arcade_depth));
+			for (int i = 0; i < 4; i++) {
+				const auto *p = m.m_quaddb[0].p[i];
+				const float x = (arcade_points[i][0] / (576 * 2) - 0.5f) * 1.6f + eye_offset;
+				const float height = 1.6f * 384 / 576 * (31.0f / 32);
+				const float y = (0.5f - arcade_points[i][1] / (384 * 2)) * height;
+				assert(close(p->x, x) && close(p->y, y) && close(p->z, 2));
+			}
+			assert(v.xr_view_enabled && !m.m_xr_hud_preparing);
+		}
+		auto behind_panel = identity;
+		behind_panel[11] = -3;
+		assert(m.set_xr_view(behind_panel, eye->tangents, 1.6f, 2));
+		m.m_pointpt = m.m_pointdb.get();
+		m.m_quadpt = m.m_quaddb.get();
+		float behind_depth = 7;
+		m.push_xr_hud_object(0x40000, 0x800000, 1, behind_depth, 0);
+		assert(m.m_quadpt == m.m_quaddb.get());
+		assert(v.xr_view_enabled && !m.m_xr_hud_preparing);
+		auto moved_eye = identity;
+		moved_eye[9] = 0.9f;
+		assert(m.set_xr_view(moved_eye, eye->tangents, 1.6f, 2));
+		v.set_viewport(248, 192, 200, 300, 100, 280);
+		v.set_view_translation(60, 0);
+		m.m_pointpt = m.m_pointdb.get();
+		m.m_quadpt = m.m_quaddb.get();
+		float partial_depth = 7;
+		m.push_xr_hud_object(0x40000, 0x800000, 1, partial_depth, 0);
+		assert(m.m_quadpt > m.m_quaddb.get());
+		bool outside_eye_scissor = false;
+		for (auto *q = m.m_quaddb.get(); q < m.m_quadpt; ++q) {
+			assert(q->xr_hud);
+			for (const auto *p : q->p) {
+				const float source_x = ((p->x - moved_eye[9]) / 1.6f + 0.5f) * 576 * 2;
+				assert(source_x >= 480 - 0.01f && source_x <= 682 + 0.01f);
+				outside_eye_scissor |= p->fx > v.x2;
+			}
+		}
+		assert(outside_eye_scissor);
+		v.set_viewport(248, 192, 0, 495, 0, 383);
+		assert(m.set_xr_view(identity, eye->tangents, 1.6f, 2));
+		m.set_xr_content(true);
+		std::vector<bool> cockpit_route;
+		m.m_gameplay.object = [&](uint32_t, uint32_t, uint32_t, uint32_t, const float *) {
+			cockpit_route.push_back(m.m_xr_hud_preparing);
+			game::object_effects effect;
+			effect.hidden = true;
+			return effect;
+		};
+		int command_offset = 0;
+		auto word = [&](uint32_t value) {
+			m.m_display_list0[command_offset++] = uint16_t(value);
+			m.m_display_list0[command_offset++] = uint16_t(value >> 16);
+		};
+		auto viewport = [&](int right) {
+			word(3); word(0); word(248); word(231); word(0); word(39); word(right); word(422);
+		};
+		auto translation = [&](float x, float y) {
+			word(0xc); word(std::bit_cast<uint32_t>(x)); word(std::bit_cast<uint32_t>(y));
+		};
+		auto object = [&] { word(1); word(0x40000); word(0x800000); word(1); };
+		viewport(495);
+		translation(149, 12); object();
+		translation(0, 0); object();
+		viewport(300);
+		translation(149, 12); object();
+		word(3); word(0); word(405); word(363); word(350); word(303); word(460); word(383);
+		translation(0, 0); object();
+		word(3); word(0); word(404); word(363); word(350); word(303); word(460); word(383);
+		object();
+		word(15);
+		m.m_listctl[0] = 0;
+		m.m_listctl[1] = 0x1f;
+		m.m_quadpt = m.m_quadbase;
+		m.m_pointpt = m.m_pointbase;
+		m.tgp_render(m.m_bitmap, m.m_bitmap.cliprect(), model1::RENDER_BELOW_HUD);
+		assert((cockpit_route == std::vector<bool>{true, false, true, true, false}));
+		cockpit_route.clear();
+		m.set_xr_content(false);
+		m.tgp_render(m.m_bitmap, m.m_bitmap.cliprect(), model1::RENDER_BELOW_HUD);
+		assert((cockpit_route == std::vector<bool>{false, false, false, false, false}));
+		m.m_gameplay.object = {};
+		v.set_viewport(248, 192, 0, 495, 0, 383);
+		m.clear_xr_view();
+		v.set_view_translation(0, 0);
 		model1::point_t center{0, 0, 1};
 		v.project_point(&center);
 		assert(close(center.fx, (248 + 40) * 2) && close(center.fy, 192 * 2));
-		assert(!m.set_xr_view(identity, {1, -1, -1, 1}));
+		assert(!m.set_xr_view(identity, {1, -1, -1, 1}, 1.6f, 2));
 		assert(!v.xr_view_enabled);
+	}
+
+	static void xr_partial_hud_batches()
+	{
+		model1::regions regions;
+		regions.title = game::id{"vr"};
+		model1 m(std::move(regions));
+		m.set_render_scale(2);
+		bitmap_rgb32 bitmap;
+		bitmap.allocate(100, 100);
+		m.gpu3d_begin(bitmap);
+		auto &v = *m.m_view;
+		v.xr_view_enabled = true;
+		v.x1 = v.y1 = 20;
+		v.x2 = v.y2 = 79;
+		model1::point_t p[4];
+		for (int k = 0; k < 4; k++) {
+			p[k].fx = p[k].s.x = (k == 1 || k == 2) ? 90 : 10;
+			p[k].fy = p[k].s.y = k >= 2 ? 90 : 10;
+			p[k].z = 2;
+		}
+		for (int i = 0; i < 4; i++) {
+			m.m_quadbase[i] = model1::quad_t(0x123456, float(4 - i), &p[0], &p[1], &p[2], &p[3]);
+			m.m_quadbase[i].obj = i;
+			m.m_quadbase[i].xr_hud = (i % 2) != 0;
+			m.m_quadind[i] = &m.m_quadbase[i];
+		}
+		m.m_quadpt = m.m_quadbase + 4;
+		m.draw_quads(bitmap, bitmap.cliprect());
+		assert(m.m_rec_batches.size() == 4 && m.m_rec_quads.size() == 4 && m.m_rec_polys.size() == 4);
+		for (int i = 0; i < 4; i++) {
+			const auto &batch = m.m_rec_batches[i];
+			const int min = i % 2 ? 0 : 20, max = i % 2 ? 99 : 79;
+			assert(batch.x1 == min && batch.x2 == max && batch.y1 == min && batch.y2 == max);
+			assert(m.m_rec_quads[i] == &m.m_quadbase[i]);
+			assert(m.m_rec_polys[i].cx0 == min && m.m_rec_polys[i].cx1 == max);
+		}
+		assert(v.x1 == 20 && v.x2 == 79 && v.y1 == 20 && v.y2 == 79);
+		m.m_rec = false;
+		const bool hd_raster = m.s_hd_raster;
+		m.s_hd_raster = false;
+		using call = std::tuple<uint32_t, int, int, int, int>;
+		std::vector<call> calls;
+		m.m_gameplay.wireframe = [&](uint32_t object, uint32_t) -> std::optional<uint32_t> {
+			calls.emplace_back(object, v.x1, v.x2, v.y1, v.y2);
+			return std::nullopt;
+		};
+		const std::vector<call> expected{
+			{0, 20, 79, 20, 79}, {1, 0, 99, 0, 99},
+			{2, 20, 79, 20, 79}, {3, 0, 99, 0, 99}
+		};
+		m.draw_quads(bitmap, bitmap.cliprect());
+		assert(calls == expected);
+		assert(v.x1 == 20 && v.x2 == 79 && v.y1 == 20 && v.y2 == 79);
+		calls.clear();
+		m.rec_replay(bitmap);
+		assert(calls == expected);
+		assert(v.x1 == 20 && v.x2 == 79 && v.y1 == 20 && v.y2 == 79);
+		for (int i = 0; i < 4; ++i) m.m_quadind[i] = &m.m_quadbase[i];
+		calls.clear();
+		m.m_overlay_separate = true;
+		m.m_parts_whole = false;
+		m.m_quadbase[2].col |= 0x01000000;
+		m.draw_quads(bitmap, bitmap.cliprect());
+		assert(m.m_parts_whole);
+		assert((calls == std::vector<call>{expected[0], expected[1]}));
+		m.m_overlay_separate = false;
+		m.m_gameplay.wireframe = {};
+		m.s_hd_raster = hd_raster;
 	}
 
 	static void raytrace_switch()
@@ -4724,6 +4901,19 @@ struct model1_video_test
 		new_icons.slots = {first};
 		m.blend_slots(old_icons, new_icons, 0.5);
 		assert(!m.m_blend_ok[0]);
+		first.owner = second.owner = 0x401000;
+		old_icons.slots = {first};
+		new_icons.slots = {second};
+		m.blend_slots(old_icons, new_icons, 0.5);
+		assert(!m.m_blend_ok[0]);
+		first.owner = second.owner = 1;
+		first.mat[9] = second.mat[9] = 2;
+		old_icons.slots = {first};
+		new_icons.slots = {second};
+		new_icons.camera[9] = 5;
+		m.blend_slots(old_icons, new_icons, 0.5);
+		assert(m.m_blend_ok[0]);
+		assert(std::fabs(m.m_blend[0][9] + 0.5f) < 0.0001f);
 		m.set_xr_content(false);
 		assert(!make_frame(0).slots[1].screen_space);
 	}
@@ -4734,7 +4924,8 @@ struct model1_video_test
 		regions.title = game::id{"vr"};
 		model1 m(std::move(regions));
 		m.set_smooth(true);
-		const model1::projection_view world{248, 231, 0, 39, 495, 422};
+		model1::projection_view world{248, 231, 0, 39, 495, 422};
+		world[7] = std::bit_cast<uint32_t>(-30.0f);
 		const model1::projection_view inset{405, 363, 327, 310, 482, 415};
 		auto map = world;
 		map[6] = std::bit_cast<uint32_t>(149.0f);
@@ -4809,6 +5000,15 @@ struct model1_video_test
 		m.m_replaying = false;
 		m.smooth_zoom(inset, x, y);
 		assert(x == 200 && y == 200);
+		m.set_xr_content(true);
+		m.m_logic[0] = frame(100);
+		m.m_logic[1] = frame(200);
+		m.m_logic[0].frame = 0;
+		m.m_logic[1].frame = 2;
+		m.render_smooth(3, false);
+		assert(m.m_blend_zooms.at(world)[0] == 150);
+		assert(m.m_blend_zooms.at(map)[0] == 70);
+		assert(m.m_blend_zooms.at(inset)[0] == 70);
 		puts("Camera zoom: fractional projection, isolated inset, original endpoints and nonuniform/cut guards passed");
 	}
 
@@ -6380,6 +6580,7 @@ int main(int argc, char **argv)
 {
 	if (argc > 1 && std::string(argv[1]) == "--xr-projection") {
 		model1_video_test::xr_projection();
+		model1_video_test::xr_partial_hud_batches();
 		model1_video_test::frustum_clipping();
 		model1_video_test::deferred_object_projection();
 		puts("XR projection, pose and frustum clipping tests passed");

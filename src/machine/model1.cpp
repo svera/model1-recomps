@@ -813,14 +813,19 @@ void model1::set_free_cam_pose(const free_cam_pose &pose)
 			- m_free_cam_matrix[row * 3 + 2] * m_free_cam_pose.position[2];
 }
 
-bool model1::set_xr_view(const std::array<float, 12> &matrix, const std::array<float, 4> &tangents)
+bool model1::set_xr_view(const std::array<float, 12> &matrix, const std::array<float, 4> &tangents,
+	float hud_width, float hud_distance)
 {
 	if (!std::all_of(matrix.begin(), matrix.end(), [](float v) { return std::isfinite(v); }) ||
 		!std::all_of(tangents.begin(), tangents.end(), [](float v) { return std::isfinite(v); }) ||
+		!std::isfinite(hud_width) || hud_width <= 0 ||
+		!std::isfinite(hud_distance) || hud_distance <= 0 ||
 		!std::isfinite(tangents[1] - tangents[0]) || !std::isfinite(tangents[3] - tangents[2]) ||
 		tangents[1] - tangents[0] < 0.0001f || tangents[3] - tangents[2] < 0.0001f) return false;
 	std::copy(matrix.begin(), matrix.end(), m_view->xr_view);
 	m_view->xr_tangents = tangents;
+	m_view->xr_hud_width = hud_width;
+	m_view->xr_hud_distance = hud_distance;
 	m_view->xr_view_enabled = true;
 	m_view->recompute_frustum();
 	return true;

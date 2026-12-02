@@ -7424,7 +7424,8 @@ int main(int argc, char **argv)
 					{pose.position.x, pose.position.y, pose.position.z},
 					{pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w},
 					{fov.angleLeft, fov.angleRight, fov.angleDown, fov.angleUp}, units_per_meter);
-				if (!view || !m.set_xr_view(view->matrix, view->tangents)) {
+				if (!view || !m.set_xr_view(view->matrix, view->tangents,
+						xr_math::hud_width_m * units_per_meter, xr_math::hud_distance_m * units_per_meter)) {
 					fprintf(stderr, "OpenXR: invalid eye pose or field of view\n");
 					return false;
 				}

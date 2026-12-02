@@ -7,6 +7,9 @@
 
 namespace xr_math {
 
+inline constexpr float hud_width_m = 1.6f;
+inline constexpr float hud_distance_m = 2.0f;
+
 struct eye_view
 {
 	std::array<float, 12> matrix;
@@ -25,7 +28,9 @@ inline std::optional<std::array<float, 2>> hud_panel_size(bool menu_open,
 {
 	const auto &source = menu_open ? menu : hud;
 	if (source[0] <= 0 || source[1] <= 0 || !std::isfinite(width) || width <= 0) return std::nullopt;
-	const float height = width * (float(source[1]) / float(source[0]));
+	// The arcade's 496x384 image fills a 4:3 display; the menu uses square pixels.
+	const float pixel_height = menu_open ? 1.0f : 31.0f / 32.0f;
+	const float height = width * (float(source[1]) / float(source[0])) * pixel_height;
 	if (!std::isfinite(height) || height <= 0) return std::nullopt;
 	return std::array<float, 2>{width, height};
 }

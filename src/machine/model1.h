@@ -231,7 +231,8 @@ public:
 	void free_cam_reset();
 	void free_cam_move(float forward, float right, float up, float yaw, float pitch);
 	void set_free_cam_pose(const free_cam_pose &pose);
-	bool set_xr_view(const std::array<float, 12> &matrix, const std::array<float, 4> &tangents);
+	bool set_xr_view(const std::array<float, 12> &matrix, const std::array<float, 4> &tangents,
+		float hud_width, float hud_distance);
 	void clear_xr_view();
 	void set_xr_content(bool enabled) { m_xr_content = enabled; }
 	void set_rear_view(bool on) { m_rear_view = on; }
@@ -436,6 +437,7 @@ public:
 		int col = 0;
 		uint32_t obj = 0;      // the model it came from (its polygon data's address)
 		bool foreground = false;
+		bool xr_hud = false;
 		uint32_t rt_source = UINT32_MAX;
 		uint32_t rt_reflection = 0;
 	};
@@ -1154,6 +1156,7 @@ private:
 		float translation[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 		float xr_view[12] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
 		std::array<float, 4> xr_tangents = {};
+		float xr_hud_width = 0, xr_hud_distance = 0;
 		bool xr_view_enabled = false;
 		glm::vec3 light;
 		lightparam_t lightparams[256];
@@ -1222,6 +1225,7 @@ private:
 	bool m_g3_target = false;
 	int m_g3_next = 0;                                // the target the next picture's 3D goes into
 	bool m_gpu3d_on = false, m_rec = false, m_rec_bad = false;
+	bool m_xr_hud_preparing = false;
 	struct rec_batch {
 		int x1, x2, y1, y2;
 		size_t first, count;
@@ -1281,6 +1285,8 @@ private:
 	int draw_direct(bitmap_rgb32 &bitmap, const rectangle &cliprect, int list_offset);
 	int skip_direct(int list_offset) const;
 	void    push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner = 0, const game::model_bounds *bounds = nullptr, bool rear = false);
+	void    push_xr_hud_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z,
+		uint32_t owner, const game::model_bounds *bounds = nullptr);
 	void free_cam_point(point_t *point, bool rear) const;
 	void update_rear_view_origin();
 	void    draw_objects(bitmap_rgb32 &bitmap, const rectangle &cliprect);

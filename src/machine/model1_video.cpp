@@ -832,9 +832,11 @@ void model1::draw_quads(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 	if (benchmark_geometry && !m_probing) benchmark_geometry->quads += count;
 #endif
 	m_frame_quads += count;
+	const bool cockpit = view->xr_view_enabled && count > 0 &&
+		std::any_of(m_quadind.get(), m_quadind.get() + count, [](const quad_t *q) { return q->xr_hud; });
 	if (count > 0) {                                 // the rows the 3D may draw in (the GPU's parts)
-		m_d3_y0 = std::min(m_d3_y0, std::max(view->y1, cliprect.min_y));
-		m_d3_y1 = std::max(m_d3_y1, std::min(view->y2, cliprect.max_y));
+		m_d3_y0 = std::min(m_d3_y0, cockpit ? cliprect.min_y : std::max(view->y1, cliprect.min_y));
+		m_d3_y1 = std::max(m_d3_y1, cockpit ? cliprect.max_y : std::min(view->y2, cliprect.max_y));
 	}
 
 	/* clip to the cliprect */
@@ -847,28 +849,50 @@ void model1::draw_quads(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 	view->y1 = std::max(view->y1, cliprect.min_y);
 	view->y2 = std::min(view->y2, cliprect.max_y);
 
-	// The clipped view bounds every pixel this batch can draw, including wireframes.
-	if (m_overlay_separate && !m_rec && count > 0 && view->x1 <= view->x2 && view->y1 <= view->y2) {
-		if (m_overlay_bounds.max_x < m_overlay_bounds.min_x)
-			m_overlay_bounds = rectangle(view->x1, view->x2, view->y1, view->y2);
-		else {
-			m_overlay_bounds.min_x = std::min(m_overlay_bounds.min_x, view->x1);
-			m_overlay_bounds.max_x = std::max(m_overlay_bounds.max_x, view->x2);
-			m_overlay_bounds.min_y = std::min(m_overlay_bounds.min_y, view->y1);
-			m_overlay_bounds.max_y = std::max(m_overlay_bounds.max_y, view->y2);
+	auto draw_run = [&](int n) {
+		// The clipped view bounds every pixel this batch can draw, including wireframes.
+		if (m_overlay_separate && !m_rec && n > 0 && view->x1 <= view->x2 && view->y1 <= view->y2) {
+			if (m_overlay_bounds.max_x < m_overlay_bounds.min_x)
+				m_overlay_bounds = rectangle(view->x1, view->x2, view->y1, view->y2);
+			else {
+				m_overlay_bounds.min_x = std::min(m_overlay_bounds.min_x, view->x1);
+				m_overlay_bounds.max_x = std::max(m_overlay_bounds.max_x, view->x2);
+				m_overlay_bounds.min_y = std::min(m_overlay_bounds.min_y, view->y1);
+				m_overlay_bounds.max_y = std::max(m_overlay_bounds.max_y, view->y2);
+			}
 		}
-	}
 
-	if (m_rec) { if (count > 0) record_quads(view, count); }
-	else {
-		const uint64_t t0 = trace_ns();
-		// Shadows can depend on the picture beneath the overlay, which is on the GPU.
-		if (m_overlay_separate && std::any_of(m_quadind.get(), m_quadind.get() + count,
-			[](const quad_t *q) { return q->col & MOIRE; }))
-			m_parts_whole = true;
-		else if (!m_overlay_separate || !m_parts_whole)
-			raster_quads(bitmap, view, count);
-		m_raster_ms += (trace_ns() - t0) / 1e6;
+		if (m_rec) { if (n > 0) record_quads(view, n); }
+		else {
+			const uint64_t t0 = trace_ns();
+			if (m_overlay_separate && std::any_of(m_quadind.get(), m_quadind.get() + n,
+				[](const quad_t *q) { return q->col & MOIRE; }))
+				m_parts_whole = true;
+			else if (!m_overlay_separate || !m_parts_whole)
+				raster_quads(bitmap, view, n);
+			m_raster_ms += (trace_ns() - t0) / 1e6;
+		}
+	};
+	if (cockpit && (view->x1 != cliprect.min_x || view->x2 != cliprect.max_x ||
+			view->y1 != cliprect.min_y || view->y2 != cliprect.max_y)) {
+		const int x1 = view->x1, x2 = view->x2, y1 = view->y1, y2 = view->y2;
+		const std::vector<quad_t *> sorted(m_quadind.get(), m_quadind.get() + count);
+		for (int first = 0; first < count;) {
+			int last = first + 1;
+			while (last < count && sorted[last]->xr_hud == sorted[first]->xr_hud) ++last;
+			std::copy(sorted.begin() + first, sorted.begin() + last, m_quadind.get());
+			if (sorted[first]->xr_hud) {
+				view->x1 = cliprect.min_x; view->x2 = cliprect.max_x;
+				view->y1 = cliprect.min_y; view->y2 = cliprect.max_y;
+			} else {
+				view->x1 = x1; view->x2 = x2; view->y1 = y1; view->y2 = y2;
+			}
+			draw_run(last - first);
+			first = last;
+		}
+		std::copy(sorted.begin(), sorted.end(), m_quadind.get());
+	} else {
+		draw_run(count);
 	}
 
 	view->x1 = save_x1;
@@ -1090,12 +1114,13 @@ bool model1::fclip_isc_near(view_t *, point_t *p)
 	return p->z < xr_near_z;
 }
 
-void model1::fclip_clip_near(view_t *, point_t *pt, point_t *p1, point_t *p2)
+void model1::fclip_clip_near(view_t *view, point_t *pt, point_t *p1, point_t *p2)
 {
 	const double t = (double(xr_near_z) - p1->z) / (double(p2->z) - p1->z);
 	pt->x = float(double(p1->x) + t * (double(p2->x) - p1->x));
 	pt->y = float(double(p1->y) + t * (double(p2->y) - p1->y));
 	pt->z = xr_near_z;
+	if (!view->xr_view_enabled) view->project_point(pt);
 }
 
 bool model1::fclip_isc_bottom(view_t *view, point_t *p)
@@ -1948,7 +1973,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		quad_t cquad;
 		cquad.foreground = foreground;
 		int appearance = 0;
-		int clip_level = m_view->xr_view_enabled ? -1 : 0;
+		int clip_level = (m_view->xr_view_enabled || m_xr_hud_preparing) ? -1 : 0;
 		unsigned clip_out = 0;
 		bool projected = false;
 		// VR's road paint and skid marks use these course-specific palette entries.
@@ -2046,7 +2071,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		if (bounds) {
 			// Preserve the sort-depth update above even when no pixels can survive clipping.
 			if (clipped_object) goto next;
-			unsigned clipped = m_view->xr_view_enabled ? 31 : 15;
+			unsigned clipped = (m_view->xr_view_enabled || m_xr_hud_preparing) ? 31 : 15;
 			unsigned crossing = 0;
 			for (const point_t *p : cquad.p) {
 				unsigned code = 0;
@@ -2054,7 +2079,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 				if (p->x > p->z * m_view->a_right) code |= 2;
 				if (p->y > p->z * m_view->a_bottom) code |= 4;
 				if (p->y < p->z * m_view->a_top) code |= 8;
-				if (m_view->xr_view_enabled && p->z < xr_near_z) code |= 16;
+				if ((m_view->xr_view_enabled || m_xr_hud_preparing) && p->z < xr_near_z) code |= 16;
 				clipped &= code;
 				crossing |= code;
 			}
@@ -2255,6 +2280,51 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		m_view->viewx = original_viewx;
 		m_view->recompute_frustum();
 	}
+}
+
+void model1::push_xr_hud_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size,
+	float &old_z, uint32_t owner, const game::model_bounds *bounds)
+{
+	view_t &view = *m_view;
+	quad_t *const first = m_quadpt;
+	view.xr_view_enabled = false;
+	view.recompute_frustum();
+	m_xr_hud_preparing = true;
+	push_object(tex_adr, poly_adr, size, old_z, owner, bounds);
+	m_xr_hud_preparing = false;
+	view.xr_view_enabled = true;
+	view.recompute_frustum();
+
+	const std::vector<quad_t> quads(first, m_quadpt);
+	m_quadpt = first;
+	const float left = view.a_left, right = view.a_right, bottom = view.a_bottom, top = view.a_top;
+	view.a_left = view.xr_tangents[0];
+	view.a_right = view.xr_tangents[1];
+	view.a_top = view.xr_tangents[2];
+	view.a_bottom = view.xr_tangents[3];
+	const float width = float(SCREEN_W) + 2 * view.ext;
+	const float height = view.xr_hud_width * (float(SCREEN_H) / width) * (31.0f / 32.0f);
+	for (quad_t q : quads) {
+		q.xr_hud = true;
+		require_geometry_space(4, 0);
+		for (int i = 0; i < 4; i++) {
+			const point_t &source = *q.p[i];
+			const float x = (source.fx / (width * view.scale) - 0.5f) * view.xr_hud_width;
+			const float y = (0.5f - source.fy / (SCREEN_H * view.scale)) * height;
+			const float z = view.xr_hud_distance;
+			point_t *p = m_pointpt++;
+			*p = source;
+			p->x = view.xr_view[0] * x + view.xr_view[3] * y + view.xr_view[6] * z + view.xr_view[9];
+			p->y = view.xr_view[1] * x + view.xr_view[4] * y + view.xr_view[7] * z + view.xr_view[10];
+			p->z = view.xr_view[2] * x + view.xr_view[5] * y + view.xr_view[8] * z + view.xr_view[11];
+			q.p[i] = p;
+		}
+		fclip_push_quad(-1, q);
+	}
+	view.a_left = left;
+	view.a_right = right;
+	view.a_bottom = bottom;
+	view.a_top = top;
 }
 
 
@@ -2821,6 +2891,14 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 			m_view->set_zoom(x * 4, y * 4);
 		};
 		bool retained_drawn = false;
+		auto push_scene_object = [&](uint32_t texture, uint32_t polygon, uint32_t size, float &z,
+			uint32_t object_owner, const game::model_bounds *bounds) {
+			if (m_view->xr_view_enabled && m_xr_content && title().name == "vr" && (hud_view || hud_viewport) &&
+				!m_free_cam && !m_probing)
+				push_xr_hud_object(texture, polygon, size, z, object_owner, bounds);
+			else
+				push_object(texture, polygon, size, z, object_owner, bounds, rear_view() && !hud_view && !hud_viewport);
+		};
 		for (;;) {
 			int type = readi(list_offset + 0);
 			m_rt_collect = (rt_shadows_enabled() || rt_reflections_enabled()) &&
@@ -2841,11 +2919,11 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 					if (m_replaying && smooth_matrix(readi(list_offset + 4), blended)) {
 						memcpy(current, m_view->translation, sizeof current);
 						m_view->set_translation_matrix(blended);
-						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, rear_view() && !hud_view && !hud_viewport);
+						push_scene_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr);
 						m_view->set_translation_matrix(current);
 						m_shade_from = m_shade_to = m_shade_light = nullptr;
 					} else
-						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, rear_view() && !hud_view && !hud_viewport);
+						push_scene_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr);
 				}
 				list_offset += 8;
 				break;
@@ -3039,8 +3117,8 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 							}
 							quad_t *first = m_quadpt;
 							m_object_fade = object.fade;
-							push_object(object.texture, object.polygon, object.size, extra_z, object.owner ? object.owner : owner,
-								object.bounds ? &*object.bounds : nullptr, rear_view() && !hud_view && !hud_viewport);
+							push_scene_object(object.texture, object.polygon, object.size, extra_z, object.owner ? object.owner : owner,
+								object.bounds ? &*object.bounds : nullptr);
 							m_object_fade = 1;
 							for (quad_t *q = first; q < m_quadpt; q++) q->obj = object.polygon;
 							m_view->set_translation_matrix(mat);

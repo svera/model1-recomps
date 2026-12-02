@@ -181,6 +181,10 @@ bool openxr_android::create_input()
 		fail_sdl("could not create Quest virtual gamepad");
 		return false;
 	}
+	if (!reset_quest_gamepad(m_controller)) {
+		fail_sdl("could not initialize Quest virtual gamepad");
+		return false;
+	}
 	return true;
 }
 
@@ -191,8 +195,15 @@ bool openxr_android::update_input(bool menu_open)
 	sync.countActiveActionSets = 1;
 	sync.activeActionSets = &active;
 	XrResult result = m_sync_actions(m_session, &sync);
+	if (result == XR_SESSION_NOT_FOCUSED) {
+		if (!reset_quest_gamepad(m_controller)) {
+			fail_sdl("could not release Quest virtual gamepad controls");
+			return false;
+		}
+		return true;
+	}
 	if (!xr_ok(result)) {
-		fail("could not synchronize controller actions");
+		fail_xr("could not synchronize controller actions", result);
 		return false;
 	}
 	auto query = [&](XrAction action, auto &state, auto get) {
@@ -330,7 +341,17 @@ void openxr_android::poll_events()
 	while ((poll_result = m_poll_event(m_instance, &buffer)) == XR_SUCCESS) {
 		if (buffer.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
 			auto *event = reinterpret_cast<XrEventDataSessionStateChanged *>(&buffer);
+			if (event->session != m_session) {
+				buffer = {XR_TYPE_EVENT_DATA_BUFFER};
+				continue;
+			}
 			fprintf(stderr, "OpenXR: session state %d\n", int(event->state));
+			const bool focused = event->state == XR_SESSION_STATE_FOCUSED;
+			if (m_session_focused && !focused && m_controller && !reset_quest_gamepad(m_controller)) {
+				fail_sdl("could not release Quest virtual gamepad controls");
+				m_should_quit = true;
+			}
+			m_session_focused = focused;
 			if (event->state == XR_SESSION_STATE_READY && !m_session_running) {
 				m_have_origin = false;
 				m_heading_warning = false;
@@ -381,7 +402,7 @@ bool openxr_android::frame(SDL_Renderer *renderer, SDL_Texture *source,
 	poll_events();
 	if (m_should_quit) return false;
 	if (!m_session_running) return true;
-	if (m_controller && !update_input(menu_open)) return false;
+	if (m_controller && m_session_focused && !update_input(menu_open)) return false;
 	const uint64_t frame_start = SDL_GetTicksNS();
 	uint64_t image_wait_ns = 0, eye_ns = 0, gpu_wait_ns = 0;
 	XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};
@@ -620,10 +641,10 @@ bool openxr_android::frame(SDL_Renderer *renderer, SDL_Texture *source,
 	panel.subImage.swapchain = m_hud_swapchain.handle;
 	panel.subImage.imageRect = {{0, 0}, m_hud_swapchain.size};
 	panel.pose.orientation = {0, m_origin.sin_half_yaw, 0, m_origin.cos_half_yaw};
-	const auto panel_position = xr_math::cockpit_point(m_origin, {0, 0, -2});
+	const auto panel_position = xr_math::cockpit_point(m_origin, {0, 0, -xr_math::hud_distance_m});
 	panel.pose.position = {panel_position[0], panel_position[1], panel_position[2]};
 	const auto panel_size = xr_math::hud_panel_size(menu_open, {image.width, image.height},
-		{m_hud_swapchain.size.width, m_hud_swapchain.size.height}, 1.6f);
+		{m_hud_swapchain.size.width, m_hud_swapchain.size.height}, xr_math::hud_width_m);
 	if (!panel_size) {
 		fail("invalid OpenXR HUD panel size");
 		return abort_frame(XR_NULL_HANDLE, false);

@@ -101,6 +101,7 @@ private:
 	SDL_Colorspace m_colorspace = SDL_COLORSPACE_UNKNOWN;
 	uint32_t m_view_count = 0;
 	bool m_session_running = false;
+	bool m_session_focused = false;
 	bool m_have_origin = false;
 	bool m_heading_warning = false;
 	xr_math::cockpit_anchor m_origin = {};

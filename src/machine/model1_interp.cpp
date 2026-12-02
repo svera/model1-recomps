@@ -2110,6 +2110,10 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 				if (m != models.end() && k < m->second.size()) match[i] = int(m->second[k]);
 			}
 		}
+		if (xr_vr_hud)
+			for (size_t i = 0; i < ny; i++)
+				if (match[i] >= 0 && x.slots[match[i]].screen_space != y.slots[i].screen_space)
+					match[i] = -1;
 		// a screen-space overlay (the SEGA logo): its own copy in the older list, whichever record
 		// drew it (the game hands it from one to another)
 		// Inset models use their own camera, even when their writer carries a world record.
@@ -2149,7 +2153,8 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 			if (xr_vr_hud && y.slots[i].screen_space) continue;
 			if (y.slots[i].owner != 1 || match[i] >= 0 || y.slots[i].polys.empty() || uses[y.slots[i].polys[0]] != 2) continue;
 			for (size_t q = 0; q < x.slots.size(); q++)
-				if (!x.slots[q].polys.empty() && x.slots[q].polys[0] == y.slots[i].polys[0]) match[i] = int(q);
+				if ((!xr_vr_hud || !x.slots[q].screen_space) &&
+					!x.slots[q].polys.empty() && x.slots[q].polys[0] == y.slots[i].polys[0]) match[i] = int(q);
 		}
 		for (size_t i = 0; i < ny; i++) {
 			const slot &sy = y.slots[i];

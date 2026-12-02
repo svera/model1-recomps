@@ -22,3 +22,8 @@ inline bool update_quest_gamepad(SDL_Joystick *controller, float x, float y, flo
 		SDL_SetJoystickVirtualButton(controller, SDL_GAMEPAD_BUTTON_SOUTH, menu_open && start) &&
 		SDL_SetJoystickVirtualButton(controller, SDL_GAMEPAD_BUTTON_BACK, menu);
 }
+
+inline bool reset_quest_gamepad(SDL_Joystick *controller)
+{
+	return update_quest_gamepad(controller, 0, 0, 0, 0, false, false, false);
+}
