@@ -485,6 +485,22 @@ private:
 		fprintf(stderr, "VR replay: %s\n", recording_error.c_str());
 	}
 
+	std::function<bool(model1 &)> capture_replay_checkpoint()
+	{
+		auto state = std::dynamic_pointer_cast<gameplay_state>(ctx->machine.game_state());
+		auto snapshot = std::make_shared<model1::simulation_state>();
+		if (!state || !ctx->machine.save_simulation_state(*snapshot, true)) return {};
+		auto gameplay = std::make_shared<gameplay_state>(*state);
+		return [snapshot, gameplay](model1 &machine) {
+			auto target = std::dynamic_pointer_cast<gameplay_state>(machine.game_state());
+			if (snapshot->link && !machine.link())
+				machine.enable_link({}, snapshot->link_external_clock);
+			if (!target || !machine.load_simulation_state(*snapshot, true)) return false;
+			*target = *gameplay;
+			return true;
+		};
+	}
+
 	void begin_race_record_frame() override
 	{
 		if (!ctx || !ctx->race_replay_enabled) return;
@@ -495,25 +511,14 @@ private:
 			clear_recording();
 			recording_phase = phase;
 			try {
-				auto state = std::dynamic_pointer_cast<gameplay_state>(ctx->machine.game_state());
-				model1::simulation_state snapshot;
-				if (!state || !ctx->machine.save_simulation_state(snapshot, true)) {
+				auto restore = capture_replay_checkpoint();
+				if (!restore) {
 					fail_recording("Could not capture the race replay checkpoint.");
 					return;
 				}
-				auto saved_snapshot = std::make_shared<model1::simulation_state>(std::move(snapshot));
-				auto saved_gameplay = std::make_shared<gameplay_state>(*state);
 				recorder = std::make_unique<race_replay::race_recorder>(ctx->machine);
 				recording_error = recorder->start();
-				if (recording_error.empty())
-					recorder->set_restore([saved_snapshot, saved_gameplay](model1 &machine) {
-						auto target = std::dynamic_pointer_cast<gameplay_state>(machine.game_state());
-						if (saved_snapshot->link && !machine.link())
-							machine.enable_link({}, saved_snapshot->link_external_clock);
-						if (!target || !machine.load_simulation_state(*saved_snapshot, true)) return false;
-						*target = *saved_gameplay;
-						return true;
-					});
+				if (recording_error.empty()) recorder->set_restore(std::move(restore));
 			} catch (const std::bad_alloc &) {
 				fail_recording("Could not allocate the race replay recording.");
 				return;
@@ -542,6 +547,19 @@ private:
 		if (!recording_error.empty()) {
 			fail_recording(std::move(recording_error));
 			return;
+		}
+		if (recorder->checkpoint_due()) {
+			try {
+				auto restore = capture_replay_checkpoint();
+				if (!restore) {
+					fail_recording("Could not capture the race replay checkpoint.");
+					return;
+				}
+				recorder->add_checkpoint(std::move(restore));
+			} catch (const std::bad_alloc &) {
+				fail_recording("Could not allocate the race replay checkpoint.");
+				return;
+			}
 		}
 		const uint8_t phase = ctx->machine.work_ram()[0x1138];
 		if (phase == 0x1c) {
@@ -583,6 +601,7 @@ private:
 	}
 
 	const std::string &race_recording_error() const override { return recording_error; }
+	bool cycle_replay_camera(model1 &machine) const override { return game::vr::cycle_replay_camera(machine); }
 
 	menu_steering menu_wheel;
 	std::optional<uint64_t> steering_frame;

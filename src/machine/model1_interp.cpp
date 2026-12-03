@@ -86,7 +86,10 @@ void model1::set_smooth(bool on)
 // it is a matrix command's (the record in the register, else the still world), and the camera.
 void model1::list_written(int buffer, uint32_t word)
 {
-	if (word == 0) m_list_rear_target[buffer].reset();
+	if (word == 0) {
+		m_list_rear_target[buffer].reset();
+		m_list_replay_camera_target[buffer].reset();
+	}
 	if (m_gameplay.matrix_objects) {
 		m_list_extra[buffer].erase(word);
 		uint32_t at = word;
@@ -95,7 +98,7 @@ void model1::list_written(int buffer, uint32_t word)
 		if (!extra.empty()) m_list_extra[buffer][at] = std::move(extra);
 		else if (at != word) m_list_extra[buffer].erase(at);
 	}
-	if ((!m_smooth && !m_gameplay.object && !m_gameplay.rear_view_pivot) || !m_video->records) return;
+	if ((!m_smooth && !m_gameplay.object && !m_gameplay.rear_view_pivot && !m_gameplay.replay_camera_target) || !m_video->records) return;
 	const game::draw_records &r = *m_video->records;
 	if (m_smooth && m_gameplay.draw_camera) {
 		const auto camera = m_gameplay.draw_camera(buffer);
@@ -133,6 +136,9 @@ void model1::list_written(int buffer, uint32_t word)
 	if (owner > 1 && !m_list_rear_target[buffer] && m_gameplay.rear_view_pivot &&
 		m_gameplay.rear_view_pivot(owner))
 		m_list_rear_target[buffer] = word & 0x7fff;
+	if (owner > 1 && !m_list_replay_camera_target[buffer] && m_gameplay.replay_camera_target &&
+		m_gameplay.replay_camera_target(owner))
+		m_list_replay_camera_target[buffer] = word & 0x7fff;
 }
 
 void model1::index_objects(logic_frame &lf)
@@ -206,6 +212,7 @@ void model1::index_objects(logic_frame &lf)
 		case 0xb: {
 			slot sl;
 			sl.rear_view_pivot = m_list_rear_target[m_picture_buffer] == uint32_t(off);
+			sl.replay_camera_target = m_list_replay_camera_target[m_picture_buffer] == uint32_t(off);
 			for (const auto &view : m_video->edge_viewports)
 				if (int16_t(viewport[0]) == view.x && 383 - (int16_t(viewport[1]) - 39) == view.y)
 					sl.screen_space = true;

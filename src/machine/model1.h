@@ -50,6 +50,13 @@ public:
 		std::vector<uint8_t> ioboard2;      // epr-16891.6 (advanced Model 1 I/O board), when there
 		std::vector<uint8_t> mpegcpu, mpeg; // DSB ROMs (SWA): enable_sound adds the board when present
 		game::id title;                 // the game (src/games: its own code and data)
+		bool replay_presentation = false; // only isolated race-playback machines accept camera overrides
+	};
+
+	struct lightparam_t
+	{
+		float a = 0, d = 0, s = 0;
+		int p = 0;
 	};
 
 	struct simulation_state
@@ -60,6 +67,10 @@ public:
 		double cpu_owed = 0;
 		std::vector<uint8_t> ram_a, ram_b;
 		std::vector<uint16_t> display_list0, display_list1, palette, colour_xlat, tgp_ram;
+		std::array<std::vector<uint32_t>, 2> render_owners;
+		std::array<std::vector<uint8_t>, 2> render_camera_follow;
+		std::array<std::optional<uint32_t>, 2> render_camera_targets;
+		std::array<lightparam_t, 256> render_lightparams{};
 		std::vector<uint32_t> poly_ram, copro_ram;
 		segas24_tile::memory_state tile_memory;
 		std::array<uint32_t, 0x2000> pens{};
@@ -243,6 +254,14 @@ public:
 	void free_cam_reset();
 	void free_cam_move(float forward, float right, float up, float yaw, float pitch);
 	void set_free_cam_pose(const free_cam_pose &pose);
+	struct replay_camera
+	{
+		free_cam_pose pose;
+		int view = 0;
+		bool cockpit = false;
+	};
+	bool set_replay_camera(std::optional<replay_camera> camera);
+	const std::optional<replay_camera> &replay_camera_override() const { return m_replay_camera; }
 	void set_rear_view(bool on) { m_rear_view = on; }
 	bool rear_view() const { return m_rear_view && !m_free_cam; }
 	// Antialiasing's Low: the 3D's edges smoothed after it's drawn (edge_aa.cpp), at the render
@@ -491,6 +510,11 @@ private:
 	std::array<float, 3> m_rear_view_origin{};
 	glm::vec3 m_rear_view_up{0, 1, 0};
 	std::optional<uint32_t> m_list_rear_target[2];
+	std::optional<uint32_t> m_list_replay_camera_target[2];
+	std::optional<replay_camera> m_replay_camera;
+	bool m_replay_camera_active = false;
+	std::array<float, 12> m_replay_camera_matrix{};
+	std::array<float, 2> m_replay_camera_sky_shift{};
 	free_cam_pose m_free_cam_pose;
 	std::array<float, 12> m_free_cam_matrix = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
 	int m_scale = 1;
@@ -509,6 +533,7 @@ private:
 		bool above_hud = false;
 		bool screen_space = false;                  // HUD viewport, independent of the world camera
 		bool rear_view_pivot = false;
+		bool replay_camera_target = false;
 		uint32_t owner = 0;                          // (video_traits::records) 0: not known, 1: the still world, else its record
 		bool camera_follow = true;                   // (video_traits::records) eligible for the filtered camera turn
 	};
@@ -1116,14 +1141,6 @@ private:
 	void model1_paletteram_w(offs_t offset, u16 data, u16 mem_mask = ~0);
 	void screen_vblank_model1(int state);
 
-	struct lightparam_t
-	{
-		float a = 0;
-		float d = 0;
-		float s = 0;
-		int p = 0;
-	};
-
 	class view_t
 	{
 	public:
@@ -1285,8 +1302,9 @@ private:
 	int push_direct(int list_offset);
 	int draw_direct(bitmap_rgb32 &bitmap, const rectangle &cliprect, int list_offset);
 	int skip_direct(int list_offset) const;
-	void    push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner = 0, const game::model_bounds *bounds = nullptr, bool rear = false);
-	void free_cam_point(point_t *point, bool rear) const;
+	void    push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner = 0, const game::model_bounds *bounds = nullptr, bool rear = false, bool world = true);
+	void free_cam_point(point_t *point, bool rear, bool world = true) const;
+	void update_replay_camera();
 	void update_rear_view_origin();
 	void    draw_objects(bitmap_rgb32 &bitmap, const rectangle &cliprect);
 

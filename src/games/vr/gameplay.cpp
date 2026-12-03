@@ -361,6 +361,29 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		return machine.read8(0x501d02) != 1 && owner == machine.read32(0x501320) &&
 			machine.cpu().pc() == 0xff8500 && machine.read32(machine.cpu().reg(31)) == 0xfefb46;
 	};
+	callbacks.replay_camera_target = [&machine](uint32_t owner) {
+		return owner == machine.read32(0x501320) && machine.cpu().pc() == 0xff8500 &&
+			machine.read32(machine.cpu().reg(31)) == 0xfefb46;
+	};
+	callbacks.replay_camera_model = [&machine](uint32_t owner, uint32_t &texture, uint32_t &polygon, uint32_t &size) {
+		const auto &camera = machine.replay_camera_override();
+		if (!camera || owner < 0x400d00 || owner > 0x403280 || owner != machine.read32(0x501320)) return true;
+		const uint32_t nose = machine.read32(owner + 0xa2), body = machine.read32(owner + 0x18);
+		if (nose < 0x200000 || nose > 0x2ffff8 || body < 0x200000 || body > 0x2ffff8) {
+			fprintf(stderr, "VR replay camera: invalid player model descriptors\n");
+			std::abort();
+		}
+		const bool is_nose = polygon == machine.read32(nose);
+		const bool is_body = polygon == machine.read32(body);
+		if (!camera->cockpit && machine.read32(0x501a28) == 2 && !is_nose && !is_body) return false;
+		if ((camera->cockpit && is_body) || (!camera->cockpit && is_nose)) {
+			const uint32_t descriptor = camera->cockpit ? nose : body;
+			polygon = machine.read32(descriptor);
+			texture = machine.read32(descriptor + 4);
+			size = 0;
+		}
+		return true;
+	};
 	callbacks.rear_view_model = [&machine](uint32_t owner, uint32_t &texture, uint32_t &polygon, uint32_t &size) {
 		if (machine.read32(0x501a28) != 2 || owner < 0x400d00 || owner > 0x403280 ||
 			owner != machine.read32(0x501320)) return;
@@ -638,6 +661,29 @@ bool in_course_selection(model1 &machine)
 {
 	return machine.past_boot() && !machine.in_test_menu_mode() &&
 		machine.work_ram()[0x1138] == 0x10 && machine.camera() == 0x502150;
+}
+
+bool cycle_replay_camera(model1 &machine)
+{
+	const auto &camera = machine.replay_camera_override();
+	const int current = camera ? camera->view : machine.read8(0x501d02) & 3;
+	if (current < 0 || current >= 4) {
+		fprintf(stderr, "VR replay camera: invalid view index %d\n", current);
+		return false;
+	}
+	constexpr std::array<int, 4> next{3, 0, 1, 2};
+	constexpr std::array<std::array<float, 2>, 4> offsets{{
+		{0, 0}, {-0.12f, -4.89f}, {-12.7f, 25.5f}, {-2.5f, 5}
+	}};
+	const int view = next[current];
+	// The arcade camera table, relative to the submitted car origin (FF15C6, FEF16A).
+	model1::replay_camera selected;
+	selected.view = view;
+	selected.cockpit = view == 1;
+	selected.pose.position[1] = 0.6f - offsets[view][0];
+	selected.pose.position[2] = -offsets[view][1] - 4.4f;
+	selected.pose.pitch = -0.196349540849362f;
+	return machine.set_replay_camera(selected);
 }
 
 void camera_cycle::update(model1 &machine, bool pressed)

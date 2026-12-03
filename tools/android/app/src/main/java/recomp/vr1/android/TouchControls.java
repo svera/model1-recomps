@@ -16,10 +16,10 @@ import java.util.ArrayList;
 
 final class TouchControls extends View {
     private static final int SOUTH = 0, EAST = 1, WEST = 2, NORTH = 3;
-    private static final int BACK = 4, START = 6, DPAD_UP = 11;
+    private static final int BACK = 4, START = 6, DPAD_UP = 11, DPAD_DOWN = 12;
+    private static final int DPAD_LEFT = 13, DPAD_RIGHT = 14;
     private static final int STICK = -1, THROTTLE = -2, LEFT_TRIGGER = -3;
-    private static final int RIGHT_TRIGGER = -4, REPLAY = -5, REPLAY_PAUSE = -6;
-    private static final int REPLAY_BACK = -7, REPLAY_FORWARD = -8;
+    private static final int RIGHT_TRIGGER = -4, REPLAY = -5;
     private static final String GAME = BuildConfig.GAME_ARCHIVE;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -143,12 +143,7 @@ final class TouchControls extends View {
         add("MENU", BACK, centre + utilityOffset, top + h * 0.09f, utilityRadius);
         if (GAME.equals("vr.zip")) {
             float controlY = top + h * 0.20f;
-            if (replay) {
-                add("EXIT", REPLAY, centre - utilityOffset * 1.5f, controlY, utilityRadius);
-                add("PAUSE", REPLAY_PAUSE, centre - utilityOffset * 0.5f, controlY, utilityRadius);
-                add("<", REPLAY_BACK, centre + utilityOffset * 0.5f, controlY, utilityRadius);
-                add(">", REPLAY_FORWARD, centre + utilityOffset * 1.5f, controlY, utilityRadius);
-            } else add("REPLAY", REPLAY, centre, controlY, utilityRadius);
+            if (!replay) add("REPLAY", REPLAY, centre, controlY, utilityRadius);
         }
         add("VIEW", NORTH, right - h * 0.12f, top + h * 0.30f, r);
 
@@ -264,18 +259,22 @@ final class TouchControls extends View {
             if (c.action == STICK) {
                 float x = (p.x - c.x) / c.radius, y = (p.y - c.y) / c.radius;
                 float scale = Math.max(1, (float) Math.hypot(x, y));
-                lx = x / scale;
-                ly = y / scale;
+                if (replay && GAME.equals("vr.zip")) {
+                    if (x / scale < -0.5f) buttons |= 1 << DPAD_LEFT;
+                    if (x / scale > 0.5f) buttons |= 1 << DPAD_RIGHT;
+                    if (y / scale < -0.5f) buttons |= 1 << DPAD_UP;
+                    if (y / scale > 0.5f) buttons |= 1 << DPAD_DOWN;
+                } else {
+                    lx = x / scale;
+                    ly = y / scale;
+                }
             } else if (c.action != THROTTLE && c.contains(p.x, p.y)) {
                 if (c.action >= 0) buttons |= 1 << c.action;
                 else if (c.action == LEFT_TRIGGER) lt = 1;
                 else if (c.action == RIGHT_TRIGGER) rt = 1;
                 else if (c.action == REPLAY) buttons |= 1 << 15;
-                else if (c.action == REPLAY_PAUSE) buttons |= 1 << 21;
-                else if (c.action == REPLAY_BACK) buttons |= 1 << 22;
-                else if (c.action == REPLAY_FORWARD) buttons |= 1 << 23;
             }
         }
-        nativeSetState(active, buttons, lx, ly, 0, ry, lt, rt, GAME.equals("vr.zip"));
+        nativeSetState(active, buttons, lx, ly, 0, ry, lt, rt, GAME.equals("vr.zip") && !replay);
     }
 }

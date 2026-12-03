@@ -45,6 +45,7 @@ private:
 	bool m_pressed = false;
 	int m_frames = 0, m_view = 0;
 };
+bool cycle_replay_camera(model1 &machine);
 enum class machine_setting { car_color, race_type, course_select, difficulty };
 int machine_setting_value(model1 &machine, machine_setting setting);
 bool set_machine_setting(model1 &machine, machine_setting setting, int value);

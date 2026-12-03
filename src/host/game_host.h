@@ -135,6 +135,7 @@ public:
 	virtual void freeze_race_recording() {}
 	virtual void resume_race_recording() {}
 	virtual bool restore_race_recording(model1 &) const { return false; }
+	virtual bool cycle_replay_camera(model1 &) const { return false; }
 	virtual const std::string &race_recording_error() const { static const std::string empty; return empty; }
 	virtual bool hide_frame() const { return false; }
 	// Whether a queued local multiplayer join can safely restart into linked play.

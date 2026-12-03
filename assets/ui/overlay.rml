@@ -55,5 +55,7 @@
 		}
 	</style>
 </head>
-<body><div id="fps"></div><div id="toast"></div><div id="notice"></div></body>
+<body>
+	<div id="fps"></div><div id="toast"></div><div id="notice"></div>
+</body>
 </rml>

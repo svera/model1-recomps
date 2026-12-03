@@ -984,7 +984,16 @@ glm::vec3 model1::rt_light(view_t *view) const
 {
 	glm::vec3 rt_light(-(view->ayyc * view->light.x - view->ayys * view->light.z),
 		-view->light.y, -(view->ayys * view->light.x + view->ayyc * view->light.z));
-	if (rear_view())
+	if (m_replay_camera_active) {
+		const auto &m = m_replay_camera_matrix;
+		const glm::vec3 local(view->ayyc * rt_light.x + view->ayys * rt_light.z,
+			rt_light.y, -view->ayys * rt_light.x + view->ayyc * rt_light.z);
+		const glm::vec3 turned(m[0] * local.x + m[1] * local.y + m[2] * local.z,
+			m[3] * local.x + m[4] * local.y + m[5] * local.z,
+			m[6] * local.x + m[7] * local.y + m[8] * local.z);
+		rt_light = {view->ayyc * turned.x - view->ayys * turned.z, turned.y,
+			view->ayys * turned.x + view->ayyc * turned.z};
+	} else if (rear_view())
 		rt_light = 2.0f * glm::dot(rt_light, m_rear_view_up) * m_rear_view_up - rt_light;
 	if (m_free_cam) {
 		const auto &m = m_free_cam_matrix;
@@ -1641,9 +1650,20 @@ void model1::close_steps()
 	edges.clear();
 }
 
-void model1::free_cam_point(point_t *p, bool rear) const
+void model1::free_cam_point(point_t *p, bool rear, bool world) const
 {
-	if (rear) {
+	if (world && m_replay_camera_active) {
+		const auto &m = m_replay_camera_matrix;
+		// The anchor is in display-list space, before the viewport's extra translation/yaw.
+		const float x = m_view->ayyc * p->x + m_view->ayys * p->z - m_view->vxx;
+		const float y = p->y - m_view->vyy;
+		const float z = -m_view->ayys * p->x + m_view->ayyc * p->z - m_view->vzz;
+		const float xx = m[0] * x + m[1] * y + m[2] * z + m[9] + m_view->vxx;
+		p->y = m[3] * x + m[4] * y + m[5] * z + m[10] + m_view->vyy;
+		const float zz = m[6] * x + m[7] * y + m[8] * z + m[11] + m_view->vzz;
+		p->x = m_view->ayyc * xx - m_view->ayys * zz;
+		p->z = m_view->ayys * xx + m_view->ayyc * zz;
+	} else if (rear) {
 		const glm::vec3 origin(m_rear_view_origin[0], m_rear_view_origin[1], m_rear_view_origin[2]);
 		const glm::vec3 relative = glm::vec3(p->x, p->y, p->z) - origin;
 		const glm::vec3 turned = origin + 2.0f * glm::dot(relative, m_rear_view_up) * m_rear_view_up - relative;
@@ -1665,9 +1685,13 @@ void model1::free_cam_point(point_t *p, bool rear) const
 // the preceding object so the z~40k wall occludes them (real-hardware
 // capture); resetting per object made them sort at z=0 (nearest) and paint
 // through the wall.
-void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner, const game::model_bounds *bounds, bool rear)
+void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner, const game::model_bounds *bounds, bool rear, bool world)
 {
 	const bool foreground = std::find(m_video->foreground_objects.begin(), m_video->foreground_objects.end(), poly_adr) != m_video->foreground_objects.end();
+	world = world && !foreground;
+	if (world && m_replay_camera_active && m_gameplay.replay_camera_model &&
+		!m_gameplay.replay_camera_model(owner, tex_adr, poly_adr, size)) return;
+	if (m_replay_camera_active) rear = false;
 	rear = rear && !foreground;
 	if (rear && m_gameplay.rear_view_model)
 		m_gameplay.rear_view_model(owner, tex_adr, poly_adr, size);
@@ -1711,7 +1735,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	if (m_gameplay.object && !m_probing) effect = m_gameplay.object(owner, tex_adr, poly_adr, size, poly_data);
 	if (effect.hidden) return;
 	const uint16_t occlusion_group = m_video->occlusion_group ? m_video->occlusion_group(owner) : 0;
-	const bool clipped_object = bounds && !rear && !effect.point && m_view->outside(*bounds);
+	const bool clipped_object = bounds && !(world && m_replay_camera_active) && !rear && !effect.point && m_view->outside(*bounds);
 	std::vector<uint32_t> *colours = nullptr;
 	// Periodic copies share their rotation and lighting; translation and distance fade do not affect this colour.
 	if (bounds && !clipped_object && !effect.point && !effect.normal && !effect.polygon && !effect.material && !effect.surface && !effect.colour && effect.lightmode < 0) {
@@ -1790,7 +1814,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			const glm::vec3 p = glm::inverse(at) * -glm::vec3(t[9] + m_view->vxx, t[10] + m_view->vyy, t[11] + m_view->vzz);
 			e.x = p.x, e.y = p.y, e.z = p.z;
 			m_view->transform_point(&e);
-			free_cam_point(&e, rear);
+			free_cam_point(&e, rear, world);
 			extra_eye = glm::vec3(e.x, e.y, e.z);
 			extra_check = glm::length(extra_eye) > 0;
 		}
@@ -1833,7 +1857,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	const auto transform_uncached = [&](point_t *p) {
 		pose_depths(p);
 		m_view->transform_point(p);
-		free_cam_point(p, rear);
+		free_cam_point(p, rear, world);
 	};
 #if !defined(__ANDROID__) || defined(M1_ALWAYS_FRAME_TIMINGS)
 	// Scope view-space coordinates to this object invocation; keep each point's
@@ -1845,7 +1869,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	std::array<transformed_vertex, 64> transformed;
 	uint64_t occupied_vertices = 0;
 	const bool reuse_vertices = benchmark_vertex_reuse && !(object_polygon & 0x800000) &&
-		!effect.point && !eye_from && !m_probing && !m_free_cam && !rear;
+		!effect.point && !eye_from && !m_probing && !m_free_cam && !m_replay_camera_active && !rear;
 	const auto transform = [&](point_t *p) {
 		if (!reuse_vertices) {
 			transform_uncached(p);
@@ -2270,7 +2294,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			point_t p;
 			p.x = m.x, p.y = m.y, p.z = m.z;
 			m_view->transform_point(&p);
-			free_cam_point(&p, rear);
+			free_cam_point(&p, rear, world);
 			return glm::vec3(p.x, p.y, p.z);
 		};
 		const glm::vec3 origin = view_of(glm::vec3(0));
@@ -2817,6 +2841,64 @@ void model1::update_rear_view_origin()
 	}
 }
 
+void model1::update_replay_camera()
+{
+	m_replay_camera_active = false;
+	m_replay_camera_sky_shift = {};
+	if (!m_regions.replay_presentation || !m_replay_camera || m_free_cam) return;
+	if (m_replaying) m_display_list_current = m_logic[m_replay_older ? 0 : 1].list.data();
+	else {
+		if ((m_listctl[1] & 0x1f) != 0x1f) return;
+		set_current_render_list();
+	}
+	std::array<float, 12> anchor{};
+	bool found = false;
+	if (m_replaying) {
+		const auto &slots = m_logic[m_replay_older ? 0 : 1].slots;
+		for (size_t i = 0; i < slots.size(); i++) {
+			const auto &part = slots[i];
+			if (!part.replay_camera_target) continue;
+			m_replay_slot = int(i);
+			if (!smooth_matrix(0, anchor.data())) std::copy_n(part.mat, 12, anchor.begin());
+			m_replay_slot = 0;
+			m_shade_from = m_shade_to = m_shade_light = nullptr;
+			found = true;
+			break;
+		}
+	} else {
+		const int buffer = m_display_list_current == m_display_list1 ? 1 : 0;
+		if (const auto offset = m_list_replay_camera_target[buffer]) {
+			for (int i = 0; i < 12; i++) anchor[i] = readf(*offset + 2 + i * 2);
+			found = true;
+		}
+	}
+	if (!found) return; // Menus and transitions have no tracked car.
+	const glm::mat3 basis(anchor[0], anchor[1], anchor[2], anchor[3], anchor[4], anchor[5],
+		anchor[6], anchor[7], anchor[8]);
+	const float determinant = glm::determinant(basis);
+	if (!std::all_of(anchor.begin(), anchor.end(), [](float v) { return std::isfinite(v); }) ||
+		!std::isfinite(determinant) || std::fabs(determinant) < 1e-12f) {
+		fprintf(stderr, "Replay camera: invalid car matrix\n");
+		return;
+	}
+	const auto &pose = m_replay_camera->pose;
+	const float cy = std::cos(pose.yaw), sy = std::sin(pose.yaw);
+	const float cp = std::cos(pose.pitch), sp = std::sin(pose.pitch);
+	const glm::mat3 desired(cy, -sp * sy, cp * sy, 0, cp, sp, -sy, -sp * cy, cp * cy);
+	const glm::mat3 turn = desired * glm::inverse(basis);
+	const glm::vec3 eye(pose.position[0], pose.position[1], pose.position[2]);
+	const glm::vec3 translation = -desired * eye - turn * glm::vec3(anchor[9], anchor[10], anchor[11]);
+	for (int r = 0; r < 3; r++) {
+		for (int c = 0; c < 3; c++) m_replay_camera_matrix[r * 3 + c] = turn[c][r];
+		m_replay_camera_matrix[9 + r] = translation[r];
+	}
+	m_replay_camera_sky_shift = {
+		std::atan2(-turn[2][0], turn[0][0]) * (2048.0f / 6.283185307179586f),
+		-256.0f * turn[2][1]
+	};
+	m_replay_camera_active = true;
+}
+
 void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_pass pass)
 {
 	android_frame_trace trace(m_probing ? nullptr : "M1 3D display list");
@@ -2831,6 +2913,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 		if (m_replaying) { m_display_list_current = m_logic[m_replay_older ? 0 : 1].list.data(); m_replay_slot = 0; }
 		else set_current_render_list();
 		update_rear_view_origin();
+		if (m_regions.replay_presentation) update_replay_camera();
 		M1_LOG(LOG_TGP, "VIDEO: render list %d\n", get_list_number());
 
 		m_view->init_translation_matrix();
@@ -2874,11 +2957,11 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 					if (m_replaying && smooth_matrix(readi(list_offset + 4), blended)) {
 						memcpy(current, m_view->translation, sizeof current);
 						m_view->set_translation_matrix(blended);
-						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, rear_view() && !hud_view && !hud_viewport);
+						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, rear_view() && !hud_view && !hud_viewport, !hud_view && !hud_viewport);
 						m_view->set_translation_matrix(current);
 						m_shade_from = m_shade_to = m_shade_light = nullptr;
 					} else
-						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, rear_view() && !hud_view && !hud_viewport);
+						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, rear_view() && !hud_view && !hud_viewport, !hud_view && !hud_viewport);
 				}
 				list_offset += 8;
 				break;
@@ -2887,7 +2970,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 				if (!m_free_cam) {
 					m_above_hud_seen = true;
 					if (pass == RENDER_ABOVE_HUD)
-						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner);
+						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, false, false);
 				}
 				list_offset += 8;
 				break;
@@ -3030,7 +3113,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 								m_view->set_translation_matrix(smooth_matrix(object.polygon, blended) ? blended : part.mat);
 								quad_t *first = m_quadpt;
 								push_object(object.texture, object.polygon, object.size, retained_z, part.owner, nullptr,
-									rear_view() && !part.screen_space);
+									rear_view() && !part.screen_space, !part.screen_space);
 								for (quad_t *q = first; q < m_quadpt; q++) q->obj = object.polygon;
 								m_shade_from = m_shade_to = m_shade_light = nullptr;
 							}
@@ -3085,7 +3168,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 							quad_t *first = m_quadpt;
 							m_object_fade = object.fade;
 							push_object(object.texture, object.polygon, object.size, extra_z, object.owner ? object.owner : owner,
-								object.bounds ? &*object.bounds : nullptr, rear_view() && !hud_view && !hud_viewport);
+								object.bounds ? &*object.bounds : nullptr, rear_view() && !hud_view && !hud_viewport, !hud_view && !hud_viewport);
 							m_object_fade = 1;
 							for (quad_t *q = first; q < m_quadpt; q++) q->obj = object.polygon;
 							m_view->set_translation_matrix(mat);

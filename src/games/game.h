@@ -182,6 +182,9 @@ struct gameplay_callbacks
 	std::function<std::optional<std::array<float, 12>>(int)> draw_camera;
 	// Identify a world-space matrix write whose origin look-back should orbit (owner).
 	std::function<bool(uint32_t)> rear_view_pivot;
+	std::function<bool(uint32_t)> replay_camera_target;
+	// Renderer-only model selection; false omits the object from this view.
+	std::function<bool(uint32_t, uint32_t &, uint32_t &, uint32_t &)> replay_camera_model;
 	// Snapshot active records when a relevant matrix is written, before visibility advances.
 	std::function<std::vector<game::record_visibility>(uint32_t)> record_visibility;
 	std::function<void()> render_begin;

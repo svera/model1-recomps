@@ -84,17 +84,26 @@ void game_menu::set_fps(const std::string &text)
 void game_menu::show_overlay()
 {
 	if (!m->overlay) return;
-	if (Rml::Element *e = m->overlay->GetElementById("fps")) e->SetProperty("visibility", m_fps.empty() ? "hidden" : "visible");
-	if (m_open || (m_fps.empty() && m_notice.empty() && !m_toast_until)) m->overlay->Hide(); else m->overlay->Show();   // (not over the menu)
+	if (Rml::Element *e = m->overlay->GetElementById("fps"))
+		e->SetProperty("visibility", m_open || m_fps.empty() ? "hidden" : "visible");
+	if (Rml::Element *e = m->overlay->GetElementById("toast"))
+		e->SetProperty("visibility", m_open ? "hidden" : "visible");
+	if (Rml::Element *e = m->overlay->GetElementById("notice"))
+		e->SetProperty("visibility", m_open && !m_notice_over_menu ? "hidden" : "visible");
+	const bool visible_notice = !m_notice.empty() && (!m_open || m_notice_over_menu);
+	if ((m_open && !visible_notice) || (m_fps.empty() && !visible_notice && !m_toast_until))
+		m->overlay->Hide();
+	else m->overlay->Show();
 }
 
-bool game_menu::set_notice(const std::string &text)
+bool game_menu::set_notice(const std::string &text, bool over_menu)
 {
 	if (!m->overlay) return false;
 	auto *element = m->overlay->GetElementById("notice");
 	if (!element) return false;
-	if (text == m_notice) return true;
+	if (text == m_notice && over_menu == m_notice_over_menu) return true;
 	m_notice = text;
+	m_notice_over_menu = over_menu;
 	element->SetInnerRML(text.empty() ? "" : "<span>" + escape(text) + "</span>");
 	show_overlay();
 	return true;
@@ -477,6 +486,14 @@ void game_menu::render()
 	m->ctx->SetDimensions(size);
 	m->ctx->SetDensityIndependentPixelRatio(dp_ratio);
 	m->ctx->Update();
+	if (m_open)
+		if (auto *panel = m->doc->GetElementById("panel")) {
+			auto *notice = m->overlay ? m->overlay->GetElementById("notice") : nullptr;
+			const float notice_space = notice && m_notice_over_menu && !m_notice.empty()
+				? float(h) - notice->GetAbsoluteOffset().y : 0;
+			panel->SetProperty(Rml::PropertyId::Bottom, Rml::Property(notice_space + 20 * dp_ratio, Rml::Unit::PX));
+			m->ctx->Update();
+		}
 	if (m_open && resized) scroll_to_selected();
 	m->gfx->BeginOverlay();
 	m->ctx->Render();

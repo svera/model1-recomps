@@ -1,12 +1,73 @@
 #pragma once
 
 #include "input_replay.h"
+#include <algorithm>
 #include <new>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace race_replay {
+
+class playback_clock
+{
+public:
+	explicit playback_clock(double hz) : m_hz(hz) {}
+
+	void reset(uint64_t now)
+	{
+		m_pending = 0;
+		m_last = now;
+	}
+
+	void start(uint64_t now)
+	{
+		m_speed_index = 2;
+		m_direction = 1;
+		reset(now);
+	}
+
+	void toggle_speed(uint64_t now)
+	{
+		m_speed_index = m_speed_index == 1 ? 2 : 1;
+		reset(now);
+	}
+
+	void change_speed(int delta, uint64_t now)
+	{
+		m_speed_index = std::clamp(m_speed_index + delta, 0, 4);
+		reset(now);
+	}
+
+	void set_direction(int direction, uint64_t now)
+	{
+		m_direction = direction;
+		reset(now);
+	}
+
+	void update(uint64_t now, bool paused)
+	{
+		const double elapsed = double(now - m_last) / 1e9;
+		m_last = now;
+		if (paused) m_pending = 0;
+		// Late rendering may skip pictures, but its elapsed simulation time must not be discarded.
+		else m_pending += elapsed * m_hz * speed();
+	}
+
+	double speed() const { return speeds[m_speed_index]; }
+	int direction() const { return m_direction; }
+	bool due() const { return m_pending >= 1; }
+	bool defer_picture() const { return m_pending >= 2; }
+	void advance() { --m_pending; }
+	double fraction() const { return std::clamp(m_pending, 0.0, 1.0); }
+
+private:
+	double m_hz;
+	double m_pending = 0;
+	uint64_t m_last = 0;
+	static constexpr double speeds[] = {0.25, 0.5, 1, 2, 4};
+	int m_speed_index = 2, m_direction = 1;
+};
 
 struct replay_sound_event
 {
@@ -27,10 +88,33 @@ struct replay_frame
 class race_recording
 {
 public:
+	struct checkpoint {
+		size_t position;
+		std::function<bool(model1 &)> restore;
+	};
 	// Recording payload only; checkpoints and allocator overhead are separate.
 	static constexpr size_t MAX_BYTES = 128 * 1024 * 1024;
+	static constexpr size_t CHECKPOINT_INTERVAL = 300;
+	static constexpr size_t MAX_CHECKPOINTS = 8;
 	std::vector<replay_frame> frames;
+	std::vector<checkpoint> checkpoints;
 	std::function<bool(model1 &)> restore;
+
+	void add_checkpoint(checkpoint point)
+	{
+		checkpoints.push_back(std::move(point));
+		if (checkpoints.size() <= MAX_CHECKPOINTS) return;
+		size_t remove = 0;
+		size_t smallest_gap = checkpoints[1].position;
+		for (size_t i = 1; i + 1 < checkpoints.size(); ++i) {
+			const size_t gap = checkpoints[i + 1].position - checkpoints[i - 1].position;
+			if (gap < smallest_gap) {
+				smallest_gap = gap;
+				remove = i;
+			}
+		}
+		checkpoints.erase(checkpoints.begin() + remove);
+	}
 };
 
 class race_recorder
@@ -106,6 +190,15 @@ public:
 	const race_recording &data() const { return *m_data; }
 	std::shared_ptr<const race_recording> share() const { return m_data; }
 	void set_restore(std::function<bool(model1 &)> restore) { m_data->restore = std::move(restore); }
+	bool checkpoint_due() const
+	{
+		return m_data && !m_in_frame && !m_data->frames.empty() &&
+			m_data->frames.size() % race_recording::CHECKPOINT_INTERVAL == 0;
+	}
+	void add_checkpoint(std::function<bool(model1 &)> restore)
+	{
+		m_data->add_checkpoint({m_data->frames.size(), std::move(restore)});
+	}
 	const std::string &error() const { return m_error; }
 
 private:
@@ -226,16 +319,17 @@ inline std::string replay_race_frame(model1 &machine, const replay_frame &frame)
 class race_player
 {
 public:
-	race_player(model1 &machine, std::shared_ptr<const race_recording> recording, std::function<std::string()> restore)
-		: m_machine(machine), m_recording(std::move(recording)), m_restore(std::move(restore)) {}
+	race_player(model1 &machine, std::shared_ptr<const race_recording> recording, std::function<std::string()> restore,
+		std::function<void()> reset_runtime = {})
+		: m_machine(machine), m_recording(std::move(recording)), m_restore(std::move(restore)),
+		  m_reset_runtime(std::move(reset_runtime)) {}
 
 	std::string start(size_t target)
 	{
 		if (!m_recording) return "replay recording is unavailable";
 		if (target > m_recording->frames.size()) return "replay seek is beyond the recording";
 		m_started = false;
-		if (const auto error = m_restore(); !error.empty()) return error;
-		m_position = 0;
+		if (const auto error = restore_for(target); !error.empty()) return error;
 		m_target = target;
 		m_started = true;
 		return {};
@@ -245,12 +339,12 @@ public:
 	{
 		if (!m_started) return "replay has not started";
 		if (target > m_recording->frames.size()) return "replay seek is beyond the recording";
-		if (target < m_position) {
-			if (const auto error = m_restore(); !error.empty()) {
+		const auto *checkpoint = checkpoint_for(target);
+		if (target < m_position || (checkpoint && checkpoint->position > m_position)) {
+			if (const auto error = restore_for(target); !error.empty()) {
 				m_started = false;
 				return error;
 			}
-			m_position = 0;
 		}
 		m_target = target;
 		return {};
@@ -284,14 +378,88 @@ public:
 
 	bool seeking() const { return m_position != m_target; }
 	size_t position() const { return m_position; }
+	size_t target() const { return m_target; }
 	size_t length() const { return m_recording ? m_recording->frames.size() : 0; }
 
 private:
+	const race_recording::checkpoint *checkpoint_for(size_t target) const
+	{
+		const race_recording::checkpoint *result = nullptr;
+		for (const auto &point : m_recording->checkpoints) {
+			// Replay at least one frame to produce the requested picture.
+			if (point.position >= target) break;
+			result = &point;
+		}
+		return result;
+	}
+
+	std::string restore_for(size_t target)
+	{
+		const auto *point = checkpoint_for(target);
+		if (!point) {
+			if (const auto error = m_restore(); !error.empty()) return error;
+			m_position = 0;
+			return {};
+		}
+		if (!point->restore || !point->restore(m_machine)) return "could not restore the race replay checkpoint";
+		if (m_reset_runtime) m_reset_runtime();
+		if (!point->position || point->position > m_recording->frames.size() ||
+			m_machine.frame_number() != m_recording->frames[point->position - 1].number + 1 ||
+			input_replay::ram_hash(m_machine) != m_recording->frames[point->position - 1].ram_hash)
+			return "replay checkpoint diverged";
+		m_position = point->position;
+		return {};
+	}
+
 	model1 &m_machine;
 	std::shared_ptr<const race_recording> m_recording;
 	std::function<std::string()> m_restore;
+	std::function<void()> m_reset_runtime;
 	size_t m_position = 0, m_target = 0;
 	bool m_started = false;
 };
+
+inline std::string set_direction(race_player &player, playback_clock &clock, bool &paused,
+	int direction, uint64_t now)
+{
+	if (!paused && clock.direction() == direction) {
+		const auto error = player.seek(direction < 0 ? 0 : player.length());
+		if (!error.empty()) return error;
+		paused = true;
+	} else {
+		clock.set_direction(direction, now);
+		paused = direction < 0 ? player.target() == 0 : player.target() == player.length();
+	}
+	clock.reset(now);
+	return {};
+}
+
+inline std::string rewind(race_player &player, model1 &machine, playback_clock &clock, bool &paused)
+{
+	if (!player.seeking() && clock.due()) {
+		size_t frames = 0;
+		while (clock.due() && frames < player.position()) {
+			clock.advance();
+			++frames;
+		}
+		const size_t position = player.position();
+		if (const auto error = player.seek(position > frames ? position - frames : 0); !error.empty())
+			return error;
+		if (!player.seeking() && player.position() == 0) machine.redraw();
+	}
+	if (player.seeking()) {
+		const size_t remaining = player.target() - player.position();
+		if (remaining > 2) {
+			machine.set_drawing(false);
+			const auto error = player.advance(std::min<size_t>(remaining - 2, 300));
+			machine.set_drawing(true);
+			if (!error.empty()) return error;
+		}
+		if (player.target() - player.position() <= 2)
+			if (const auto error = player.advance(2); !error.empty()) return error;
+	}
+	if (!player.seeking() && player.position() == 0) paused = true;
+	return {};
+}
 
 }

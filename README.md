@@ -126,16 +126,53 @@ the on-screen **Start** button or press **Start** on a controller.
 | Insert coin (Arcade mode) | 5 | D-pad Up |
 | Open menu | Esc | View / Select |
 | Race replay | F8 or Android Replay button | Share / Replay |
-| Pause replay / seek | Space / Page Up / Page Down | Replay touch controls |
+| Play replay backward / forward | Left / Right | D-pad Left / Right |
+| Replay speed (0.25x to 4x) | Down / Up | D-pad Down / Up |
+| Pause replay | Space | A / Cross |
 | Restart current solo race | Shift+F3 | Hold View / Select for 1 second |
 
 To see or change your actual controller bindings, open **Esc > Controls > Player 1 >
 Pad buttons**.
+During solo play, **P** pauses into a replay viewer at the latest recorded frame,
+when a recording is available. The live race stays frozen while you seek, change
+cameras or play the replay. **P** resumes the live race. You can also press
+**Esc** to pause straight into the replay viewer. **Left / Right** or the
+controller D-pad starts backward / forward playback; press the same direction
+again to jump to the beginning / end. **Down / Up** changes speed through
+**0.25x, 0.5x, 1x, 2x and 4x**. **Space** or controller **A / Cross** pauses
+or resumes playback. **Esc** while viewing opens the separate settings menu;
+its **Resume** returns to live play. Replay has no on-screen control buttons.
+The current picture stays still while a replay
+or seek is prepared in the background, rather than showing fast-forwarded frames.
+During recording, replay also saves bounded periodic checkpoints so opening the
+viewer and seeking usually require reconstructing fewer frames. Older checkpoints
+are thinned to limit memory use, so some older seeks may take longer.
+Restored checkpoints are checked against the recorded RAM hash; every frame run
+after a restore is verified as usual. Frames skipped by a checkpoint are not rerun
+or individually verified during that seek. Rewind may skip pictures while
+reconstructing, particularly at higher speeds.
+Before a recording exists, **P** remains a normal pause.
+Local/LAN multiplayer and free-camera pause behavior are unchanged.
 During a solo race, **F8** or **Replay** starts the instant replay. After a race,
-the same control plays it back; **Space** pauses and **Page Up / Page Down** seek
-one second. On a controller, **Share** toggles replay, and the touch controls or
-controller replay buttons pause and seek. Replay playback is silent and does not
+the same control plays it back. **Page Up / Page Down** still seek one second, and
+**R** toggles between **0.5x** and **1x**. On a controller, **Share** toggles
+replay. On Android, the on-screen stick acts as the D-pad during replay, **SHIFT+**
+pauses, **VIEW** changes camera, and **MENU > Resume** returns to live play.
+Playback starts at normal **1x** speed; reopening replay restores normal speed.
+Replay playback is silent and does not
 pause other players in a local or LAN multiplayer session.
+A replay banner stays visible throughout playback, including while paused or in settings,
+showing the playback state and speed. Replay controls and keyboard hints stay outside
+the settings menu. The banner disappears when replay closes.
+Replays pause at the end instead of returning to the race automatically. Seek
+backward to watch again, or use **P / F8**, **Share / Replay**, or Android
+**MENU > Resume** to return to the live race.
+During playback, the remappable **Camera** control (**C**, **Y / Triangle**, or Android
+**VIEW**) cycles the four replay views, including while paused. The selected view
+survives seeking; reopening replay restores the recorded camera. These are
+renderer-only car-following presets, with the nose and tires retained in cockpit views:
+recorded inputs, race simulation, and full-RAM integrity checks are unchanged.
+Geometry is limited to the recorded scene.
 External rear views swing around the car so it stays visible; the onboard view turns in place.
 Release the look-back control to return to the selected camera. The keyboard binding can
 be changed in Controls; the right stick's look-back axis is not remappable.

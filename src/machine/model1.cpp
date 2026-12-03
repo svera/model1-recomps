@@ -65,6 +65,7 @@ void model1::reset()
 	for (int buffer = 0; buffer < 2; buffer++) {
 		m_list_owner[buffer].clear();
 		m_list_rear_target[buffer].reset();
+		m_list_replay_camera_target[buffer].reset();
 		m_list_has_camera[buffer] = false;
 		m_list_visibility[buffer].clear();
 		m_list_visibility_frame[buffer] = ~0ull;
@@ -113,6 +114,12 @@ bool model1::save_simulation_state(simulation_state &saved, bool include_link) c
 	saved.ram_b = m_ram_b;
 	saved.display_list0 = m_display_list0_ram;
 	saved.display_list1 = m_display_list1_ram;
+	std::copy(std::begin(m_view->lightparams), std::end(m_view->lightparams), saved.render_lightparams.begin());
+	for (int buffer = 0; buffer < 2; buffer++) {
+		saved.render_owners[buffer] = m_list_owner[buffer];
+		saved.render_camera_follow[buffer] = m_list_camera_follow[buffer];
+		saved.render_camera_targets[buffer] = m_list_replay_camera_target[buffer];
+	}
 	saved.palette = m_paletteram16_ram;
 	saved.colour_xlat = m_color_xlat_ram;
 	saved.tile_memory = m_tiles.save_memory();
@@ -263,12 +270,15 @@ bool model1::load_simulation_state(const simulation_state &saved, bool include_l
 	m_glist = nullptr;
 	m_picture_buffer = 0;
 	m_tiles_updated = ~0ull;
+	std::copy(saved.render_lightparams.begin(), saved.render_lightparams.end(), std::begin(m_view->lightparams));
 	m_list_written[0] = m_list_written[1] = ~0ull;
 	m_list_extra[0].clear();
 	m_list_extra[1].clear();
 	for (int buffer = 0; buffer < 2; buffer++) {
-		m_list_owner[buffer].clear();
+		m_list_owner[buffer] = saved.render_owners[buffer];
+		m_list_camera_follow[buffer] = saved.render_camera_follow[buffer];
 		m_list_rear_target[buffer].reset();
+		m_list_replay_camera_target[buffer] = saved.render_camera_targets[buffer];
 		m_list_has_camera[buffer] = false;
 		m_list_visibility[buffer].clear();
 		m_list_visibility_frame[buffer] = ~0ull;
@@ -827,6 +837,26 @@ void model1::set_free_cam_pose(const free_cam_pose &pose)
 		m_free_cam_matrix[9 + row] = -m_free_cam_matrix[row * 3] * m_free_cam_pose.position[0]
 			- m_free_cam_matrix[row * 3 + 1] * m_free_cam_pose.position[1]
 			- m_free_cam_matrix[row * 3 + 2] * m_free_cam_pose.position[2];
+}
+
+bool model1::set_replay_camera(std::optional<replay_camera> camera)
+{
+	if (!m_regions.replay_presentation) {
+		fprintf(stderr, "Replay camera: overrides require an isolated playback machine\n");
+		return false;
+	}
+	if (camera) {
+		const auto &pose = camera->pose;
+		if (!std::all_of(std::begin(pose.position), std::end(pose.position), [](float v) { return std::isfinite(v); }) ||
+			!std::isfinite(pose.yaw) || !std::isfinite(pose.pitch)) {
+			fprintf(stderr, "Replay camera: non-finite pose\n");
+			return false;
+		}
+	}
+	m_replay_camera = std::move(camera);
+	m_replay_camera_active = false;
+	m_replay_camera_sky_shift = {};
+	return true;
 }
 
 void model1::resize_frame()
@@ -1674,6 +1704,10 @@ void model1::draw_tiles(bitmap_rgb32 &bitmap, const rectangle &cliprect, int lay
 	if (layer == 4 && (flags & segas24_tile::DRAW_OPAQUE)) {
 		smooth_sky_shift(sdx, sdy);
 		if (m_free_cam) sdx += m_free_cam_pose.yaw * (2048.0f / 6.283185307179586f);
+		if (m_replay_camera_active) {
+			sdx += m_replay_camera_sky_shift[0];
+			sdy += m_replay_camera_sky_shift[1];
+		}
 	}
 	// a hi-res sky draws over every row of this layer: nothing to draw beneath it
 	if (sky && m_sky_now) { draw_sky(bitmap, sdx, sdy); return; }
@@ -1765,6 +1799,7 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 	view_t *view = m_view.get();
 	view->ayyc = cos(view->ayy);
 	view->ayys = sin(view->ayy);
+	if (m_regions.replay_presentation) update_replay_camera();
 
 	if (m_tiles_updated != m_frame) {                // (once per game frame)
 		android_frame_trace decode("M1 tile decode");

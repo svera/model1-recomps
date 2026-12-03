@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <optional>
 #include <string>
@@ -291,3 +292,17 @@ private:
 		return b == SDL_GAMEPAD_BUTTON_INVALID ? PAD_NONE : int(b);
 	}
 };
+
+inline bool replay_camera_down(const control_profile &profile, const player_controls &controls,
+	SDL_Gamepad *pad, SDL_JoystickID touch_pad)
+{
+	const bool *keys = SDL_GetKeyboardState(nullptr);
+	for (int action = 0; action < C_COUNT; action++) {
+		if (!profile.visible(action) || std::strcmp(profile.name(action), "camera")) continue;
+		const SDL_Scancode key = controls.key[action];
+		const int button = pad && touch_pad && SDL_GetGamepadID(pad) == touch_pad
+			? profile.pad[action] : controls.pad[action];
+		return (key != SDL_SCANCODE_UNKNOWN && keys[key]) || (pad && player_controls::pad_down(pad, button));
+	}
+	return false;
+}
