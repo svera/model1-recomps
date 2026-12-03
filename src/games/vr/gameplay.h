@@ -8,6 +8,7 @@ struct gameplay_state : game::gameplay_state
 {
 	bool extended_draw_distance = true;
 	bool lod = false;
+	bool player_model_rivals = false;
 	bool scenery_pending = false;
 	bool attract_rank_pending = false;
 	bool standalone_car_color = false;
@@ -31,6 +32,7 @@ bool water_surface(uint32_t object, uint16_t pen, const std::array<float, 3> &no
 bool car_paint(uint16_t pen, uint16_t body_paint, bool rival_body = false);
 void set_extended_draw_distance(model1 &machine, bool extended);
 void set_lod(model1 &machine, bool enabled);
+void set_player_model_rivals(model1 &machine, bool enabled);
 float lod_distance(bool enabled, uint32_t caller, float distance);
 // The visibility gate (FFxxxx) and mask of an animated prop's handler, or 0 if it has none.
 uint32_t animated_prop_gate(uint32_t handler);

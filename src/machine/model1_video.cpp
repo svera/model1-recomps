@@ -1685,6 +1685,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	rear = rear && !foreground;
 	if (rear && m_gameplay.rear_view_model)
 		m_gameplay.rear_view_model(owner, tex_adr, poly_adr, size);
+	if (m_gameplay.object_model) m_gameplay.object_model(owner, tex_adr, poly_adr, size);
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
 	auto *counts = m_probing ? nullptr : benchmark_geometry;
 	if (counts) ++counts->objects;

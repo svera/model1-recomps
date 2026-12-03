@@ -1560,6 +1560,54 @@ struct model1_video_test
 		m.write32(0x501320, 0x400d00);
 		const auto *words = reinterpret_cast<const uint32_t *>(m.m_regions.polygons.data());
 		const auto *geometry = reinterpret_cast<const float *>(m.m_regions.polygons.data());
+		game::vr::set_player_model_rivals(m, true);
+		int multicolour_bodies = 0;
+		for (int row = 1; row < 16; row++)
+			for (int field : {0, 4, 12}) {
+				const uint32_t descriptor = m.read32(0xfcd395 + row * 32 + field);
+				const uint32_t target = m.read32(0xfcd195 + 5 * 32 + (field == 12 ? 12 : 4));
+				const uint32_t near = m.read32(0xfcd395 + row * 32 + 4);
+				const uint32_t source_polygon = m.read32(near);
+				uint32_t source_texture = m.read32(near + 4);
+				std::set<uint16_t> source_pens, imported_pens;
+				for (uint32_t face = 0; ; face++) {
+					const uint32_t flags = words[source_polygon + 6 + face * 10];
+					if (!(flags & 3)) break;
+					if (flags & 0x1000) source_texture++;
+					const uint16_t pen = m.texture_word(source_texture - 0x40000) & 0x3ff;
+					if (((flags >> 8) & 3) && !(flags & 0x2000) && game::vr::car_paint(pen, 0xffff, true))
+						source_pens.insert(pen);
+				}
+				uint32_t texture = m.read32(descriptor + 4), polygon = m.read32(descriptor), size = 5500;
+				const uint32_t owner = 0x400d00 + row * 0x280;
+				m.m_gameplay.object_model(owner, texture, polygon, size);
+				assert(polygon == m.read32(target) && texture == m.read32(target + 4) && size == 0);
+				const auto effect = m.m_gameplay.object(owner, texture, polygon, size, geometry);
+				assert(effect.surface);
+				int remapped_faces = 0;
+				for (uint32_t face = 0; ; face++) {
+					const uint32_t flags = words[polygon + 6 + face * 10];
+					if (!(flags & 3)) break;
+					if (flags & 0x1000) texture++;
+					const uint16_t pen = m.texture_word(texture - 0x40000) & 0x3ff;
+					game::surface_effects surface{uint16_t(0xa000 | pen)};
+					effect.surface(face, flags, {0, -1, 0}, true, surface);
+					if (!((flags >> 8) & 3) || (flags & 0x2000) ||
+						(pen != 0x1e6 && pen != 0x13 && pen != 0x1f)) {
+						assert(surface.material == (0xa000 | pen));
+						continue;
+					}
+					assert((surface.material & 0xfc00) == 0xa000);
+					assert(source_pens.contains(surface.material & 0x3ff));
+					assert(surface.reflection == game::reflection_surface::paint);
+					imported_pens.insert(surface.material & 0x3ff);
+					remapped_faces++;
+				}
+				assert(remapped_faces > 0);
+				if (imported_pens.size() > 2) multicolour_bodies++;
+			}
+		assert(multicolour_bodies > 0);
+		game::vr::set_player_model_rivals(m, false);
 		int sky_blue_paint = 0, sky_blue_accent = 0, sky_blue_chassis = 0;
 		int black_paint = 0, black_chassis = 0;
 		for (int color = 0; color < 8; color++) {

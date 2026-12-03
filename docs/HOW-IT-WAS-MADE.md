@@ -2263,6 +2263,25 @@ more detailed cars could consume the arcade budget before scenery or other cars 
 The renderer-only full-course supplement follows the same budget policy to avoid duplicates.
 Changes apply to newly built lists without a restart.
 
+### Rival cars
+
+Display > Quality > Rival cars defaults to Arcade and persists as `rival_cars = arcade|player`. Player
+substitutes, at draw time only, the player's detailed body for a rival's near bodies (`FCD395` row
+fields 0 and 4 → `FCD195` field 4) and the player's far body for its far body (field 12).
+Both use player livery 5 as a template, whose paint pens (`1E6`/`13`/`1F`) are distinct from
+the chassis. Each painted face's centre is matched to the nearest painted surface in the rival's
+original near body, preferring similarly oriented normals (dot product at least 0.25). Distance
+is measured to the surface's two triangles, not just its centre. If no similarly oriented surface
+exists, the closest painted surface of any orientation is used. Chassis faces are excluded.
+The per-face mapping is cached by source/target descriptor pair and retains texture RAM indices,
+so subsequent material uploads still apply. The surface hook copies the original rival material's
+exact palette index while retaining the target face's lighting flags and reflection classification.
+This transfers multiple paint colours and their approximate locations, but differing geometry
+and face sizes mean the original colour boundaries cannot be reproduced exactly.
+Only AI car records are affected; no RAM, ROM, display list
+or collision state changes, so replays and Live Monitor synchronization are unaffected. The rival
+table's other models (wheels, shadow) are unchanged.
+
 `make test-vr-gameplay` covers defaults, toggling, reset retention, scoped distance/budget reads,
 and scenery coverage under both budget policies. With local ROMs,
 `build/bin/vr_gameplay_test build/vr --lod` (or `--lod-native`) compares rendered detail while
