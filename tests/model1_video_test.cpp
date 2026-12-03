@@ -191,6 +191,8 @@ struct model1_video_test
 				assert(rt.triangles[rt.batches[0].triangle_base].source == 3);
 				assert(rt.triangles[rt.batches[1].triangle_base].source == 4);
 				assert(rt.batches[0].light[1] != rt.batches[1].light[1]);
+				assert(rt.batches[0].local_light_count == 1 && rt.batches[0].local_lights[0].source == 3);
+				assert(rt.batches[1].local_light_count == 0);
 				return false;
 			}
 		} gpu;
@@ -231,9 +233,14 @@ struct model1_video_test
 		m.gpu3d_begin(bitmap);
 		for (uint32_t source : {3u, 4u}) {
 			m.m_rt_triangles = {{{0, -6, 5}, {6, -6, 5}, {6, 6, 5}, source}};
+			if (source == 3) {
+				m.m_rt_triangles[0].emissive = true;
+				m.m_rt_triangles.push_back({{0, -6, 5}, {6, 6, 5}, {0, 6, 5}, source, 0, false, false, true});
+			}
 			m.m_quadind[0] = &q;
 			m.m_quadind[1] = &negative;
 			m.record_quads(m.m_view.get(), source == 3 ? 2 : 1);
+			assert(model1_raytrace::local_lights(m.m_rec_batches.back().rt_triangles).size() == (source == 3 ? 1u : 0u));
 			m.next_batch();
 			m.m_view->light = {0, 1, 1};
 		}
@@ -695,6 +702,13 @@ struct model1_video_test
 		assert(second_receiver.sample(0, 0, [&] { ++shadow_rays; return true; }));
 		assert(second_receiver.sample(1, 1, [&] { ++shadow_rays; return false; }));
 		assert(shadow_rays == 5);
+		model1_raytrace::half_light_cache light_cache(5);
+		int light_samples = 0;
+		const auto light_trace = [&] { return float(++light_samples); };
+		assert(light_cache.sample(0, 0, light_trace) == 1);
+		assert(light_cache.sample(1, 1, light_trace) == 1);
+		assert(light_cache.sample(2, 1, light_trace) == 2);
+		assert(light_cache.sample(0, 2, light_trace) == 3);
 	}
 
 	static void raytrace_render()
@@ -764,6 +778,94 @@ struct model1_video_test
 		assert(model1_raytrace::bvh(m.m_rt_triangles).occluded({26, 0, 4}, {0, 0, 1}, UINT32_MAX));
 		m.next_batch();
 		assert(m.m_rt_triangles.empty());
+	}
+
+	static void raytrace_tunnel_lights()
+	{
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		regions.polygons.resize(sizeof(uint32_t));
+		model1 m(std::move(regions));
+		const float *rom = reinterpret_cast<const float *>(m.polygon_rom().data());
+		const auto emissive = [&](uint32_t model, uint32_t owner, uint16_t pen, bool collect, const float *data) {
+			auto effect = game::vr::video_effects(m, owner, model, data);
+			game::surface_effects surface{pen};
+			effect.surface(0, 0, {0, 0, -1}, collect, surface);
+			return surface.emissive;
+		};
+		for (bool shadows : {false, true}) for (bool reflections : {false, true}) {
+			m.set_raytrace_shadows(shadows);
+			m.set_raytrace_reflections(reflections);
+			for (uint32_t model : {0xa41d3u, 0xa4a12u, 0xa7be5u, 0xa9b08u})
+				assert(emissive(model, 1, 0x363, true, rom) == (shadows && reflections));
+		}
+		assert(!emissive(0xa41d3, 1, 0x363, false, rom));
+		assert(!emissive(0xa41d3, 0x400d00, 0x363, true, rom));
+		assert(!emissive(0xa41d3, 1, 0x362, true, rom));
+		assert(!emissive(0xa41d4, 1, 0x363, true, rom));
+		float ram = 0;
+		assert(!emissive(0xa41d3, 1, 0x363, true, &ram));
+
+		using namespace model1_raytrace;
+		std::vector<triangle> fixtures{
+			{{-1, -1, 6}, {1, -1, 6}, {1, 1, 6}, 2, 0, false, false, true},
+			{{-1, -1, 6}, {1, 1, 6}, {-1, 1, 6}, 2, 0, false, false, true}
+		};
+		auto lights = local_lights(fixtures);
+		assert(lights.size() == 1 && lights[0].source == 2);
+		assert(std::abs(lights[0].position.x) < 1e-6f && std::abs(lights[0].position.y) < 1e-6f);
+		assert(std::abs(lights[0].position.z - 6.15f) < 1e-5f);
+		auto invalid = fixtures;
+		invalid[1].source = 3;
+		assert(local_lights(invalid).empty());
+		invalid = fixtures;
+		invalid[0].b = invalid[0].a;
+		assert(local_lights(invalid).empty());
+		const auto pair_template = fixtures;
+		for (uint32_t i = 0; i < 70; i++) {
+			auto pair = pair_template;
+			for (auto &t : pair) {
+				t.a.x += float(i + 1); t.b.x += float(i + 1); t.c.x += float(i + 1);
+				t.source = i + 3;
+			}
+			fixtures.insert(fixtures.end(), pair.begin(), pair.end());
+		}
+		auto capped = local_lights(fixtures);
+		assert(capped.size() == max_local_lights);
+		for (const auto &light : capped) assert(light.source <= 65);
+
+		const std::array<glm::vec3, 4> points{{{-1, -1, 10}, {1, -1, 10}, {1, 1, 10}, {-1, 1, 10}}};
+		const std::array<glm::vec2, 4> screen{{{0, 0}, {10, 0}, {10, 10}, {0, 10}}};
+		receiver r(points, screen, {0, 0, 1}, 1);
+		assert(!r.gpu_data(0, RT_SHADOW).faces[0].inverse_area);
+		assert(r.gpu_data(0, RT_SHADOW, true).faces[0].inverse_area);
+		const std::vector<triangle> empty;
+		const bvh clear(empty);
+		const float near = r.local_illumination(clear, lights, 5, 5);
+		assert(near > 0);
+		auto far = lights;
+		far[0].position.z = 1;
+		assert(r.local_illumination(clear, far, 5, 5) > 0);
+		assert(r.local_illumination(clear, far, 5, 5) < near);
+		far[0].position.z = -7;
+		assert(r.local_illumination(clear, far, 5, 5) == 0);
+		far[0] = lights[0];
+		far[0].source = 1;
+		assert(r.local_illumination(clear, far, 5, 5) == 0);
+		far[0].source = 2;
+		far[0].position.z = 12;
+		assert(r.local_illumination(clear, far, 5, 5) == 0);
+		const auto blocker = [](float z, uint32_t source) {
+			return triangle{{-2, -2, z}, {2, -2, z}, {0, 2, z}, source};
+		};
+		const std::array before{blocker(8, 3)};
+		const std::array behind{blocker(4, 3)};
+		const std::array self{blocker(8, 1)};
+		assert(r.local_illumination(bvh(before), lights, 5, 5) == 0);
+		assert(r.local_illumination(bvh(behind), lights, 5, 5) == near);
+		assert(r.local_illumination(bvh(self), lights, 5, 5) == near);
+		assert(local_light_color(0x102030, 0) == 0x102030);
+		assert(local_light_color(0x102030, 1) == 0x747238);
 	}
 
 	static void raytrace_vr_surfaces()
@@ -1391,14 +1493,17 @@ struct model1_video_test
 		}
 		m.set_raytrace_shadows(false);
 		m.set_raytrace_reflections(true);
-		const uint32_t body = m.read32(0xfcd195 + 16);
+		const uint32_t body = m.read32(0xfcd195 + 4);
 		const uint32_t texture = m.read32(body + 4), polygon = m.read32(body);
 		const uint32_t faces = m.read32(body + 8);
 		std::fill_n(m.m_tgp_ram.get() + texture - 0x40000, faces, 0x0dd);
-		m.m_tgp_ram[texture - 0x40000 + 1] = 0x1b0;
+		// Player paint is identified from the corresponding red-reference faces.
+		m.m_tgp_ram[texture - 0x40000 + 1] = 0x02;
 		assert(draw(texture, polygon, true, 0x400d00) > 0);
 		assert(std::any_of(m.m_quaddb.get(), m.m_quadpt,
 			[](const auto &q) { return q.rt_reflection == RT_CAR; }));
+		assert(std::any_of(m.m_quaddb.get(), m.m_quadpt,
+			[](const auto &q) { return q.rt_reflection == 0; }));
 		m.m_gameplay.object = {};
 		assert(draw(texture, polygon, true, 0x400d00) > 0);
 		assert(std::none_of(m.m_quaddb.get(), m.m_quadpt,
@@ -7220,6 +7325,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (argc > 1 && std::string(argv[1]) == "--raytrace-surfaces") {
+		model1_video_test::raytrace_tunnel_lights();
 		model1_video_test::raytrace_vr_surfaces();
 		puts("Ray-tracing surface policy tests passed");
 		return 0;

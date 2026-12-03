@@ -110,6 +110,15 @@ only applies the generic `object_effects::surface` result, preserving the flat-d
 when biasing a drawn face. RT availability is a `video_traits` capability, enabled only by VR.
 `build/bin/model1_video_test --raytrace-surfaces` checks surface exclusion without pixel comparisons.
 
+With both ray-traced shadows and reflections enabled, the Medium tunnel's yellow
+fixtures (material `0x363` in four track models) become local lights. The renderer
+derives light positions from their submitted quads, retains up to 64 per viewport
+batch, and traces distance-limited visibility rays with a 16-unit falloff. CPU,
+SDL_GPU and Metal apply the same yellow contribution to visible surfaces and cars;
+Half quality reuses local-light samples alongside shadow samples. Lights and blockers
+must be submitted in the same viewport batch. Turning ray tracing off preserves the
+previous tunnel appearance.
+
 Tile-cache reuse is selected by each game's `tile_cache` callback: VR and SWA use revisions,
 SWA ignores palette changes for its disabled layer 6, and Wing War keeps its cross-map starfield
 and narrow scenes on per-frame redraws. VR's partial-HUD and row-span clearing optimizations,
@@ -224,16 +233,18 @@ of 9.991/12.449 and 10.025/12.835 ms before this change, versus 8.242/10.140
 and 8.138/10.361 ms after. These short runs include CPU work and exclude desktop
 presentation; the result is scene- and hardware-dependent.
 
-In the desktop game, set **Display > Quality > Ray-traced shadows** to Half or
-Full to enable it (Off by default). The setting is saved and shared between local
+In the desktop game, set **Display > Quality > Ray tracing** to Half or
+Full to enable shadows, reflections and tunnel lighting (Off by default). The setting is saved and shared between local
 cabinets. It uses the GPU when the selected 3D renderer supports it. The environment variables
 `M1_RT_SHADOWS=1` and `M1_RT_GPU=1` remain available for headless tools; a saved
 desktop setting takes precedence.
+Older settings migrate to Off if both effects were off; otherwise both are enabled,
+using Half if either previously enabled effect used Half, and Full otherwise.
 
 Half reuses one
 shadow sample within a 2x2 pixel block of a single visible polygon, tracing
 different polygon owners separately at boundaries. Shadows may look blockier or
-lose small details; reflection resolution remains independent. CPU fallback
+lose small details. CPU fallback
 reuses samples per polygon and raster worker, including overdraw, so worker
 boundaries can require extra rays. The setting is saved and shared between local
 cabinets. GPU pass overhead can outweigh the savings in some scenes. For headless
@@ -272,9 +283,8 @@ run here; appearance and performance are not established for every scene or plat
 
 ## Virtua Racing ray-traced reflections
 
-**Display > Quality > Ray-traced reflections** is a separate, Off-by-default
-experiment with Half and Full options, saved and shared between local cabinets.
-It can be enabled independently of traced shadows. In headless Virtua Racing tools, use `M1_RT_REFLECTIONS=1`;
+Reflections use the shared **Display > Quality > Ray tracing** setting.
+In headless Virtua Racing tools, use `M1_RT_REFLECTIONS=1`;
 `M1_RT_GPU=1` selects GPU tracing, otherwise the CPU is used. A saved desktop
 setting takes precedence. If the selected GPU backend cannot trace, the CPU fallback
 can be very slow.
@@ -282,8 +292,7 @@ can be very slow.
 Half reuses one
 reflection sample within each 2x2 pixel block of a single visible polygon, while
 different polygon owners at a block boundary are traced separately. It can reduce
-reflection detail and produce blockiness, without changing the shadow resolution
-setting. CPU fallback reuses samples per polygon and raster worker, including
+reflection detail and produce blockiness. CPU fallback reuses samples per polygon and raster worker, including
 overdraw; worker boundaries can require extra rays. GPU pass overhead and small
 or fragmented reflective surfaces can limit or outweigh the benefit. The setting
 is saved and shared between local cabinets. For headless `model1run` tests,
