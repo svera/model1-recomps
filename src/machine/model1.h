@@ -873,6 +873,8 @@ public:
 	bool rt_reflections_half() const { return m_rt_reflections_half; }
 	void set_raytrace_shadows_half(bool half) { m_rt_shadows_half = half; }
 	bool rt_shadows_half() const { return m_rt_shadows_half; }
+	// Copy presentation settings and the borrowed GPU backend, not simulation state or GPU targets.
+	bool sync_replay_render_settings(const model1 &source);
 	// The host's renderer is on the 3D's GPU device (SDL's "gpu" renderer): pictures put together in
 	// parts have their 3D drawn straight into its textures (gpu_parts::d3_target), not into frame().
 	void set_gpu3d_target(bool on) { m_g3_target = on; }

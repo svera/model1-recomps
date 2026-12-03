@@ -434,6 +434,20 @@ inline std::string set_direction(race_player &player, playback_clock &clock, boo
 	return {};
 }
 
+inline std::string advance_seek(race_player &player, model1 &machine, size_t budget)
+{
+	const size_t remaining = player.target() - player.position();
+	if (remaining > 2) {
+		machine.set_drawing(false);
+		const auto error = player.advance(std::min(remaining - 2, budget));
+		machine.set_drawing(true);
+		if (!error.empty()) return error;
+	}
+	if (player.target() - player.position() <= 2)
+		return player.advance(std::min<size_t>(2, budget));
+	return {};
+}
+
 inline std::string rewind(race_player &player, model1 &machine, playback_clock &clock, bool &paused)
 {
 	if (!player.seeking() && clock.due()) {
@@ -448,15 +462,7 @@ inline std::string rewind(race_player &player, model1 &machine, playback_clock &
 		if (!player.seeking() && player.position() == 0) machine.redraw();
 	}
 	if (player.seeking()) {
-		const size_t remaining = player.target() - player.position();
-		if (remaining > 2) {
-			machine.set_drawing(false);
-			const auto error = player.advance(std::min<size_t>(remaining - 2, 300));
-			machine.set_drawing(true);
-			if (!error.empty()) return error;
-		}
-		if (player.target() - player.position() <= 2)
-			if (const auto error = player.advance(2); !error.empty()) return error;
+		if (const auto error = advance_seek(player, machine, 300); !error.empty()) return error;
 	}
 	if (!player.seeking() && player.position() == 0) paused = true;
 	return {};

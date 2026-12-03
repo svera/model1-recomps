@@ -35,6 +35,24 @@ constexpr int GEOMETRY_POINTS = GEOMETRY_QUADS * 2;
 thread_local int model1::s_cur_quad = 0;
 thread_local bool model1::s_cur_mshadow = false;
 
+bool model1::sync_replay_render_settings(const model1 &source)
+{
+	const bool changed = m_rt_shadows_setting != source.m_rt_shadows_setting ||
+		m_rt_reflections_setting != source.m_rt_reflections_setting ||
+		m_rt_shadows_half != source.m_rt_shadows_half ||
+		m_rt_reflections_half != source.m_rt_reflections_half ||
+		m_gpu3d != source.m_gpu3d || m_gpu3d_on != source.m_gpu3d_on;
+	m_rt_shadows_setting = source.m_rt_shadows_setting;
+	m_rt_reflections_setting = source.m_rt_reflections_setting;
+	m_rt_shadows_half = source.m_rt_shadows_half;
+	m_rt_reflections_half = source.m_rt_reflections_half;
+	m_gpu3d = source.m_gpu3d;
+	m_gpu3d_on = source.m_gpu3d_on;
+	m_gpu3d_chosen = source.m_gpu3d_chosen;
+	m_g3_target = false;
+	return changed;
+}
+
 bool model1::rt_shadows_enabled() const
 {
 	static const bool enabled = [] {

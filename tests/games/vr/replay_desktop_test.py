@@ -120,7 +120,21 @@ for first, last, speed in [(timed[0], timed[1], 0.25), (timed[2], timed[3], 4)]:
     assert 0.65 * expected <= first[0] - last[0] <= 1.35 * expected, log
 assert all(frame == live[0][1] for _, frame in live), log
 
+quality_down = ",".join(f"{6600 + 100 * i}:down" for i in range(5 + (os.name == "nt")))
+samples, live, log = run_session(
+    "3500:p,6000:status,6100:escape,6200:down,6300:return,6400:down,6500:return,"
+    f"{quality_down},7300:right,11000:status,11100:right,15000:status,"
+    "15100:right,19000:status,19500:close")
+settings = re.findall(
+    r"replay raytracing shadows=(\d) reflections=(\d) shadow_half=(\d) reflection_half=(\d) gpu=(\d)",
+    log)
+assert [entry[:4] for entry in settings] == [
+    ("0", "0", "0", "0"), ("1", "1", "1", "1"),
+    ("1", "1", "0", "0"), ("0", "0", "0", "0")], log
+assert len(samples) == 4 and all(frame == live[0][1] for _, frame in live), log
+
 print("Instant replay: holds at end, seeks and plays again; live race resumes only on explicit exit")
 print("Pause replay: latest frame, seek/play and settings with live race frozen; P and menu Resume return live")
 print("Pause without recording: normal pause/resume and settings Resume preserved")
 print("Replay: cursor keys and d-pad rewind, forward, jump to ends and select 0.25x-4x speed")
+print("Replay: ray-tracing quality changes apply while paused in settings")

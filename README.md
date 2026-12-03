@@ -172,7 +172,8 @@ During playback, the remappable **Camera** control (**C**, **Y / Triangle**, or 
 survives seeking; reopening replay restores the recorded camera. These are
 renderer-only car-following presets, with the nose and tires retained in cockpit views:
 recorded inputs, race simulation, and full-RAM integrity checks are unchanged.
-Geometry is limited to the recorded scene.
+Geometry is limited to the recorded scene. Replay uses the current ray-tracing
+quality and 3D renderer settings, including changes made while paused.
 External rear views swing around the car so it stays visible; the onboard view turns in place.
 Release the look-back control to return to the selected camera. The keyboard binding can
 be changed in Controls; the right stick's look-back axis is not remappable.
