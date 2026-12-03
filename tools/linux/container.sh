@@ -38,7 +38,7 @@ MAKE_DEPS=(SDL_CFLAGS="-I$PWD/$D/sdl/include"
 
 for G in $GAMES; do
 	release_game $G
-	DIR=$FILE BINARY=$G TAR=${FILE}Recomp-linux.tar.gz
+	DIR=$FILE BINARY=$G TAR=${RELEASE_NAME}-linux.tar.gz
 	W=$D/$G
 	mkdir -p "$W"
 	# an object whose dependency list names another path (built in a folder since moved) isn't
@@ -72,8 +72,8 @@ for G in $GAMES; do
 		F=$W/$DIR-fast
 		rm -rf "$F" && cp -R "$P" "$F"
 		cp $W/bin-fast/$PROG "$F/$BINARY" && strip "$F/$BINARY"
-		tar czf $W/${FILE}Recomp-linux-fast.tar.gz -C $W $DIR-fast
-		ls -la $W/${FILE}Recomp-linux-fast.tar.gz
+		tar czf $W/${RELEASE_NAME}-linux-fast.tar.gz -C $W $DIR-fast
+		ls -la $W/${RELEASE_NAME}-linux-fast.tar.gz
 	fi
 	ls -la "$P" $W/$TAR
 done

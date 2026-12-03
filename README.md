@@ -53,7 +53,7 @@ if play feels slow, lower the render scale or frame rate.
 
 Each game's section below lists what is specific to that game.
 
-<h2 align="center" id="virtua-racing">Virtua Racing Recomp</h2>
+<h2 align="center" id="virtua-racing">Virtua Racing Refueled</h2>
 
 <p align="center">
   <img src="assets/games/vr/screenshots/bay-bridge.png" alt="Racing on Bay Bridge in widescreen" width="900">
@@ -99,7 +99,7 @@ the game; switching layouts does not. Enabling it may reduce performance.
 **Known limitation:** with arcade detail enabled, Virt McPolygon can intermittently
 disappear in the Live Monitor, as in the original.
 
-**macOS:** open **Virtua Racing Recomp.app**. If macOS blocks it, allow it through
+**macOS:** open **Virtua Racing Refueled.app**. If macOS blocks it, allow it through
 **System Settings > Privacy & Security**.
 
 **Windows:** run the included executable. Windows may show a SmartScreen warning for preview builds.

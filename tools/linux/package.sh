@@ -2,8 +2,8 @@
 # Builds the x86-64 Linux package (the Steam Deck's SteamOS included) in Valve's Steam Runtime 3 "sniper"
 # SDK container, so the binary runs against the libraries every Steam install has.
 #
-#   tools/linux/package.sh [game ...]   ->  build/linux/<game>/<FILE>Recomp-linux.tar.gz
-#                                           (VirtuaRacingRecomp-linux.tar.gz)
+#   tools/linux/package.sh [game ...]   ->  build/linux/<game>/<RELEASE_NAME>-linux.tar.gz
+#                                           (VirtuaRacingRefueled-linux.tar.gz)
 #
 # With no game named, every game enabled in tools/release/games.sh is built (currently VR, SWA and Wing War; settings:
 # tools/games/<game>/release/game.sh).
