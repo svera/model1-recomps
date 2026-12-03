@@ -716,6 +716,7 @@ std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t recor
 		m.rotate_z(angle(0x2e));
 		m.scale(2);
 		draw(m, machine.read32(record + 0x18), 0);
+		objects.back().light = std::array<float, 3>{0, 0, 1};
 		break;
 	}
 	case 0xffd76b: {   // ride (FFD7D7): its arm swings from a table, stepped before the draw

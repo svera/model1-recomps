@@ -62,9 +62,11 @@ itself. The game's light vector points down in the racing scene, so the visibili
 ray uses its opposite, rotated into the same camera space as the triangles. An
 occluded pixel is darkened while the existing polygon order remains in place.
 
-The car's original stippled shadow is a separate model at polygon address `12a822`.
-Its moiré faces are omitted in the ray-traced world pass, avoiding a second shadow
-under each car; other moiré faces remain. White road paint is part of the track mesh,
+The car's original stippled shadows are separate models at polygon addresses `12a822`
+(racing) and `12a927` (pit start). Their moiré faces are omitted in the ray-traced
+world pass, avoiding a second shadow under each car; other moiré faces remain.
+`build/bin/model1_video_test --raytrace-pit-shadow-rom build/vr` checks the pit-start
+model submitted by the game. White road paint is part of the track mesh,
 not a separate object: the three courses use palette entries `243`, `2b0` and `344`,
 with Beginner also using white-line variants `24e` and `24f`, and `23d` on its bridges.
 Their skid marks are also track-mesh faces, using entries `28c`–`28f`, `2b2`–`2b3`
@@ -2118,7 +2120,7 @@ so at `FF7DC5` the update's list is complete. At the first static-scenery matrix
 draws each culled prop from its record as host-only metadata, as it does for barriers and boards.
 It follows the handler's TGP commands (translate, scale and the rotations about X, Y and Z), its
 model and animation tables, the rides' fixed positions and the scene-enable byte at `501A35`.
-A prop that the CPU drew is not drawn again. Banner copies also use the camera-facing light
+A prop that the CPU drew is not drawn again. Banner and arrow-board copies also use the camera-facing light
 `(0, 0, 1)` used by their arcade draw, rather than inheriting the scenery matrix's light;
 otherwise their shading changes abruptly at the visibility boundary. This only changes polygon
 shading, not the scene's ray-traced light or shadow casters. Tall palm copies, including the
@@ -2191,6 +2193,8 @@ ownership. This handler has no collision queries. `build/bin/model1_video_test b
 checks 6,000 frames including a Beginner race on both backends, with smoothing and LOD alternated.
 It verifies the board gates, the renderer's copies of the culled boards, visible distant boards
 in active-race pixel samples, and unchanged simulation at matched updates.
+`build/bin/model1_video_test build/vr --arrow-copy-lighting-rom` checks original and copied
+board lighting in a Beginner race, with and without smooth motion.
 Breakable boards keep their original gate at `FFCC8C`: it freezes impact detection, motion,
 breakage and sound together outside the arcade mask. Full draws their meshes through the
 host-only scenery supplement at every distance, using each board's saved translation, three rotations and
