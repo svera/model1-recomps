@@ -294,6 +294,13 @@ int main()
 					"half local-light intensity");
 			}
 		}
+		batches[0].local_lights[0].intensity = 0.25f;
+		for (uint32_t mode : {2u, 3u}) {
+			const auto dimmed = run_samples(mode);
+			const float falloff = 1.0f - 0.998f / 16.0f;
+			require(std::abs(std::bit_cast<float>(dimmed[n + 2 * 5 + 1]) - 0.5f * falloff * falloff) < 1e-4f,
+				"half local-light per-source intensity");
+		}
 		batches[0].local_lights[0].position[2] = 4;
 		const auto blocked = run_samples(3);
 		require((blocked[n + 2 * 5] & 0x08000000u) != 0 &&

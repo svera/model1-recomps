@@ -156,7 +156,7 @@ struct rt_face {
 struct rt_receiver { rt_face faces[2]; uint source, batch, flags; packed_float3 reflection_normal; };
 struct rt_node { packed_float3 minimum, maximum; uint first, count, left, right; };
 struct rt_triangle { packed_float3 a, b, c; uint source, colour; };
-struct rt_local_light { packed_float3 position; uint source; };
+struct rt_local_light { packed_float3 position; uint source; float intensity; };
 struct rt_batch { packed_float3 light; uint node_base, triangle_base, node_count, local_light_count; rt_local_light local_lights[64]; };
 
 bool rt_box(float3 origin, float3 direction, float3 inverse, const device rt_node &n, float far_t, thread float &near_t)
@@ -317,7 +317,7 @@ uint rt_colour(uint colour, float2 pixel, const device rt_receiver &receiver, co
 				const float cosine = dot(normal, direction);
 				if (cosine <= 0 || rt_occluded(start, direction, distance, batch, receiver.source, nodes, triangles)) continue;
 				const float falloff = 1.0f - distance / 16.0f;
-				illumination += 2.0f * cosine * falloff * falloff;
+				illumination += light.intensity * 2.0f * cosine * falloff * falloff;
 			}
 			lighting_done = true;
 		}
@@ -435,7 +435,7 @@ kernel void k_rt_pixels(uint2 g [[thread_position_in_grid]], constant uint4 &k [
 struct mpoly { float x[4], y[4]; int32_t cx0, cx1, cy0, cy1, y0, rows; uint32_t span0, colour, flags, batch; };
 static_assert(sizeof(mpoly) == sizeof(gpu3d_poly), "gpu3d_poly is the shader's poly");
 static_assert(sizeof(gpu3d_rt_face) == 76 && sizeof(gpu3d_rt_receiver) == 176 &&
-	sizeof(gpu3d_rt_node) == 40 && sizeof(gpu3d_rt_triangle) == 44 && sizeof(gpu3d_rt_batch) == 1052);
+	sizeof(gpu3d_rt_node) == 40 && sizeof(gpu3d_rt_triangle) == 44 && sizeof(gpu3d_rt_batch) == 1308);
 
 class gpu3d_metal final : public gpu3d
 {

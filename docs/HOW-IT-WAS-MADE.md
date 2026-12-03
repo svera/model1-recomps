@@ -119,6 +119,20 @@ Half quality reuses local-light samples alongside shadow samples. Lights and blo
 must be submitted in the same viewport batch. Turning ray tracing off preserves the
 previous tunnel appearance.
 
+The cars' yellow sparks use 31 nonempty models from `280019` to `28e097`
+(material `127`); `280004` is the empty frame and emits no light. The separate
+orange/red backfire animation uses 16 models from `241664` to `24a313`, each with
+120 individual triangular particles. With ray tracing enabled, each submitted
+car-owned cloud contributes one local light at the particles' average position,
+rather than one light per triangle. This bounds its cost and leaves room for other
+lights in the viewport. The spark geometry and its normal rendering are unchanged.
+Yellow sparks contribute one quarter of the tunnel/backfire light intensity, keeping
+their spill visible without washing out the road and car. This per-source intensity
+is applied on CPU, SDL_GPU and Metal, at both Half and Full quality.
+`build/bin/model1_video_test build/vr --spark-lighting-rom` checks both model
+sets against actual attract-mode and scripted game submissions without comparing
+rendered pixels.
+
 Tile-cache reuse is selected by each game's `tile_cache` callback: VR and SWA use revisions,
 SWA ignores palette changes for its disabled layer 6, and Wing War keeps its cross-map starfield
 and narrow scenes on per-frame redraws. VR's partial-HUD and row-span clearing optimizations,
@@ -2104,7 +2118,13 @@ so at `FF7DC5` the update's list is complete. At the first static-scenery matrix
 draws each culled prop from its record as host-only metadata, as it does for barriers and boards.
 It follows the handler's TGP commands (translate, scale and the rotations about X, Y and Z), its
 model and animation tables, the rides' fixed positions and the scene-enable byte at `501A35`.
-A prop that the CPU drew is not drawn again.
+A prop that the CPU drew is not drawn again. Banner copies also use the camera-facing light
+`(0, 0, 1)` used by their arcade draw, rather than inheriting the scenery matrix's light;
+otherwise their shading changes abruptly at the visibility boundary. This only changes polygon
+shading, not the scene's ray-traced light or shadow casters. Tall palm copies, including the
+trunk and falling fronds of a struck palm, instead use the light in their record's viewport
+descriptor, as their arcade draw does. Smooth motion interpolates between the previous and current
+copy lights; short palms keep their existing scenery lighting.
 
 **A far prop does not move.** Its handler does not run, so its animation does not advance: a far
 windmill, palm, banner, flag, sailboat fleet or ride stays in its last pose. It moves again when

@@ -49,6 +49,11 @@ object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, 
 		(polygon - 0x180004) % 0x58d == 0) ||
 		(polygon >= 0x18b1a4 && polygon <= 0x1b45f1 && (polygon - 0x18b1a4) % 0x533 == 0);
 	const bool car_owner = car_group(owner) != 0;
+	const bool backfire = car_owner && polygon >= 0x241664 && polygon <= 0x24a313 &&
+		(polygon - 0x241664) % 0x961 == 0;
+	const bool sparks = car_owner && (polygon == 0x280019 || polygon == 0x280402 ||
+		(polygon >= 0x2809df && polygon <= 0x28d519 && (polygon - 0x2809df) % 0x7d1 == 0) ||
+		polygon == 0x28dbbe || polygon == 0x28e097);
 	bool car_body = false;
 	bool rival_body = false;
 	bool player_livery = false;
@@ -126,8 +131,10 @@ object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, 
 		}
 		const uint16_t pen = surface.material & 0x3ff;
 		const glm::vec3 n(normal[0], normal[1], normal[2]);
-		surface.emissive = collect && shadows && reflections && world && pen == 0x363 &&
-			(polygon == 0xa41d3 || polygon == 0xa4a12 || polygon == 0xa7be5 || polygon == 0xa9b08);
+		surface.emissive_cluster = collect && shadows && reflections && (backfire || sparks) && (flags & 3) == 2;
+		surface.emissive = surface.emissive_cluster ? (sparks ? 0.25f : 1.0f) :
+			(collect && shadows && reflections && world && pen == 0x363 &&
+			 (polygon == 0xa41d3 || polygon == 0xa4a12 || polygon == 0xa7be5 || polygon == 0xa9b08) ? 1.0f : 0.0f);
 		const bool road_marking = world &&
 			(pen == 0x23d || pen == 0x243 || pen == 0x24e || pen == 0x24f || pen == 0x2b0 || pen == 0x344 ||
 			 (pen >= 0x28c && pen <= 0x28f) || (pen >= 0x2b2 && pen <= 0x2b3) ||

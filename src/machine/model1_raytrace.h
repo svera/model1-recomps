@@ -23,10 +23,11 @@ struct triangle
 	uint32_t color = 0;
 	bool single_sided = false;
 	bool reflection_decal = false;
-	bool emissive = false;
+	float emissive = 0;
+	uint32_t emissive_group = UINT32_MAX;
 };
 
-struct local_light { glm::vec3 position; uint32_t source; };
+struct local_light { glm::vec3 position; uint32_t source; float intensity = 1; };
 constexpr size_t max_local_lights = 64;
 std::vector<local_light> local_lights(std::span<const triangle> triangles);
 uint32_t local_light_color(uint32_t color, float intensity);
