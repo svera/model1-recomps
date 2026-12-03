@@ -256,7 +256,7 @@ uint rt_colour(uint colour, uint polygon, float2 pixel, bool reuse_reflection, b
 	if (receiver_index == 0xffffffffu) return colour;
 	const uint receiver_at = receiver_index * 176u;
 	const uint source = receivers.Load(receiver_at + 152u);
-	const uint batch_at = receivers.Load(receiver_at + 156u) * 1052u;
+	const uint batch_at = receivers.Load(receiver_at + 156u) * 1308u;
 	const uint flags = receivers.Load(receiver_at + 160u);
 	bool shadow_done = !(flags & 1u) || no_shadow || reuse_shadow;
 	bool reflection_done = !(flags & 6u) || no_reflection || reuse_reflection;
@@ -288,7 +288,7 @@ uint rt_colour(uint colour, uint polygon, float2 pixel, bool reuse_reflection, b
 		if (!lighting_done) {
 			const uint count = min(batches.Load(batch_at + 24u), 64u);
 			for (uint j = 0; j < count; j++) {
-				const uint light_at = batch_at + 28u + j * 16u;
+				const uint light_at = batch_at + 28u + j * 20u;
 				if (batches.Load(light_at + 12u) == source) continue;
 				const float3 delta = load3(batches, light_at) - start;
 				const float distance = length(delta);
@@ -297,7 +297,7 @@ uint rt_colour(uint colour, uint polygon, float2 pixel, bool reuse_reflection, b
 				const float cosine = dot(normal, direction);
 				if (cosine <= 0.0f || rt_occluded(start, direction, distance, batch_at, source)) continue;
 				const float falloff = 1.0f - distance / 16.0f;
-				illumination += 2.0f * cosine * falloff * falloff;
+				illumination += asfloat(batches.Load(light_at + 16u)) * 2.0f * cosine * falloff * falloff;
 			}
 			lighting_done = true;
 		}
@@ -370,7 +370,7 @@ void main(uint3 g : SV_DispatchThreadID)
 		const uint flags = index != 0xffffffffu ? receivers.Load(index * 176u + 160u) : 0u;
 		const bool sample_reflection = (flags & 6u) && (k_mode & 1u);
 		const bool sample_shadow = (flags & 1u) && (k_mode & 2u);
-		const bool sample_lighting = sample_shadow && batches.Load(receivers.Load(index * 176u + 156u) * 1052u + 24u) != 0u;
+		const bool sample_lighting = sample_shadow && batches.Load(receivers.Load(index * 176u + 156u) * 1308u + 24u) != 0u;
 		if ((sample_reflection || sample_shadow || sample_lighting) && rt_same_owner(x, y, k_W, k_H, k_y0, k_y1)) {
 			bool hit = false, shadowed = false;
 			uint colour = 0u;

@@ -674,6 +674,8 @@ std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t recor
 		break;
 	case 0xffb0dc:   // banner (FFB214): frame 1C, stepped after the draw
 		draw(origin(), frame(0x1f, true), 0);
+		// Its arcade draw uses the camera-facing light, not the static scenery's light.
+		objects.back().light = std::array<float, 3>{0, 0, 1};
 		break;
 	case 0xffb75a: {   // windmill (FFB7EE): blades turn by 200 before the draw
 		tgp_matrix m = origin();
@@ -781,6 +783,25 @@ std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t recor
 		}
 		break;
 	}
+	}
+	if (handler == 0xffdc3e) {
+		const uint32_t view = machine.read32(record + 0xe);
+		if (view < 0x500000 || view > 0x53ffe4) {
+			fprintf(stderr, "VR draw distance: invalid palm view %08x for record %06x\n", view, record);
+			std::abort();
+		}
+		const std::array<float, 3> light{
+			std::bit_cast<float>(machine.read32(view + 0x10)),
+			std::bit_cast<float>(machine.read32(view + 0x14)),
+			std::bit_cast<float>(machine.read32(view + 0x18))
+		};
+		const glm::vec3 direction(light[0], light[1], light[2]);
+		if (!std::all_of(light.begin(), light.end(), [](float v) { return std::isfinite(v); }) ||
+			!std::isfinite(glm::dot(direction, direction)) || glm::dot(direction, direction) == 0) {
+			fprintf(stderr, "VR draw distance: invalid palm light for record %06x\n", record);
+			std::abort();
+		}
+		for (auto &object : objects) object.light = light;
 	}
 	return objects;
 }

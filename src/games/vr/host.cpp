@@ -217,7 +217,7 @@ public:
 				set_lod(ctx->machine, lod);
 				ctx->settings_changed();
 			} },
-			{ "Ray tracing", "Experimental shadows, reflections and tunnel lighting. Half traces fewer rays with less detail. Uses the GPU when supported; the CPU fallback can be very slow.",
+			{ "Ray tracing", "Experimental shadows, reflections and local lighting. Half traces fewer rays with less detail. Uses the GPU when supported; the CPU fallback can be very slow.",
 			[this] { return raytrace_quality(raytrace, raytrace_half); },
 			[this](int d) {
 				change_raytrace_quality(raytrace, raytrace_half, d);

@@ -23,6 +23,257 @@
 
 struct model1_video_test
 {
+	static void spark_lighting_rom(const char *dir, bool backfire)
+	{
+		model1 m(load_regions(dir, game::id{"vr"}));
+		m.reset();
+		auto play = game::make_auto_play(game::id{"vr"}, "intermediate", 12345, false);
+		assert(play);
+		const auto callback = m.m_gameplay.object;
+		uint32_t seen_owner = 0;
+		std::array<float, 12> transform{};
+		m.m_gameplay.object = [&](uint32_t owner, uint32_t texture, uint32_t poly, uint32_t size, const float *data) {
+			const bool particle = backfire
+				? poly >= 0x241664 && poly <= 0x24a313 && (poly - 0x241664) % 0x961 == 0
+				: poly >= 0x280019 && poly <= 0x28e097;
+			if (particle) {
+				// Remember an actual game submission, not a synthetic car pose.
+				std::copy_n(m.m_view->translation, 12, transform.begin());
+				if (owner >= 0x400d00 && owner <= 0x403280) seen_owner = owner;
+			}
+			return callback(owner, texture, poly, size, data);
+		};
+		int seen_frame = 0;
+		for (int frame = 1; frame <= 8500 && !seen_owner; frame++) {
+			if (backfire) {
+				auto in = play->frame(frame, m);
+				for (size_t c = 0; c < in.analog.size(); c++)
+					if (in.analog[c] >= 0) assert(m.set_analog_input(c, uint8_t(in.analog[c])));
+				for (size_t c = 0; c < in.pressed.size(); c++) m.m_inputs[c] = uint8_t(~in.pressed[c]);
+			}
+			m.set_drawing((!backfire || frame >= 4000) && frame % 8 == 0);
+			m.run_frame();
+			if (seen_owner) seen_frame = frame;
+		}
+		assert(seen_owner);
+		m.m_gameplay.object = callback;
+		m.set_raytrace_shadows(true);
+		m.set_raytrace_reflections(true);
+		m.m_rt_collect = true;
+		m.m_view->set_translation_matrix(transform.data());
+		int models = 0;
+		for (int frame = 0; frame < (backfire ? 16 : 32); frame++) {
+			const uint32_t descriptor = backfire ? m.read32(0xfd4329 + frame * 4) : 0x2e4730 + frame * 16;
+			const uint32_t polygon = m.read32(descriptor), texture = m.read32(descriptor + 4);
+			if (backfire) assert(polygon == 0x24a313 - frame * 0x961);
+			m.m_pointpt = m.m_pointbase = m.m_pointdb.get();
+			m.m_quadpt = m.m_quadbase = m.m_quaddb.get();
+			m.m_rt_triangles.clear();
+			float depth = 0;
+			m.push_object(texture, polygon, 5500, depth, seen_owner);
+			const auto lights = model1_raytrace::local_lights(m.m_rt_triangles);
+			int particles = 0;
+			for (const auto &t : m.m_rt_triangles) particles += t.emissive && t.emissive_group != UINT32_MAX;
+			if (!backfire && frame == 0) {
+				assert(lights.empty() && particles == 0);
+			} else {
+				assert(lights.size() == 1 && particles > 0);
+				assert(lights[0].intensity == (backfire ? 1.0f : 0.125f));
+				models++;
+			}
+		}
+		assert(models == (backfire ? 16 : 31));
+		const uint32_t descriptor = backfire ? m.read32(0xfd4329) : 0x2e4790;
+		const uint32_t polygon = m.read32(descriptor), texture = m.read32(descriptor + 4);
+		m.m_rt_triangles.clear();
+		for (int car = 0; car < 2; car++) {
+			m.m_pointpt = m.m_pointbase = m.m_pointdb.get();
+			m.m_quadpt = m.m_quadbase = m.m_quaddb.get();
+			auto pose = transform;
+			pose[9] += car * 4;
+			m.m_view->set_translation_matrix(pose.data());
+			float depth = 0;
+			m.push_object(texture, polygon, 5500, depth, seen_owner);
+		}
+		const auto lights = model1_raytrace::local_lights(m.m_rt_triangles);
+		assert(lights.size() == 2 && lights[0].source != lights[1].source);
+		assert(std::abs(glm::length(lights[0].position - lights[1].position) - 4) < 1e-4f);
+		printf("VR %s lighting: %d real particle models produce one light per cloud (game frame %d)\n",
+			backfire ? "backfire" : "yellow spark", models, seen_frame);
+	}
+
+	static void palm_copy_lighting(const char *dir, bool smooth)
+	{
+		model1 m(load_regions(dir, game::id{"vr"}));
+		m.set_smooth(smooth);
+		m.reset();
+		auto state = std::static_pointer_cast<game::vr::gameplay_state>(m.game_state());
+		const auto matrix = m.m_gameplay.matrix_objects;
+		int frame = 0, struck = 0;
+		m.m_gameplay.matrix_objects = [&](uint32_t &word) {
+			std::vector<game::render_object> copies;
+			if (state->scenery_pending && m.cpu().pc() == 0xff8500 && m.read32(m.cpu().reg(31)) == 0xff846f)
+				for (const auto &[record, visible] : state->gated_props)
+					if (visible && m.read32(record + 0xa) == 0xffdc3e && !(m.read8(record + 0x36) & 2)) {
+						auto parts = game::vr::animated_prop_objects(m, record);
+						assert(parts.size() == 1 && parts[0].light);
+						if (!struck) {
+							const uint8_t flags = m.read8(record + 0x36);
+							m.write8(record + 0x36, flags | 2);
+							const auto fallen = game::vr::animated_prop_objects(m, record);
+							m.write8(record + 0x36, flags);
+							assert(fallen.size() == 4);
+							for (const auto &part : fallen) assert(part.light == parts[0].light);
+							struck++;
+						}
+						for (auto &o : parts) {
+							// Exercise changing, non-unit and upward-facing descriptor lights.
+							if (smooth && frame >= 16000) {
+								if (frame % 3 == 0) o.light = std::array<float, 3>{.2f, .6f, .3f};
+								else if (frame % 3 == 1) o.light = std::array<float, 3>{.6f, -.8f, .2f};
+								else o.light.reset();
+							}
+							copies.push_back(std::move(o));
+						}
+					}
+			auto extra = matrix(word);
+			for (auto &o : copies) extra.push_back(std::move(o));
+			return extra;
+		};
+		const auto object = m.m_gameplay.object;
+		using sample = std::array<std::optional<glm::vec3>, 2>;
+		std::map<std::tuple<uint32_t, uint32_t, uint32_t>, sample> lights;
+		std::array<int, 2> count{};
+		int changed = 0, upward = 0, restored = 0;
+		m.m_gameplay.object = [&](uint32_t owner, uint32_t texture, uint32_t polygon, uint32_t size, const float *data) {
+			if (owner >= 0x407900 && owner < 0x410000) {
+				const uint32_t handler = m.read32(owner + 0xa);
+				if (handler == 0xffdc3e || handler == 0xffacf0) {
+					if (!smooth) lights[{handler, owner, polygon}][size == 0] = m.m_view->light;
+					if (m.m_replaying && m.m_replay_slot >= 0) {
+						const auto &slots = m.m_logic[m.m_replay_older ? 0 : 1].slots;
+						if (size_t(m.m_replay_slot) >= slots.size()) return object(owner, texture, polygon, size, data);
+						const auto &slot = slots[m.m_replay_slot];
+						const auto it = std::find_if(slot.extra.begin(), slot.extra.end(), [&](const auto &o) {
+							return o.owner == owner && o.polygon == polygon;
+						});
+						const bool extra = it != slot.extra.end();
+						lights[{handler, owner, polygon}][extra] = m.m_view->light;
+						if (extra && handler == 0xffdc3e) {
+							if (it->light) {
+								const auto &l = *it->light;
+								assert(glm::length(m.m_view->light - model1::view_t::light_vector(l[0], l[1], l[2])) < 1e-6f);
+								if (l[1] > 0) upward++;
+							} else if (slot.has_light)
+								assert(glm::length(m.m_view->light - glm::vec3(slot.light[0], slot.light[1], slot.light[2])) < 1e-6f);
+							const size_t n = size_t(it - slot.extra.begin());
+							if (m.m_shade_from && size_t(m.m_replay_slot) < m.m_extra_pair.size() &&
+								n < m.m_extra_pair[m.m_replay_slot].size() && m.m_extra_pair[m.m_replay_slot][n] >= 0) {
+								const auto &old = (*m.m_extra_from[m.m_replay_slot])[m.m_extra_pair[m.m_replay_slot][n]];
+								if (old.light) {
+									const auto &v = *old.light;
+									const glm::vec3 previous = model1::view_t::light_vector(v[0], v[1], v[2]);
+									assert(m.m_shade_light && m.m_shade_light[3] > 0);
+									assert(glm::length(previous - glm::vec3(m.m_shade_light[0], m.m_shade_light[1], m.m_shade_light[2])) < 1e-6f);
+									if (glm::length(previous - m.m_view->light) > 1e-4f) changed++;
+									if (!it->light) restored++;
+								}
+							}
+						}
+					}
+				}
+			}
+			return object(owner, texture, polygon, size, data);
+		};
+		for (frame = 1; frame <= 17400; frame++) {
+			const bool sample_frame = frame >= 12000 && frame % 8 == 0;
+			if (!smooth) m.set_drawing(sample_frame);
+			lights.clear();
+			m.run_frame();
+			if (!sample_frame) continue;
+			if (smooth) m.render_smooth(double(m.frame_number()) - .5);
+			for (const auto &[key, pair] : lights) if (pair[0] && pair[1]) {
+				const auto [handler, owner, polygon] = key;
+				const int type = handler == 0xffdc3e ? 0 : 1;
+				if (smooth && frame >= 16000 && type == 0) continue;
+				count[type]++;
+				assert(glm::length(*pair[0] - *pair[1]) < 1e-4f);
+			}
+		}
+		assert(struck && count[0] > 100 && count[1] > 10);
+		printf("VR palms (%s): %d tall and %d short original/copy pairs; %d changing, %d upward and %d restored lights\n",
+			smooth ? "smooth" : "arcade", count[0], count[1], changed, upward, restored);
+		if (smooth) assert(changed > 10 && upward > 10 && restored > 10);
+	}
+
+	static void banner_copy_lighting(const char *dir, bool smooth)
+	{
+		model1 m(load_regions(dir, game::id{ "vr" }));
+		m.set_smooth(smooth);
+		m.reset();
+		const auto object = m.m_gameplay.object;
+		auto state = std::static_pointer_cast<game::vr::gameplay_state>(m.game_state());
+		const auto matrix = m.m_gameplay.matrix_objects;
+		m.m_gameplay.matrix_objects = [&](uint32_t &word) {
+			std::vector<game::render_object> copies;
+			// Also draw visible banners from their records, to compare both paths in one list.
+			if (state->scenery_pending && m.cpu().pc() == 0xff8500 && m.read32(m.cpu().reg(31)) == 0xff846f)
+				for (const auto &[record, visible] : state->gated_props)
+					if (visible && m.read32(record + 0xa) == 0xffb0dc)
+						for (auto &o : game::vr::animated_prop_objects(m, record)) copies.push_back(std::move(o));
+			auto extra = matrix(word);
+			for (auto &o : copies) extra.push_back(std::move(o));
+			return extra;
+		};
+		std::map<uint32_t, std::array<std::optional<glm::vec3>, 2>> lights;
+		int compared = 0, interpolated = 0, other_copies = 0;
+		m.m_gameplay.object = [&](uint32_t owner, uint32_t texture, uint32_t polygon, uint32_t size, const float *data) {
+			const bool banner = polygon >= 0x180004 && polygon <= 0x18ac17 &&
+				(polygon - 0x180004) % 0x58d == 0;
+			if (!smooth && banner) lights[owner][size == 0] = m.m_view->light;
+			if (m.m_replaying && m.m_replay_slot >= 0) {
+				const auto &slots = m.m_logic[m.m_replay_older ? 0 : 1].slots;
+				if (size_t(m.m_replay_slot) < slots.size()) {
+					const auto &slot = slots[m.m_replay_slot];
+					const auto it = std::find_if(slot.extra.begin(), slot.extra.end(), [&](const auto &o) {
+						return o.owner == owner && o.polygon == polygon;
+					});
+					const bool extra = it != slot.extra.end();
+					if (banner) {
+						lights[owner][extra] = m.m_view->light;
+						if (extra && m.m_shade_from) {
+							assert(m.m_shade_light && m.m_shade_light[3] > 0);
+							assert(glm::length(glm::vec3(m.m_shade_light[0], m.m_shade_light[1], m.m_shade_light[2]) -
+								m.m_view->light) < 1e-6f);
+							interpolated++;
+						}
+					} else if (extra && !it->light && slot.has_light) {
+						assert(glm::length(m.m_view->light - glm::vec3(slot.light[0], slot.light[1], slot.light[2])) < 1e-6f);
+						other_copies++;
+					}
+				}
+			}
+			return object(owner, texture, polygon, size, data);
+		};
+		for (int frame = 1; frame <= 14650; frame++) {
+			const bool sample = (frame >= 12600 && frame <= 12800) || frame >= 14300;
+			if (!smooth) m.set_drawing(sample);
+			lights.clear();
+			m.run_frame();
+			if (!sample) continue;
+			if (smooth) m.render_smooth(double(m.frame_number()) - .5);
+			for (const auto &[owner, pair] : lights)
+				if (pair[0] && pair[1]) {
+					assert(glm::length(*pair[0] - *pair[1]) < 1e-6f);
+					compared++;
+				}
+		}
+		assert(compared > 100);
+		if (smooth) assert(interpolated > 10 && other_copies > 100);
+		printf("VR banners (%s): %d original/copy lighting pairs, %d interpolated copies, %d other copies unchanged\n",
+			smooth ? "smooth" : "arcade", compared, interpolated, other_copies);
+	}
+
 	static void object_part_order()
 	{
 		const game::video_traits video{
@@ -192,6 +443,7 @@ struct model1_video_test
 				assert(rt.triangles[rt.batches[1].triangle_base].source == 4);
 				assert(rt.batches[0].light[1] != rt.batches[1].light[1]);
 				assert(rt.batches[0].local_light_count == 1 && rt.batches[0].local_lights[0].source == 3);
+				assert(rt.batches[0].local_lights[0].intensity == 0.25f);
 				assert(rt.batches[1].local_light_count == 0);
 				return false;
 			}
@@ -234,8 +486,8 @@ struct model1_video_test
 		for (uint32_t source : {3u, 4u}) {
 			m.m_rt_triangles = {{{0, -6, 5}, {6, -6, 5}, {6, 6, 5}, source}};
 			if (source == 3) {
-				m.m_rt_triangles[0].emissive = true;
-				m.m_rt_triangles.push_back({{0, -6, 5}, {6, 6, 5}, {0, 6, 5}, source, 0, false, false, true});
+				m.m_rt_triangles[0].emissive = 0.25f;
+				m.m_rt_triangles.push_back({{0, -6, 5}, {6, 6, 5}, {0, 6, 5}, source, 0, false, false, 0.25f});
 			}
 			m.m_quadind[0] = &q;
 			m.m_quadind[1] = &negative;
@@ -798,6 +1050,21 @@ struct model1_video_test
 			m.set_raytrace_reflections(reflections);
 			for (uint32_t model : {0xa41d3u, 0xa4a12u, 0xa7be5u, 0xa9b08u})
 				assert(emissive(model, 1, 0x363, true, rom) == (shadows && reflections));
+			for (uint32_t model = 0x241664; model <= 0x24a313; model += 0x961)
+				for (uint16_t pen : {0x02, 0x13, 0x12d, 0x132, 0x13d}) {
+					auto effect = game::vr::video_effects(m, 0x400d00, model, rom);
+					game::surface_effects surface{pen};
+					effect.surface(0, 2, {0, 0, -1}, true, surface);
+					assert(surface.emissive == (shadows && reflections ? 1.0f : 0.0f));
+					assert(surface.emissive_cluster == (surface.emissive > 0));
+				}
+			for (uint32_t model : {0x280019, 0x280402, 0x2809df, 0x282152, 0x28d519, 0x28dbbe, 0x28e097}) {
+				auto effect = game::vr::video_effects(m, 0x400d00, model, rom);
+				game::surface_effects surface{0x127};
+				effect.surface(0, 0x01025602, {0, 0, -1}, true, surface);
+				assert(surface.emissive == (shadows && reflections ? 0.125f : 0.0f));
+				assert(surface.emissive_cluster == (surface.emissive > 0));
+			}
 		}
 		assert(!emissive(0xa41d3, 1, 0x363, false, rom));
 		assert(!emissive(0xa41d3, 0x400d00, 0x363, true, rom));
@@ -805,6 +1072,23 @@ struct model1_video_test
 		assert(!emissive(0xa41d4, 1, 0x363, true, rom));
 		float ram = 0;
 		assert(!emissive(0xa41d3, 1, 0x363, true, &ram));
+		for (const auto [model, owner, pen, flags, collect, data] : {
+			std::tuple{0x241664u, 1u, uint16_t(0x132), 2u, true, rom},
+			std::tuple{0x241665u, 0x400d00u, uint16_t(0x132), 2u, true, rom},
+			std::tuple{0x241664u, 0x400d00u, uint16_t(0x132), 1u, true, rom},
+			std::tuple{0x241664u, 0x400d00u, uint16_t(0x132), 2u, false, rom},
+			std::tuple{0x241664u, 0x400d00u, uint16_t(0x132), 2u, true, static_cast<const float *>(&ram)},
+			std::tuple{0x282152u, 1u, uint16_t(0x127), 2u, true, rom},
+			std::tuple{0x280004u, 0x400d00u, uint16_t(0x127), 2u, true, rom},
+			std::tuple{0x282153u, 0x400d00u, uint16_t(0x127), 2u, true, rom},
+			std::tuple{0x282152u, 0x400d00u, uint16_t(0x127), 1u, true, rom},
+			std::tuple{0x282152u, 0x400d00u, uint16_t(0x127), 2u, false, rom},
+			std::tuple{0x282152u, 0x400d00u, uint16_t(0x127), 2u, true, static_cast<const float *>(&ram)}}) {
+			auto effect = game::vr::video_effects(m, owner, model, data);
+			game::surface_effects surface{pen};
+			effect.surface(0, flags, {0, 0, -1}, collect, surface);
+			assert(!surface.emissive && !surface.emissive_cluster);
+		}
 
 		using namespace model1_raytrace;
 		std::vector<triangle> fixtures{
@@ -815,6 +1099,22 @@ struct model1_video_test
 		assert(lights.size() == 1 && lights[0].source == 2);
 		assert(std::abs(lights[0].position.x) < 1e-6f && std::abs(lights[0].position.y) < 1e-6f);
 		assert(std::abs(lights[0].position.z - 6.15f) < 1e-5f);
+		auto particles = fixtures;
+		for (auto &t : particles) t.emissive_group = 10;
+		auto next_particle = particles;
+		for (auto &t : next_particle) {
+			t.a.x += 3; t.b.x += 3; t.c.x += 3; t.source = 4;
+		}
+		particles.insert(particles.end(), next_particle.begin(), next_particle.end());
+		auto second_cloud = next_particle;
+		for (auto &t : second_cloud) { t.emissive_group = 20; t.source = 5; t.a.z += 2; t.b.z += 2; t.c.z += 2; }
+		particles.insert(particles.end(), second_cloud.begin(), second_cloud.end());
+		const auto clouds = local_lights(particles);
+		assert(clouds.size() == 2 && clouds[0].source == 2 && clouds[1].source == 5);
+		assert(glm::length(clouds[0].position - glm::vec3(1.5f + 1.0f / 3, -1.0f / 3, 6)) < 1e-5f);
+		assert(glm::length(clouds[1].position - glm::vec3(3.0f + 1.0f / 3, -1.0f / 3, 8)) < 1e-5f);
+		particles[1].emissive_group = 11;
+		assert(local_lights(particles).size() == 2);
 		auto invalid = fixtures;
 		invalid[1].source = 3;
 		assert(local_lights(invalid).empty());
@@ -843,6 +1143,9 @@ struct model1_video_test
 		const bvh clear(empty);
 		const float near = r.local_illumination(clear, lights, 5, 5);
 		assert(near > 0);
+		auto dim = lights;
+		dim[0].intensity = 0.25f;
+		assert(std::abs(r.local_illumination(clear, dim, 5, 5) - near * 0.25f) < 1e-6f);
 		auto far = lights;
 		far[0].position.z = 1;
 		assert(r.local_illumination(clear, far, 5, 5) > 0);
@@ -7280,6 +7583,18 @@ struct model1_video_test
 
 int main(int argc, char **argv)
 {
+	if (argc > 2 && std::string(argv[2]) == "--spark-lighting-rom") {
+		for (bool backfire : {false, true}) model1_video_test::spark_lighting_rom(argv[1], backfire);
+		return 0;
+	}
+	if (argc > 2 && std::string(argv[2]) == "--palm-copy-lighting-rom") {
+		for (bool smooth : {false, true}) model1_video_test::palm_copy_lighting(argv[1], smooth);
+		return 0;
+	}
+	if (argc > 2 && std::string(argv[2]) == "--banner-copy-lighting-rom") {
+		for (bool smooth : {false, true}) model1_video_test::banner_copy_lighting(argv[1], smooth);
+		return 0;
+	}
 	if (argc > 1 && std::string(argv[1]) == "--object-part-order") {
 		model1_video_test::object_part_order();
 		puts("Object-part occlusion ordering tests passed");

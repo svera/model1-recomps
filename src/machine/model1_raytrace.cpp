@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <unordered_map>
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
 
@@ -263,14 +264,33 @@ bool bvh::occluded(glm::vec3 origin, const ray_direction &direction, uint32_t ig
 std::vector<local_light> local_lights(std::span<const triangle> triangles)
 {
 	std::vector<local_light> lights;
+	struct cluster { glm::vec3 sum{0}; size_t count = 0; uint32_t source = 0; float intensity = 0; };
+	std::vector<cluster> clusters;
+	std::unordered_map<uint32_t, size_t> groups;
 	for (size_t i = 0; i + 1 < triangles.size(); i += 2) {
 		const triangle &a = triangles[i], &b = triangles[i + 1];
 		if (!a.emissive || !b.emissive || a.source != b.source) continue;
 		const glm::vec3 normal = glm::cross(a.b - a.a, a.c - a.a);
 		const float length = glm::length(normal);
 		if (!std::isfinite(length) || length < 1e-6f) continue;
+		if (a.emissive_group != UINT32_MAX) {
+			if (a.emissive_group != b.emissive_group) continue;
+			const glm::vec3 center = centroid(a);
+			if (!finite(center)) continue;
+			const auto [it, inserted] = groups.emplace(a.emissive_group, clusters.size());
+			if (inserted) clusters.push_back({glm::vec3(0), 0, a.source});
+			auto &group = clusters[it->second];
+			group.sum += center;
+			group.intensity += a.emissive;
+			group.count++;
+			continue;
+		}
 		const glm::vec3 position = (a.a + a.b + a.c + b.c) * 0.25f + normal * (0.15f / length);
-		if (finite(position)) lights.push_back({position, a.source});
+		if (finite(position)) lights.push_back({position, a.source, a.emissive});
+	}
+	for (const auto &group : clusters) {
+		const glm::vec3 position = group.sum / float(group.count);
+		if (finite(position)) lights.push_back({position, group.source, group.intensity / float(group.count)});
 	}
 	if (lights.size() > max_local_lights) {
 		std::partial_sort(lights.begin(), lights.begin() + max_local_lights, lights.end(),
@@ -440,7 +460,7 @@ float receiver::local_illumination(const bvh &scene, std::span<const local_light
 		const float cosine = glm::dot(normal, direction);
 		if (cosine <= 0 || scene.occluded(start, direction, m_source, distance)) continue;
 		const float falloff = 1.0f - distance / 16.0f;
-		intensity += 2.0f * cosine * falloff * falloff;
+		intensity += light.intensity * 2.0f * cosine * falloff * falloff;
 	}
 	return intensity;
 }

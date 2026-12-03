@@ -1690,6 +1690,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	if (counts) ++counts->objects;
 #endif
 	const uint32_t object_texture = tex_adr, object_polygon = poly_adr, object_size = size;
+	const uint32_t emissive_group = uint32_t(m_rt_triangles.size() / 2);
 	auto invalid = [&](const char *reason, uint32_t polygon) {
 		fprintf(stderr, "Model 1 renderer: %s (frame %llu, object texture %08x polygon %08x size %08x, cursor texture %08x polygon %08x)\n",
 			reason, (unsigned long long)m_frame, object_texture, object_polygon, object_size, tex_adr, polygon);
@@ -2053,8 +2054,9 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 				}
 			}
 			const bool single_sided = !(flags & 0x00004000);
-			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive});
-			m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive});
+			const uint32_t group = surface.emissive_cluster ? emissive_group : UINT32_MAX;
+			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive, group});
+			m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive, group});
 		}
 
 		if (!(flags & 0x00004000) && view_determinant(old_p1, old_p0, p0) > 0)
@@ -3070,6 +3072,8 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 							const auto &object = (*extra)[n];
 							float blended[12];
 							float shade_from[12], shade_to[12];
+							const auto saved_light = m_view->light;
+							float object_light[4];
 							if (m_replaying && smooth_matrix(object.polygon, blended)) m_view->set_translation_matrix(blended);
 							if (object.transform) {
 								float local[12];
@@ -3096,12 +3100,35 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 								}
 								m_view->set_translation_matrix(blended);
 							}
+							const game::render_object *previous = nullptr;
+							if (m_shade_from && size_t(m_replay_slot) < m_extra_pair.size() &&
+								n < m_extra_pair[m_replay_slot].size() && m_extra_pair[m_replay_slot][n] >= 0)
+								previous = &(*m_extra_from[m_replay_slot])[m_extra_pair[m_replay_slot][n]];
+							const bool object_lighting = object.light || (previous && previous->light);
+							if (object_lighting && object.bounds) m_extra_colours.clear();
+							if (object.light) {
+								const auto &light = *object.light;
+								m_view->set_light_direction(light[0], light[1], light[2]);
+							}
+							if (object_lighting && m_shade_from) {
+								glm::vec3 previous_light = m_view->light;
+								if (previous && previous->light) {
+									const auto &l = *previous->light;
+									previous_light = view_t::light_vector(l[0], l[1], l[2]);
+								} else if (previous && m_shade_light && m_shade_light[3] > 0)
+									previous_light = glm::vec3(m_shade_light[0], m_shade_light[1], m_shade_light[2]);
+								object_light[0] = previous_light.x; object_light[1] = previous_light.y;
+								object_light[2] = previous_light.z; object_light[3] = 1;
+								m_shade_light = object_light;
+							}
 							quad_t *first = m_quadpt;
 							m_object_fade = object.fade;
 							push_object(object.texture, object.polygon, object.size, extra_z, object.owner ? object.owner : owner,
 								object.bounds ? &*object.bounds : nullptr, rear_view() && !hud_view && !hud_viewport);
 							m_object_fade = 1;
 							for (quad_t *q = first; q < m_quadpt; q++) q->obj = object.polygon;
+							if (object_lighting && object.bounds) m_extra_colours.clear();
+							m_view->light = saved_light;
 							m_view->set_translation_matrix(mat);
 							m_shade_from = m_shade_to = m_shade_light = nullptr;
 						}
@@ -3376,7 +3403,8 @@ void model1::record_quads(view_t *view, int count)
 		const auto lights = model1_raytrace::local_lights(m_rt_triangles);
 		data.local_light_count = uint32_t(lights.size());
 		for (size_t i = 0; i < lights.size(); i++) {
-			data.local_lights[i] = {{lights[i].position.x, lights[i].position.y, lights[i].position.z}, lights[i].source};
+			data.local_lights[i] = {{lights[i].position.x, lights[i].position.y, lights[i].position.z},
+				lights[i].source, lights[i].intensity};
 		}
 		const bool needs_scene = rt_shadows_enabled() ||
 			std::any_of(m_quadind.get(), m_quadind.get() + count, [](const quad_t *q) {
