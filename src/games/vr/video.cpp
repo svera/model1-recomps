@@ -142,7 +142,7 @@ object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, 
 		surface.raytrace = (!road_marking || reflections) && !(banner && face >= 100);
 		surface.reflection_decal = road_marking;
 		if (road_marking) surface.depth_bias = 0.05f;
-		surface.hidden = collect && shadows && polygon == 0x12a822 && (flags & 0x2000);
+		surface.hidden = collect && shadows && (polygon == 0x12a822 || polygon == 0x12a927) && (flags & 0x2000);
 		if (reflections && water_surface(polygon, pen, normal)) surface.reflection = reflection_surface::water;
 		else if (reflections && car_owner && (car_body || rival_body) &&
 			(player_livery ? size_t(face) < player_paint_faces.size() && player_paint_faces[face]
