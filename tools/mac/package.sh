@@ -1,8 +1,8 @@
 #!/bin/sh
 # The Mac downloads, each a zip with the app (universal: Apple silicon and Intel, macOS 11 and later,
 # ad-hoc signed: players right-click > Open the first time), README.txt and LICENSES.txt:
-#   tools/mac/package.sh [game ...]   ->  build/mac/<game>/<FILE>Recomp-mac.zip
-#                                         (VirtuaRacingRecomp-mac.zip)
+#   tools/mac/package.sh [game ...]   ->  build/mac/<game>/<RELEASE_NAME>-mac.zip
+#                                         (VirtuaRacingRefueled-mac.zip)
 # With no game named, every game enabled in tools/release/games.sh is packaged (currently VR, SWA and Wing War;
 # settings: tools/games/<game>/release/game.sh). Nothing from the ROMs goes in them: the maps contain
 # addresses only, and each game asks for the player's own set at launch.
@@ -39,7 +39,7 @@ make -s build/bin/m68kmake
 
 for G in $GAMES; do
 	release_game $G
-	NAME=$TITLE ID=$MAC_ID ICON=$ICNS ZIP=${FILE}Recomp-mac.zip
+	NAME=$TITLE ID=$MAC_ID ICON=$ICNS ZIP=${RELEASE_NAME}-mac.zip
 	W=$D/$G
 
 	# the game, for each architecture, joined into one universal program

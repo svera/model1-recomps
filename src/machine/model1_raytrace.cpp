@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <unordered_map>
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
 
@@ -230,25 +231,27 @@ void bvh::build_node(uint32_t index, uint32_t first, uint32_t count)
 	build_node(2 * index + 2, first + left_count, count - left_count);
 }
 
-bool bvh::occluded(glm::vec3 origin, glm::vec3 direction, uint32_t ignore_source) const
+bool bvh::occluded(glm::vec3 origin, glm::vec3 direction, uint32_t ignore_source, float max_distance) const
 {
-	return occluded(origin, ray_direction(direction), ignore_source);
+	return occluded(origin, ray_direction(direction), ignore_source, max_distance);
 }
 
-bool bvh::occluded(glm::vec3 origin, const ray_direction &direction, uint32_t ignore_source) const
+bool bvh::occluded(glm::vec3 origin, const ray_direction &direction, uint32_t ignore_source, float max_distance) const
 {
-	if (m_nodes.empty() || !finite(origin) || !direction.valid) return false;
+	if (m_nodes.empty() || !finite(origin) || !direction.valid || !(max_distance > 0)) return false;
 
 	std::array<uint32_t, 64> pending{};
 	size_t count = 1;
 	pending[0] = 0;
 	while (count) {
 		const node &n = m_nodes[pending[--count]];
-		if (!hit_box(origin, direction, n.minimum, n.maximum)) continue;
+		if (!hit_box(origin, direction, n.minimum, n.maximum, max_distance)) continue;
 		if (n.count) {
 			for (uint32_t i = n.first; i < n.first + n.count; i++) {
 				const triangle &t = m_triangles[m_order[i]];
-				if (!t.reflection_decal && t.source != ignore_source && hit_triangle(origin, direction.value, t)) return true;
+				float distance;
+				if (!t.reflection_decal && t.source != ignore_source &&
+					hit_triangle(origin, direction.value, t, &distance) && distance < max_distance) return true;
 			}
 		} else if (count + 2 <= pending.size()) {
 			pending[count++] = n.left;
@@ -256,6 +259,56 @@ bool bvh::occluded(glm::vec3 origin, const ray_direction &direction, uint32_t ig
 		}
 	}
 	return false;
+}
+
+std::vector<local_light> local_lights(std::span<const triangle> triangles)
+{
+	std::vector<local_light> lights;
+	struct cluster { glm::vec3 sum{0}; size_t count = 0; uint32_t source = 0; float intensity = 0; };
+	std::vector<cluster> clusters;
+	std::unordered_map<uint32_t, size_t> groups;
+	for (size_t i = 0; i + 1 < triangles.size(); i += 2) {
+		const triangle &a = triangles[i], &b = triangles[i + 1];
+		if (!a.emissive || !b.emissive || a.source != b.source) continue;
+		const glm::vec3 normal = glm::cross(a.b - a.a, a.c - a.a);
+		const float length = glm::length(normal);
+		if (!std::isfinite(length) || length < 1e-6f) continue;
+		if (a.emissive_group != UINT32_MAX) {
+			if (a.emissive_group != b.emissive_group) continue;
+			const glm::vec3 center = centroid(a);
+			if (!finite(center)) continue;
+			const auto [it, inserted] = groups.emplace(a.emissive_group, clusters.size());
+			if (inserted) clusters.push_back({glm::vec3(0), 0, a.source});
+			auto &group = clusters[it->second];
+			group.sum += center;
+			group.intensity += a.emissive;
+			group.count++;
+			continue;
+		}
+		const glm::vec3 position = (a.a + a.b + a.c + b.c) * 0.25f + normal * (0.15f / length);
+		if (finite(position)) lights.push_back({position, a.source, a.emissive});
+	}
+	for (const auto &group : clusters) {
+		const glm::vec3 position = group.sum / float(group.count);
+		if (finite(position)) lights.push_back({position, group.source, group.intensity / float(group.count)});
+	}
+	if (lights.size() > max_local_lights) {
+		std::partial_sort(lights.begin(), lights.begin() + max_local_lights, lights.end(),
+			[](const local_light &a, const local_light &b) {
+				return glm::dot(a.position, a.position) < glm::dot(b.position, b.position);
+			});
+		lights.resize(max_local_lights);
+	}
+	return lights;
+}
+
+uint32_t local_light_color(uint32_t color, float intensity)
+{
+	const float amount = std::clamp(intensity, 0.0f, 1.0f);
+	uint32_t result = color & 0xff000000u;
+	for (const auto [shift, strength] : {std::pair{16, 100}, std::pair{8, 82}, std::pair{0, 8}})
+		result |= std::min(255u, ((color >> shift) & 255u) + uint32_t(amount * strength + 0.5f)) << shift;
+	return result;
 }
 
 std::optional<hit> bvh::nearest(glm::vec3 origin, glm::vec3 direction, uint32_t ignore_source) const
@@ -391,7 +444,28 @@ std::optional<hit> receiver::reflected(const bvh &scene, float x, float y) const
 	return scene.nearest(origin + normal * bias, direction, m_source);
 }
 
-gpu3d_rt_receiver receiver::gpu_data(uint32_t batch, uint32_t flags) const
+float receiver::local_illumination(const bvh &scene, std::span<const local_light> lights, float x, float y) const
+{
+	glm::vec3 origin, normal;
+	if (!surface(x, y, origin, normal)) return 0;
+	const float bias = std::max(0.002f, glm::length(origin) * 1e-4f);
+	const glm::vec3 start = origin + normal * bias;
+	float intensity = 0;
+	for (const local_light &light : lights) {
+		if (light.source == m_source) continue;
+		const glm::vec3 delta = light.position - start;
+		const float distance = glm::length(delta);
+		if (!(distance > 1e-4f && distance < 16.0f)) continue;
+		const glm::vec3 direction = delta / distance;
+		const float cosine = glm::dot(normal, direction);
+		if (cosine <= 0 || scene.occluded(start, direction, m_source, distance)) continue;
+		const float falloff = 1.0f - distance / 16.0f;
+		intensity += light.intensity * 2.0f * cosine * falloff * falloff;
+	}
+	return intensity;
+}
+
+gpu3d_rt_receiver receiver::gpu_data(uint32_t batch, uint32_t flags, bool local_lighting) const
 {
 	gpu3d_rt_receiver data{};
 	data.source = m_source;
@@ -412,7 +486,7 @@ gpu3d_rt_receiver receiver::gpu_data(uint32_t batch, uint32_t flags) const
 		out.a[0] = f.a.x; out.a[1] = f.a.y;
 		out.b[0] = f.b.x; out.b[1] = f.b.y;
 		out.normal[0] = f.normal.x; out.normal[1] = f.normal.y; out.normal[2] = f.normal.z;
-		out.inverse_area = (flags & (RT_WATER | RT_CAR)) || f.lit
+		out.inverse_area = local_lighting || (flags & (RT_WATER | RT_CAR)) || f.lit
 			? f.inverse_area : 0;
 	}
 	return data;

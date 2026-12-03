@@ -156,7 +156,8 @@ struct rt_face {
 struct rt_receiver { rt_face faces[2]; uint source, batch, flags; packed_float3 reflection_normal; };
 struct rt_node { packed_float3 minimum, maximum; uint first, count, left, right; };
 struct rt_triangle { packed_float3 a, b, c; uint source, colour; };
-struct rt_batch { packed_float3 light; uint node_base, triangle_base, node_count; };
+struct rt_local_light { packed_float3 position; uint source; float intensity; };
+struct rt_batch { packed_float3 light; uint node_base, triangle_base, node_count, local_light_count; rt_local_light local_lights[64]; };
 
 bool rt_box(float3 origin, float3 direction, float3 inverse, const device rt_node &n, float far_t, thread float &near_t)
 {
@@ -192,22 +193,24 @@ float rt_hit(float3 origin, float3 direction, const device rt_triangle &t)
 	return distance > 1e-4f && isfinite(distance) ? distance : -1.0f;
 }
 
-bool rt_occluded(float3 origin, const device rt_batch &batch, uint source,
+bool rt_occluded(float3 origin, float3 direction, float max_distance, const device rt_batch &batch, uint source,
 	const device rt_node *nodes, const device rt_triangle *triangles)
 {
 	if (!batch.node_count || !all(isfinite(origin))) return false;
-	const float3 direction = float3(batch.light);
 	const float3 inverse = precise::divide(float3(1.0f), direction);
 	uint pending[64], count = 1;
 	pending[0] = 0;
 	while (count) {
 		const device rt_node &n = nodes[batch.node_base + pending[--count]];
 		float near_t;
-		if (!rt_box(origin, direction, inverse, n, 3.402823466e+38f, near_t)) continue;
+		if (!rt_box(origin, direction, inverse, n, max_distance, near_t)) continue;
 		if (n.count) {
 			for (uint i = 0; i < n.count; i++) {
 				const device rt_triangle &t = triangles[batch.triangle_base + n.first + i];
-				if (!(t.colour & 0x02000000u) && t.source != source && rt_hit(origin, direction, t) > 0) return true;
+				if (!(t.colour & 0x02000000u) && t.source != source) {
+					const float distance = rt_hit(origin, direction, t);
+					if (distance > 0 && distance < max_distance) return true;
+				}
 			}
 		} else if (count + 2 <= 64) {
 			pending[count++] = n.left;
@@ -273,16 +276,18 @@ bool rt_reflection(float3 origin, float3 direction, const device rt_batch &batch
 
 uint rt_colour(uint colour, float2 pixel, const device rt_receiver &receiver, const device rt_batch *batches,
 	const device rt_node *nodes, const device rt_triangle *triangles,
-	bool reuse_reflection, bool reuse_shadow, bool no_shadow, bool no_reflection,
-	thread bool &cached_shadow, thread bool &cached_hit, thread uint &cached_colour)
+	bool reuse_reflection, bool reuse_shadow, bool no_shadow, bool no_reflection, bool sample_lighting, bool reuse_lighting,
+	thread bool &cached_shadow, thread bool &cached_hit, thread uint &cached_colour, thread float &cached_illumination)
 {
 	const device rt_batch &batch = batches[receiver.batch];
 	bool shadow_done = !(receiver.flags & 1u) || no_shadow || reuse_shadow;
 	bool reflection_done = !(receiver.flags & 6u) || no_reflection || reuse_reflection;
+	bool lighting_done = !sample_lighting || reuse_lighting || !batch.local_light_count;
+	float illumination = reuse_lighting ? cached_illumination : 0;
 	bool shadowed = reuse_shadow && cached_shadow, reflected = reuse_reflection && cached_hit;
 	uint hit_colour = reuse_reflection ? cached_colour : 0;
 	for (int i = 0; i < 2; i++) {
-		if (shadow_done && reflection_done) break;
+		if (shadow_done && reflection_done && lighting_done) break;
 		const device rt_face &f = receiver.faces[i];
 		if (!f.inverse_area) continue;
 		const float2 p = pixel - float2(f.screen), a = float2(f.a), b = float2(f.b);
@@ -298,8 +303,23 @@ uint rt_colour(uint colour, float2 pixel, const device rt_receiver &receiver, co
 		const float bias = max(0.002f, length(origin) * 1e-4f);
 		const float3 normal = float3(f.normal), start = origin + normal * bias;
 		if (!shadow_done && dot(normal, float3(batch.light)) > 1e-4f) {
-			shadowed = rt_occluded(start, batch, receiver.source, nodes, triangles);
+			shadowed = rt_occluded(start, float3(batch.light), 3.402823466e+38f, batch, receiver.source, nodes, triangles);
 			shadow_done = true;
+		}
+		if (!lighting_done) {
+			for (uint j = 0; j < min(batch.local_light_count, 64u); j++) {
+				const device rt_local_light &light = batch.local_lights[j];
+				if (light.source == receiver.source) continue;
+				const float3 delta = float3(light.position) - start;
+				const float distance = length(delta);
+				if (!(distance > 1e-4f && distance < 16.0f)) continue;
+				const float3 direction = delta / distance;
+				const float cosine = dot(normal, direction);
+				if (cosine <= 0 || rt_occluded(start, direction, distance, batch, receiver.source, nodes, triangles)) continue;
+				const float falloff = 1.0f - distance / 16.0f;
+				illumination += light.intensity * 2.0f * cosine * falloff * falloff;
+			}
+			lighting_done = true;
 		}
 		if (!reflection_done) {
 			if (length(origin) > 1e-6f)
@@ -308,16 +328,24 @@ uint rt_colour(uint colour, float2 pixel, const device rt_receiver &receiver, co
 						? float3(receiver.reflection_normal) : normal), batch, receiver.source, nodes, triangles, hit_colour);
 			reflection_done = true;
 		}
-		if (shadow_done && reflection_done) break;
+		if (shadow_done && reflection_done && lighting_done) break;
 	}
 	cached_shadow = shadowed;
 	cached_hit = reflected;
 	cached_colour = hit_colour;
+	cached_illumination = illumination;
 	if (shadowed) {
 		uint shaded = colour & 0xff000000u;
 		for (uint shift = 0; shift <= 16; shift += 8)
 			shaded |= (((((colour >> shift) & 0xffu) * 128u) + 127u) / 255u) << shift;
 		colour = shaded;
+	}
+	if (illumination > 0) {
+		const float amount = clamp(illumination, 0.0f, 1.0f);
+		const uint r = min(255u, ((colour >> 16) & 255u) + uint(amount * 100.0f + 0.5f));
+		const uint g = min(255u, ((colour >> 8) & 255u) + uint(amount * 82.0f + 0.5f));
+		const uint b = min(255u, (colour & 255u) + uint(amount * 8.0f + 0.5f));
+		colour = (colour & 0xff000000u) | (r << 16) | (g << 8) | b;
 	}
 	if (reflected) {
 		const uint strength = (receiver.flags & 2u) ? 96u : 64u;
@@ -347,6 +375,7 @@ kernel void k_rt_half(uint2 g [[thread_position_in_grid]], constant uint4 &k [[b
 		const uint flags = index != 0xffffffffu ? receivers[index].flags : 0u;
 		const bool sample_reflection = (flags & 6u) && (k.w & 1u);
 		const bool sample_shadow = (flags & 1u) && (k.w & 2u);
+		const bool sample_lighting = sample_shadow && batches[receivers[index].batch].local_light_count;
 		bool same = true;
 		if (sample_reflection || sample_shadow) {
 			for (uint dy = 0; dy < 2u; dy++) for (uint dx = 0; dx < 2u; dx++) {
@@ -360,13 +389,16 @@ kernel void k_rt_half(uint2 g [[thread_position_in_grid]], constant uint4 &k [[b
 		if (same) {
 			bool hit = false, shadowed = false;
 			uint colour = 0;
+			float illumination = 0;
 			rt_colour(0, float2(x, sample_y) + 0.5f, receivers[index], batches, nodes, triangles,
-				false, false, !sample_shadow, !sample_reflection, shadowed, hit, colour);
+				false, false, !sample_shadow, !sample_reflection, sample_lighting, false, shadowed, hit, colour, illumination);
 			result = (sample_reflection ? 0x80000000u : 0u) | (hit ? 0x40000000u : 0u) |
-				(sample_shadow ? 0x20000000u : 0u) | (shadowed ? 0x10000000u : 0u) | (colour & 0x00ffffffu);
+				(sample_shadow ? 0x20000000u : 0u) | (shadowed ? 0x10000000u : 0u) |
+				(sample_lighting ? 0x08000000u : 0u) | (colour & 0x00ffffffu);
+			cache[2u * (g.y * half_w + g.x) + 1u] = as_type<uint>(illumination);
 		}
 	}
-	cache[g.y * half_w + g.x] = result;
+	cache[2u * (g.y * half_w + g.x)] = result;
 }
 
 kernel void k_rt_pixels(uint2 g [[thread_position_in_grid]], constant uint4 &k [[buffer(0)]],
@@ -382,12 +414,15 @@ kernel void k_rt_pixels(uint2 g [[thread_position_in_grid]], constant uint4 &k [
 	if (!o && s == 0xffffffffu) return;
 	uint c = o ? polys[o - 1].colour : px[at];
 	if (o && indices[o - 1] != 0xffffffffu) {
-		const uint cached = k.w ? cache[(y / 2) * ((k.x + 1) / 2) + g.x / 2] : 0;
+		const uint cache_at = 2u * ((y / 2) * ((k.x + 1) / 2) + g.x / 2);
+		const uint cached = k.w ? cache[cache_at] : 0;
 		bool hit = (cached & 0x40000000u) != 0;
 		bool shadowed = (cached & 0x10000000u) != 0;
 		uint colour = cached & 0x00ffffffu;
+		float illumination = (cached & 0x08000000u) ? as_type<float>(cache[cache_at + 1u]) : 0;
 		c = rt_colour(c, float2(g.x, y) + 0.5f, receivers[indices[o - 1]], batches, nodes, triangles,
-			(cached & 0x80000000u) != 0, (cached & 0x20000000u) != 0, false, false, shadowed, hit, colour);
+			(cached & 0x80000000u) != 0, (cached & 0x20000000u) != 0, false, false, true,
+			(cached & 0x08000000u) != 0, shadowed, hit, colour, illumination);
 	}
 	if (s != 0xffffffffu) {
 		const uint h = (polys[s].colour >> 1) & 0x7f7f7fu;
@@ -400,7 +435,7 @@ kernel void k_rt_pixels(uint2 g [[thread_position_in_grid]], constant uint4 &k [
 struct mpoly { float x[4], y[4]; int32_t cx0, cx1, cy0, cy1, y0, rows; uint32_t span0, colour, flags, batch; };
 static_assert(sizeof(mpoly) == sizeof(gpu3d_poly), "gpu3d_poly is the shader's poly");
 static_assert(sizeof(gpu3d_rt_face) == 76 && sizeof(gpu3d_rt_receiver) == 176 &&
-	sizeof(gpu3d_rt_node) == 40 && sizeof(gpu3d_rt_triangle) == 44 && sizeof(gpu3d_rt_batch) == 24);
+	sizeof(gpu3d_rt_node) == 40 && sizeof(gpu3d_rt_triangle) == 44 && sizeof(gpu3d_rt_batch) == 1308);
 
 class gpu3d_metal final : public gpu3d
 {
@@ -520,7 +555,7 @@ private:
 			!put(m_rt_batches, rt->batches, rt->batch_count * sizeof(gpu3d_rt_batch)) ||
 			!put(m_rt_nodes, rt->nodes, rt->node_count * sizeof(gpu3d_rt_node)) ||
 			!put(m_rt_triangles, rt->triangles, rt->triangle_count * sizeof(gpu3d_rt_triangle)) ||
-			!put(m_rt_cache, nullptr, half_mode ? size_t((w + 1) / 2) * ((h + 1) / 2) * 4 : 16))) return false;
+			!put(m_rt_cache, nullptr, half_mode ? size_t((w + 1) / 2) * ((h + 1) / 2) * 8 : 16))) return false;
 		if (spans) memcpy(m_sbuf.contents, spans, nspans * sizeof(gpu3d_span));
 		const auto t0 = std::chrono::steady_clock::now();
 		id<MTLCommandBuffer> cb = [m_queue commandBuffer];

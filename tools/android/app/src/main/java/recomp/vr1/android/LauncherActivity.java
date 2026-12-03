@@ -41,7 +41,7 @@ public class LauncherActivity extends Activity {
         int padding = (int) (24 * getResources().getDisplayMetrics().density);
         layout.setPadding(padding, padding, padding, padding);
         TextView title = new TextView(this);
-        title.setText(BuildConfig.GAME_TITLE + " Recomp — Android prototype");
+        title.setText(BuildConfig.APP_TITLE + " — Android prototype");
         title.setTextSize(22);
         layout.addView(title);
         status = new TextView(this);

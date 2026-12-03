@@ -100,6 +100,8 @@ struct surface_effects
 	bool raytrace = true;
 	bool hidden = false;
 	reflection_surface reflection = reflection_surface::none;
+	float emissive = 0; // relative local-light intensity
+	bool emissive_cluster = false;
 	float depth_bias = 0; // model units along the face normal; positive sorts toward the camera
 	bool reflection_decal = false; // reflected coplanar detail, not a shadow caster
 	std::optional<std::array<float, 3>> reflection_normal; // model-space reflection shading normal
@@ -138,6 +140,7 @@ struct render_object
 	// (smooth motion) nonzero: a copy with a transform that pairs with the nearest one with the same
 	// key in the older list's paired slot, its transform blended with that one's
 	uint64_t key = 0;
+	std::optional<std::array<float, 3>> light;      // optional display-list light vector for polygon shading
 };
 
 struct record_visibility

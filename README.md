@@ -53,7 +53,7 @@ if play feels slow, lower the render scale or frame rate.
 
 Each game's section below lists what is specific to that game.
 
-<h2 align="center" id="virtua-racing">Virtua Racing Recomp</h2>
+<h2 align="center" id="virtua-racing">Virtua Racing Refueled</h2>
 
 <p align="center">
   <img src="assets/games/vr/screenshots/bay-bridge.png" alt="Racing on Bay Bridge in widescreen" width="900">
@@ -100,7 +100,7 @@ the game; switching layouts does not. Enabling it may reduce performance.
 **Known limitation:** with arcade detail enabled, Virt McPolygon can intermittently
 disappear in the Live Monitor, as in the original.
 
-**macOS:** open **Virtua Racing Recomp.app**. If macOS blocks it, allow it through
+**macOS:** open **Virtua Racing Refueled.app**. If macOS blocks it, allow it through
 **System Settings > Privacy & Security**.
 
 **Windows:** run the included executable. Windows may show a SmartScreen warning for preview builds.
@@ -191,17 +191,16 @@ automatically migrate to Standard. Saved Linear settings remain Arcade.
 
 ### Game-specific settings
 
-- **Display > Quality > Ray-traced shadows:** experimental hard shadows, Off by default. Choose Half or Full to enable; Half trades detail for fewer shadow rays. Uses the GPU when the selected 3D renderer supports it; otherwise the CPU path can be very slow.
-- **Display > Quality > Ray-traced reflections:** experimental reflections on Beginner and Expert water and car paint, Off by default. Choose Half or Full to enable; Half trades detail for fewer reflection rays. GPU tracing is preferred; CPU fallback can be very slow.
+- **Display > Quality > Ray tracing:** experimental hard shadows, water and car-paint reflections, and Medium tunnel lighting. Off by default; Half trades detail for fewer rays, while Full traces at full resolution. Uses the GPU when supported; CPU fallback can be very slow.
 - **Game:** choose your car color, language, course, and difficulty.
   With two players, Language is directly under Game and applies to both players
   and the Live Monitor. Player submenus keep car color, difficulty and service settings.
 
 ### Ray tracing comparison
 
-Beginner's bridge with ray-traced shadows and reflections disabled and enabled.
+Beginner's bridge with ray-tracing disabled and enabled.
 
-| RT shadows and reflections off | RT shadows and reflections on |
+| RT off | RT on |
 | --- | --- |
 | <img src="assets/games/vr/screenshots/ray-tracing-off.png" alt="Beginner bridge with ray tracing off: no bridge shadows on the road or reflections on the water" width="450"> | <img src="assets/games/vr/screenshots/ray-tracing-on.png" alt="Beginner bridge with ray tracing on: bridge shadows across the road and reflections on the water" width="450"> |
 

@@ -22,7 +22,7 @@ namespace {
 
 constexpr uint32_t KEY = 0xff000000u, SHADOW_KEY = 0xfd000000u, MOIRE_MARK = 0x01000000u;
 static_assert(sizeof(gpu3d_rt_face) == 76 && sizeof(gpu3d_rt_receiver) == 176 &&
-	sizeof(gpu3d_rt_node) == 40 && sizeof(gpu3d_rt_triangle) == 44 && sizeof(gpu3d_rt_batch) == 24);
+	sizeof(gpu3d_rt_node) == 40 && sizeof(gpu3d_rt_triangle) == 44 && sizeof(gpu3d_rt_batch) == 1308);
 static_assert(offsetof(gpu3d_rt_face, screen) == 36 && offsetof(gpu3d_rt_face, normal) == 60 &&
 	offsetof(gpu3d_rt_face, inverse_area) == 72 && offsetof(gpu3d_rt_receiver, source) == 152 &&
 	offsetof(gpu3d_rt_receiver, batch) == 156 && offsetof(gpu3d_rt_receiver, flags) == 160 &&
@@ -243,7 +243,7 @@ private:
 			if (!to_target) m_readback_valid = false;
 			if (upload_bytes > UINT32_MAX / 3u * 2u) { fprintf(stderr, "gpu3d sdl_gpu: shadow data exceeds upload limit\n"); return false; }
 			// Keep the cache after the indices: SDL_GPU permits only eight read-only buffers.
-			const size_t cache_bytes = half_mode ? size_t((w + 1) / 2) * ((h + 1) / 2) * 4 : 0;
+			const size_t cache_bytes = half_mode ? size_t((w + 1) / 2) * ((h + 1) / 2) * 8 : 0;
 			if (rt_sizes[0] + cache_bytes > UINT32_MAX / 3u * 2u) { fprintf(stderr, "gpu3d sdl_gpu: ray-tracing cache exceeds buffer limit\n"); return false; }
 			if (!grow(m_rt_indices, m_rt_indices_n, uint32_t(rt_sizes[0] + cache_bytes), true) ||
 				!grow(m_rt_receivers, m_rt_receivers_n, uint32_t(rt_sizes[1]), false) ||

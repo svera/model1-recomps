@@ -6,6 +6,8 @@
 #include <glm/geometric.hpp>
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -81,7 +83,7 @@ int main()
 		{0, 0, 1}, {0.6f, 0, 0.8f}, {1, 0, 0}, {0, 1, 0},
 	}};
 	std::array<uint32_t, width * 2> owners{};
-	std::array<uint32_t, count * 2> indices{};
+	std::array<uint32_t, count * 3> indices{};
 	std::array<gpu3d_rt_receiver, count> receivers{};
 	std::array<gpu3d_rt_batch, count> batches{};
 	std::array<uint32_t, count> expected{};
@@ -192,8 +194,8 @@ int main()
 	const auto *results = static_cast<const uint32_t *>(SDL_MapGPUTransferBuffer(dev, download, false));
 	require(results != nullptr, "map ray results");
 	for (uint32_t i = 0; i < count; i++) {
-		if (results[count + i] != expected[i]) {
-			fprintf(stderr, "ray %u: expected %08x, got %08x\n", i, expected[i], results[count + i]);
+		if (results[count + 2 * i] != expected[i]) {
+			fprintf(stderr, "ray %u: expected %08x, got %08x\n", i, expected[i], results[count + 2 * i]);
 			return 1;
 		}
 	}
@@ -213,8 +215,10 @@ int main()
 			face.a[0] = face.b[1] = 100;
 			face.inverse_area = 0.0001f;
 		}
-		std::array<uint32_t, n + half_count> sample_indices{};
+		std::array<uint32_t, n + 2 * half_count> sample_indices{};
 		sample_indices[1] = 1;
+		batches[0].local_light_count = 1;
+		batches[0].local_lights[0] = {{0, 0, 2}, 42};
 		const void *inputs[] = {sample_owners.data(), sample_receivers.data(), batches.data(), nodes.data(),
 			gpu_triangles.data(), sample_indices.data()};
 		const uint32_t lengths[] = {sizeof sample_owners, sizeof sample_receivers, sizeof batches,
@@ -270,7 +274,7 @@ int main()
 			SDL_ReleaseGPUFence(dev, done);
 			const auto *values = static_cast<const uint32_t *>(SDL_MapGPUTransferBuffer(dev, down, false));
 			require(values != nullptr, "map sample results");
-			std::array<uint32_t, n + half_count> results;
+			std::array<uint32_t, n + 2 * half_count> results;
 			std::copy_n(values, results.size(), results.begin());
 			SDL_UnmapGPUTransferBuffer(dev, down);
 			return results;
@@ -278,12 +282,29 @@ int main()
 		for (uint32_t mode : {1u, 2u, 3u}) {
 			const auto values = run_samples(mode);
 			const uint32_t mask = (mode & 1u ? 0xc0ffffffu : 0u) | (mode & 2u ? 0x30000000u : 0u);
-			require(values[n + 5] == (expected[0] & mask), "half sample");
-			require(values[n + 6] == 0, "mixed-owner half block");
-			require(values[n + 7] == (expected[1] & mask), "independent effect quality");
-			require(values[n] == (expected[0] & mask), "clipped half block");
-			require(values[n + 9] == (expected[0] & mask), "partial half block");
+			const uint32_t light_flag = mode & 2u ? 0x08000000u : 0u;
+			require(values[n + 2 * 5] == ((expected[0] & mask) | light_flag), "half sample");
+			require(values[n + 2 * 6] == 0, "mixed-owner half block");
+			require(values[n + 2 * 7] == (expected[1] & mask), "independent effect quality");
+			require(values[n] == ((expected[0] & mask) | light_flag), "clipped half block");
+			require(values[n + 2 * 9] == ((expected[0] & mask) | light_flag), "partial half block");
+			if (mode & 2u) {
+				const float falloff = 1.0f - 0.998f / 16.0f;
+				require(std::abs(std::bit_cast<float>(values[n + 2 * 5 + 1]) - 2.0f * falloff * falloff) < 1e-4f,
+					"half local-light intensity");
+			}
 		}
+		batches[0].local_lights[0].intensity = 0.25f;
+		for (uint32_t mode : {2u, 3u}) {
+			const auto dimmed = run_samples(mode);
+			const float falloff = 1.0f - 0.998f / 16.0f;
+			require(std::abs(std::bit_cast<float>(dimmed[n + 2 * 5 + 1]) - 0.5f * falloff * falloff) < 1e-4f,
+				"half local-light per-source intensity");
+		}
+		batches[0].local_lights[0].position[2] = 4;
+		const auto blocked = run_samples(3);
+		require((blocked[n + 2 * 5] & 0x08000000u) != 0 &&
+			std::bit_cast<float>(blocked[n + 2 * 5 + 1]) == 0, "half local-light occlusion");
 		for (auto *buffer : sample_buffers) SDL_ReleaseGPUBuffer(dev, buffer);
 		SDL_ReleaseGPUTransferBuffer(dev, up);
 		SDL_ReleaseGPUTransferBuffer(dev, down);

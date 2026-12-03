@@ -110,6 +110,29 @@ only applies the generic `object_effects::surface` result, preserving the flat-d
 when biasing a drawn face. RT availability is a `video_traits` capability, enabled only by VR.
 `build/bin/model1_video_test --raytrace-surfaces` checks surface exclusion without pixel comparisons.
 
+With both ray-traced shadows and reflections enabled, the Medium tunnel's yellow
+fixtures (material `0x363` in four track models) become local lights. The renderer
+derives light positions from their submitted quads, retains up to 64 per viewport
+batch, and traces distance-limited visibility rays with a 16-unit falloff. CPU,
+SDL_GPU and Metal apply the same yellow contribution to visible surfaces and cars;
+Half quality reuses local-light samples alongside shadow samples. Lights and blockers
+must be submitted in the same viewport batch. Turning ray tracing off preserves the
+previous tunnel appearance.
+
+The cars' yellow sparks use 31 nonempty models from `280019` to `28e097`
+(material `127`); `280004` is the empty frame and emits no light. The separate
+orange/red backfire animation uses 16 models from `241664` to `24a313`, each with
+120 individual triangular particles. With ray tracing enabled, each submitted
+car-owned cloud contributes one local light at the particles' average position,
+rather than one light per triangle. This bounds its cost and leaves room for other
+lights in the viewport. The spark geometry and its normal rendering are unchanged.
+Yellow sparks contribute one eighth of the tunnel/backfire light intensity, keeping
+their spill visible without washing out the road and car. This per-source intensity
+is applied on CPU, SDL_GPU and Metal, at both Half and Full quality.
+`build/bin/model1_video_test build/vr --spark-lighting-rom` checks both model
+sets against actual attract-mode and scripted game submissions without comparing
+rendered pixels.
+
 Tile-cache reuse is selected by each game's `tile_cache` callback: VR and SWA use revisions,
 SWA ignores palette changes for its disabled layer 6, and Wing War keeps its cross-map starfield
 and narrow scenes on per-frame redraws. VR's partial-HUD and row-span clearing optimizations,
@@ -224,16 +247,18 @@ of 9.991/12.449 and 10.025/12.835 ms before this change, versus 8.242/10.140
 and 8.138/10.361 ms after. These short runs include CPU work and exclude desktop
 presentation; the result is scene- and hardware-dependent.
 
-In the desktop game, set **Display > Quality > Ray-traced shadows** to Half or
-Full to enable it (Off by default). The setting is saved and shared between local
+In the desktop game, set **Display > Quality > Ray tracing** to Half or
+Full to enable shadows, reflections and tunnel lighting (Off by default). The setting is saved and shared between local
 cabinets. It uses the GPU when the selected 3D renderer supports it. The environment variables
 `M1_RT_SHADOWS=1` and `M1_RT_GPU=1` remain available for headless tools; a saved
 desktop setting takes precedence.
+Older settings migrate to Off if both effects were off; otherwise both are enabled,
+using Half if either previously enabled effect used Half, and Full otherwise.
 
 Half reuses one
 shadow sample within a 2x2 pixel block of a single visible polygon, tracing
 different polygon owners separately at boundaries. Shadows may look blockier or
-lose small details; reflection resolution remains independent. CPU fallback
+lose small details. CPU fallback
 reuses samples per polygon and raster worker, including overdraw, so worker
 boundaries can require extra rays. The setting is saved and shared between local
 cabinets. GPU pass overhead can outweigh the savings in some scenes. For headless
@@ -272,9 +297,8 @@ run here; appearance and performance are not established for every scene or plat
 
 ## Virtua Racing ray-traced reflections
 
-**Display > Quality > Ray-traced reflections** is a separate, Off-by-default
-experiment with Half and Full options, saved and shared between local cabinets.
-It can be enabled independently of traced shadows. In headless Virtua Racing tools, use `M1_RT_REFLECTIONS=1`;
+Reflections use the shared **Display > Quality > Ray tracing** setting.
+In headless Virtua Racing tools, use `M1_RT_REFLECTIONS=1`;
 `M1_RT_GPU=1` selects GPU tracing, otherwise the CPU is used. A saved desktop
 setting takes precedence. If the selected GPU backend cannot trace, the CPU fallback
 can be very slow.
@@ -282,8 +306,7 @@ can be very slow.
 Half reuses one
 reflection sample within each 2x2 pixel block of a single visible polygon, while
 different polygon owners at a block boundary are traced separately. It can reduce
-reflection detail and produce blockiness, without changing the shadow resolution
-setting. CPU fallback reuses samples per polygon and raster worker, including
+reflection detail and produce blockiness. CPU fallback reuses samples per polygon and raster worker, including
 overdraw; worker boundaries can require extra rays. GPU pass overhead and small
 or fragmented reflective surfaces can limit or outweigh the benefit. The setting
 is saved and shared between local cabinets. For headless `model1run` tests,
@@ -1111,8 +1134,8 @@ While VR's look-back control is held, the renderer rotates the world 180 degrees
 the HUD. Arcade look-back supplements only the camera's original 5x5 cell neighborhood,
 without its forward-facing visibility restriction. The camera cell is captured from R21 at
 `FF7DC5`, before later routines reuse that register. Static scenery, extra cars and breakable
-boards are restricted to that neighborhood; animated props' render-only mask reads add only
-its bits. The rear-view renderer clips geometry outside its view, and collision checks still
+boards are restricted to that neighborhood, and so are the renderer's copies of culled animated
+props. The rear-view renderer clips geometry outside its view, and collision checks still
 use the original stored masks. Full distance continues to supplement the entire course.
 External views orbit the player's car origin and upright axis from the world-space matrix
 submitted by `FEFB46`, keeping the car's distance and on-screen position rather than turning
@@ -2074,53 +2097,100 @@ every course-table object must be submitted exactly once, including
 objects from cells skipped by the arcade's budget. This is an automated coverage check, not visual
 verification.
 
-Animated trackside props have separate visibility checks. Full distance overrides reads of
-`501AA0..501ABC` at the render-only checks `FFD77A`, `FFD928`, `FFDABA` and `FFC1B2` (flags).
-Windmills (`FFB769`), animated start/goal banners (`FFB0EB`), roadside light poles (`FFAAC4`)
-the building beside the windmill (`FFB679`) and palm trees (`FFDC4D`) instead use `501AC0..501ADC`.
-These routines also check collisions: their newly admitted, originally invisible instances
-receive a far result only for those collision queries (`FFB797`, `FFB19D`, `FFB1BD`, `FFAAED`,
-`FFB6A7`, `FFDC94`), so extending
-their drawing does not enable distant collisions. Originally visible instances keep their real
-results. Scene-enable checks, stored masks, stored budgets and object command sizes are unchanged.
-Only these props' drawing calls bypass the submission-budget comparison, even with LOD On.
+Animated trackside props have their own visibility gates. Each handler tests its record's cell
+at the handler's address plus `0F`. The Bay Bridge rides (`FFD77A`, `FFD928`, `FFDABA`), flags
+(`FFC1B2`) and Acropolis's sailboats (`FFBF7B`) test `501AA0..501ABC`. Windmills (`FFB769`),
+start/goal banners (`FFB0EB`), roadside light poles (`FFAAC4`), the building beside the windmill
+(`FFB679`), tall palms (`FFDC4D`) and Big Forest's arrow boards (`FFD0E2`) test `501AC0..501ADC`.
+A gate controls more than the drawing. Behind it, the handler steps the prop's animation, runs
+its collision queries and submits its models, which changes the submission counters at `501124`,
+`5011A0` and `5017F4`.
+
+An earlier version made these reads return a full mask in Full distance, and it gave the added
+collision queries a far result. The CPU then ran the hidden props' code. Their animation, the
+submission counters and the frame timing differed from Arcade, and the whole-RAM comparison in
+`vr_gameplay_test` failed at frame 277, when 21 palms outside the mask started their first attract
+race.
+
+Full distance now reads the masks unchanged, and no collision result changes. The read hook
+only notes each gate's result for its record. The gates run before `FF7C1E` selects the cells,
+so at `FF7DC5` the update's list is complete. At the first static-scenery matrix, the renderer
+draws each culled prop from its record as host-only metadata, as it does for barriers and boards.
+It follows the handler's TGP commands (translate, scale and the rotations about X, Y and Z), its
+model and animation tables, the rides' fixed positions and the scene-enable byte at `501A35`.
+A prop that the CPU drew is not drawn again. Banner copies also use the camera-facing light
+`(0, 0, 1)` used by their arcade draw, rather than inheriting the scenery matrix's light;
+otherwise their shading changes abruptly at the visibility boundary. This only changes polygon
+shading, not the scene's ray-traced light or shadow casters. Tall palm copies, including the
+trunk and falling fronds of a struck palm, instead use the light in their record's viewport
+descriptor, as their arcade draw does. Smooth motion interpolates between the previous and current
+copy lights; short palms keep their existing scenery lighting.
+
+**A far prop does not move.** Its handler does not run, so its animation does not advance: a far
+windmill, palm, banner, flag, sailboat fleet or ride stays in its last pose. It moves again when
+it enters the arcade's mask, where the CPU draws it as before. A struck palm that leaves the mask
+keeps its shake angle and its falling fronds from the record.
+
+The last pose is the pose that the CPU drew, not the record's next step. A banner, a flag and a
+palm step their frame counter after the draw, so the copy draws the frame before the counter.
+The windmill, the wheel, the rides and the fleet step before the draw, so the copy draws the
+counter as it is. An earlier version of this branch drew the next step for a culled copy: at the
+visibility boundary, a banner, a flag or a palm jumped one frame forward, and the windmill and the
+rides one step back. The pose tests now also follow each record from its last drawn update to its
+first culled update, and they require the same matrices and models in both.
+
 Each part's matrix is attributed to its R25 record rather than a stale car record for smooth motion.
 The Expert course's roadside advertisement uses the same ownership at caller `FFB607`; otherwise
 the camera-follow interpolation for the stale car makes the sign move as the camera turns.
 `build/bin/model1_video_test build/vr --expert-billboard` checks its retained matrices against the
-interpolated world camera at several fractions of real Expert-course lists.
+interpolated world camera at several fractions of real Expert-course lists. Inside the mask, these
+props' drawing calls still bypass the submission-budget comparison in Full mode, even with LOD On.
+That bypass changes the CPU's work with LOD On. The whole-RAM comparison runs with LOD Off.
 
-Acropolis's ten sailboats share a render-only narrow-mask check at `FFBF7B`. Full overrides
-that read and the submission-budget check for caller `FFC0A1`, with R25 matrix ownership
-so smooth motion pairs the fleet's parts with their scenery record. Arcade retains the original culling.
-`build/bin/model1_video_test build/vr --acropolis-boats` selects Expert-only attract mode and
-checks all ten boat submissions and visible boat pixels in ultrawide near the final lakeside curve on both
-CPU backends, with LOD and smooth motion independently on and off. It also compares car
-simulation state with Arcade distance at matched completed scenery lists.
+Acropolis's sailboats circle and bob only while their gate passes. For a culled fleet, the
+renderer draws each of the ten boats from its place and model tables, its share of the fleet's
+turn, and its bob height (the TGP's product of `-0.00075` and the wave table). The CPU's copies
+keep the budget bypass for caller `FFC0A1` and R25 matrix ownership.
+`build/bin/model1_video_test build/vr --acropolis-boats` selects Expert-only attract mode on both
+CPU backends, with LOD and smooth motion independently on and off. It checks that the CPU draws
+the fleet for each passed gate and that the renderer draws ten boats for each culled gate. It
+also checks visible boat pixels in ultrawide near the final lakeside curve, the renderer's poses
+against the CPU's matrices of visible fleets, and car simulation state against Arcade distance
+at matched completed scenery lists.
+
+The renderer's poses are checked against the CPU's own matrices. For each prop that the CPU drew
+in an update, the test poses it from its record as drawn, and it compares that pose with the
+matrix in the smooth-motion list. Every compared part matches within 0.01.
 
 `build/bin/model1_video_test build/vr --attract-scenery` runs 6,000 attract frames per configuration
 on the interpreter and native backend, covering both distance settings and smooth/detail modes.
 The original three-part check at `FFD928` covers the large wheel, not the windmills; checking its
 submissions alone missed the windmill and banner culling. The expanded regression checks actual
 pixels from windmills, banners, flags, light poles, palms and the windmill's neighboring building beyond
-their original visibility masks, including 84
+their original visibility masks, including 86
 rear-facing distant-banner samples with smooth motion. It also compares all 16 cars' positions,
-speed, progress and collision state at 2,859 matched simulation updates; partial CPU updates at
-video-frame boundaries are deliberately not compared. Full draws both windmill parts on all
-990 calls, including 821 outside the original mask. Light poles remain submitted on all 12,608
-calls (11,164 outside the mask), and the neighboring building on all 990 calls (821 outside).
-The smooth checks detect visible distant poles in 62 pixel samples and the building in nine.
-Palms remain submitted on all 20,790 calls (18,415 outside their original mask), with visible
-distant palms in 122 smooth pixel samples and 121 with smooth motion off. Their collision
-query retains its real result inside the original mask; outside it the non-hit result prevents
-new impacts, crash sounds and detached fronds. All five palm drawing calls bypass the submission
-budget in Full mode, including the existing impact-animation parts. Arcade mode is unchanged.
-The fixed arrow boards at Big Forest's pit exit have their own render-only wide-mask check
-at `FFD0E2`. Full bypasses that check and the drawing budget at caller `FFD19C`, with R25
-matrix ownership. This handler has no collision queries. `build/bin/model1_video_test build/vr --direction-signs` checks
-6,000 frames including a Beginner race on both backends, with smoothing and LOD alternated.
-It verifies all 5,328 board calls (4,248 outside the original mask), visible distant boards in
-249 active-race pixel samples, and unchanged simulation across 2,699 matched updates.
+speed, progress and collision state at 2,859 matched simulation updates.
+
+Of 990 windmill gates, 821 fail: the renderer draws both windmill parts for each of them
+(1,642 copies). Light poles fail 11,164 of 12,608 gates, the neighboring building 821 of 990,
+and palms 18,415 of 20,790. The renderer draws exactly one copy of each part for each failed
+gate. The smooth checks detect visible distant poles in 62 pixel samples, the building in nine
+and palms in 125. Every pose of these props that the CPU drew matches its record pose. The
+counts are 338 windmill parts, 685 banners, 4,576 flag parts, 1,444 poles, 169 buildings,
+2,375 palms and 408 arrow boards.
+
+The wheel check also compares the three Bay Bridge rides' poses, and it requires one renderer
+copy of each wheel part for each culled gate while the rides run. In 6,000 attract frames, 658 of
+677 wheel gates fail, the renderer draws 1,974 wheel parts, and all 11,657 compared poses of
+animated props match. Arcade mode is unchanged.
+
+The fixed arrow boards at Big Forest's pit exit have their own wide-mask gate at `FFD0E2`.
+The renderer draws a culled board from its translation, three rotations and the handler's
+doubling scale. The CPU's copies keep the drawing-budget bypass at caller `FFD19C` and R25 matrix
+ownership. This handler has no collision queries. `build/bin/model1_video_test build/vr --direction-signs`
+checks 6,000 frames including a Beginner race on both backends, with smoothing and LOD alternated.
+It verifies the board gates, the renderer's copies of the culled boards, visible distant boards
+in active-race pixel samples, and unchanged simulation at matched updates.
 Breakable boards keep their original gate at `FFCC8C`: it freezes impact detection, motion,
 breakage and sound together outside the arcade mask. Full draws their meshes through the
 host-only scenery supplement at every distance, using each board's saved translation, three rotations and

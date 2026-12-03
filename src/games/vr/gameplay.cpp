@@ -49,6 +49,74 @@ std::array<float, 12> record_pose(model1 &machine, uint32_t record, const std::a
 	return transform;
 }
 
+// A TGP matrix in the scenery matrix's space: the commands at 0x12 (translate), 0x13 (scale)
+// and 0x14..0x16 (rotate about X, Y and Z), as the TGP program applies them.
+struct tgp_matrix
+{
+	glm::mat3 rotation{1};
+	glm::vec3 position{0};
+
+	void translate(float x, float y, float z) { position += rotation * glm::vec3(x, y, z); }
+	void scale(float s) { rotation *= s; }
+	void rotate(int first, int16_t angle)
+	{
+		const int second = (first + 1) % 3;
+		const float a = angle * (2.0f * 3.14159265358979323846f / 65536.0f);
+		const float s = std::sin(a), c = std::cos(a);
+		const glm::vec3 u = rotation[first], v = rotation[second];
+		rotation[first] = c * u - s * v;
+		rotation[second] = s * u + c * v;
+	}
+	void rotate_x(int16_t angle) { rotate(1, angle); }
+	void rotate_y(int16_t angle) { rotate(2, angle); }
+	void rotate_z(int16_t angle) { rotate(0, angle); }
+	std::array<float, 12> transform() const
+	{
+		std::array<float, 12> t;
+		for (int c = 0; c < 3; c++)
+			for (int r = 0; r < 3; r++) t[c * 3 + r] = rotation[c][r];
+		for (int r = 0; r < 3; r++) t[9 + r] = position[r];
+		return t;
+	}
+};
+
+uint32_t rom_word(model1 &machine, uint32_t address, uint32_t bytes)
+{
+	if (address > 0x1000000 - bytes ||
+		!((address < 0x300000 && address + bytes <= 0x300000) || address >= 0xf80000)) {
+		fprintf(stderr, "VR draw distance: invalid scenery ROM address %08x\n", address);
+		std::abort();
+	}
+	v60_bus &bus = machine;
+	return bus.read32(address);
+}
+
+float rom_float(model1 &machine, uint32_t address) { return std::bit_cast<float>(rom_word(machine, address, 4)); }
+
+// The animated props whose handlers test a visibility mask first, at handler + 0F.
+struct animated_prop { uint32_t handler, mask; };
+constexpr std::array<animated_prop, 11> ANIMATED_PROPS{ {
+	{ 0xffaab5, 0x501ac0 },   // light pole
+	{ 0xffb0dc, 0x501ac0 },   // start/goal banner
+	{ 0xffb66a, 0x501ac0 },   // building beside the windmill
+	{ 0xffb75a, 0x501ac0 },   // windmill
+	{ 0xffbf6c, 0x501aa0 },   // Acropolis sailboats
+	{ 0xffc1a3, 0x501aa0 },   // flag
+	{ 0xffd0d3, 0x501ac0 },   // Big Forest arrow board
+	{ 0xffd76b, 0x501aa0 },   // Bay Bridge rides
+	{ 0xffd919, 0x501aa0 },
+	{ 0xffdaab, 0x501aa0 },
+	{ 0xffdc3e, 0x501ac0 },   // tall palm
+} };
+constexpr uint32_t RIDES_ENABLED = 0x501a35;
+
+const animated_prop *find_animated_prop(uint32_t handler)
+{
+	for (const auto &prop : ANIMATED_PROPS)
+		if (prop.handler == handler) return &prop;
+	return nullptr;
+}
+
 void prepare_scenery(model1 &machine, gameplay_state &state)
 {
 	const auto &ram = machine.work_ram();
@@ -80,6 +148,8 @@ void prepare_scenery(model1 &machine, gameplay_state &state)
 			state.nearby_scenery[cell / 32] |= 1u << (cell % 32);
 		}
 	state.scenery_pending = true;
+	state.gated_props.swap(state.prop_gates);
+	state.prop_gates.clear();
 }
 
 bool supplement_cell(const gameplay_state &state, int cell)
@@ -95,14 +165,7 @@ std::vector<render_object> scenery_objects(model1 &machine, gameplay_state &stat
 	state.scenery_pending = false;
 	std::vector<render_object> objects;
 	const uint32_t table = bus.read32(0x501948);
-	auto read_rom = [&](uint32_t address, uint32_t bytes) {
-		if (address > 0x1000000 - bytes ||
-			!((address < 0x300000 && address + bytes <= 0x300000) || address >= 0xf80000)) {
-			fprintf(stderr, "VR draw distance: invalid scenery ROM address %08x\n", address);
-			std::abort();
-		}
-		return bus.read32(address);
-	};
+	auto read_rom = [&](uint32_t address, uint32_t bytes) { return rom_word(machine, address, bytes); };
 	read_rom(table, 256 * 4);
 	auto visit_cell = [&](int cell, auto visit) {
 		uint32_t record = read_rom(table + uint32_t(cell) * 4, 4);
@@ -260,6 +323,23 @@ std::vector<render_object> scenery_objects(model1 &machine, gameplay_state &stat
 		objects.push_back({ read_rom(list + 4, 4), read_rom(list, 12), 0, record, transform,
 			1, {}, uint64_t(record) << 2 });
 	}
+	// Animated props that their gate culled in this update. The CPU does not run their drawing
+	// code, so their animation stays where it stopped. Running that code would also advance it.
+	for (const auto &[record, visible] : state.gated_props) {
+		if (visible) continue;
+		const animated_prop *prop = find_animated_prop(machine.read32(record + 0xa));
+		if (!prop) continue;
+		const uint32_t cell = machine.read16(record + 0x34);
+		if (cell >= 256) {
+			fprintf(stderr, "VR draw distance: invalid animated scenery cell %u\n", cell);
+			std::abort();
+		}
+		if (!supplement_cell(state, int(cell))) continue;
+		const bool ride = prop->handler == 0xffd76b || prop->handler == 0xffd919 || prop->handler == 0xffdaab;
+		if (ride && !machine.read8(RIDES_ENABLED)) continue;
+		for (auto &object : animated_prop_objects(machine, record)) objects.push_back(std::move(object));
+	}
+	state.gated_props.clear();
 	return objects;
 }
 }
@@ -274,6 +354,8 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		machine.set_rear_view(false);
 		state->scenery_pending = false;
 		state->nearby_scenery.fill(0);
+		state->prop_gates.clear();
+		state->gated_props.clear();
 		state->attract_rank_pending = true;
 		state->observed_racers = 0;
 	};
@@ -398,19 +480,7 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		texture = machine.read32(body + 4);
 		size = 0;
 	};
-	callbacks.copro_result = [&machine, state](uint32_t pc, uint32_t value) {
-		// Full-distance props must retain the arcade's collision visibility.
-		if ((state->extended_draw_distance || machine.rear_view()) &&
-			(pc == 0xffb19d || pc == 0xffb1bd || pc == 0xffb797 || pc == 0xffaaed ||
-			 pc == 0xffb6a7 || pc == 0xffdc94)) {
-			const uint32_t cell = machine.read16(machine.cpu().reg(25) + 0x34);
-			if (cell >= 256) {
-				fprintf(stderr, "VR draw distance: invalid animated scenery cell %u\n", cell);
-				std::abort();
-			}
-			if (!(machine.read32(0x501ac0 + cell / 32 * 4) & (1u << (cell % 32))))
-				return std::bit_cast<uint32_t>(10000.0f);
-		}
+	callbacks.copro_result = [state](uint32_t pc, uint32_t value) {
 		return std::bit_cast<uint32_t>(lod_distance(state->lod, pc, std::bit_cast<float>(value)));
 	};
 	callbacks.read32_watch = 0x5011b0;
@@ -439,15 +509,16 @@ gameplay_callbacks create_gameplay(model1 &machine)
 					caller == 0xffcec9) return 0x7fffffffu;
 			}
 		}
-		// Render-only scenery and flags use the narrow mask; collidable props use the wider one.
-		if ((state->extended_draw_distance || machine.rear_view()) && address >= 0x501aa0 && address <= 0x501abc &&
-			(pc == 0xffd77a || pc == 0xffd928 || pc == 0xffdaba || pc == 0xffc1b2 ||
-			 pc == 0xffbf7b))
-			return value | (state->extended_draw_distance ? 0xffffffffu : state->nearby_scenery[(address - 0x501aa0) / 4]);
-		if ((state->extended_draw_distance || machine.rear_view()) && address >= 0x501ac0 && address <= 0x501adc &&
-			(pc == 0xffb0eb || pc == 0xffb769 || pc == 0xffaac4 || pc == 0xffb679 ||
-			 pc == 0xffdc4d || pc == 0xffd0e2))
-			return value | (state->extended_draw_distance ? 0xffffffffu : state->nearby_scenery[(address - 0x501ac0) / 4]);
+		// An animated prop's visibility gate also controls its animation and collisions. Only
+		// note the result: the renderer draws the culled props from their records.
+		if (address >= 0x501aa0 && address <= 0x501adc)
+			if (const animated_prop *prop = find_animated_prop(pc - 0xf);
+				prop && address >= prop->mask && address < prop->mask + 32) {
+				const uint32_t record = machine.cpu().reg(25);
+				const uint32_t cell = machine.read16(record + 0x34);
+				if (cell < 256 && address == prop->mask + cell / 32 * 4 && state->prop_gates.size() < 4096)
+					state->prop_gates.emplace_back(record, (value >> (cell % 32)) & 1);
+			}
 		// FE48DC selects the panorama's full-turn column from the camera heading.
 		if (machine.rear_view() && pc == 0xfe48dc && address == 0x501a2c)
 			return value ^ 0x8000;
@@ -556,6 +627,7 @@ void set_extended_draw_distance(model1 &machine, bool extended)
 	auto state = std::static_pointer_cast<gameplay_state>(machine.game_state());
 	state->extended_draw_distance = extended;
 	state->scenery_pending = false;
+	state->gated_props.clear();
 }
 
 void set_lod(model1 &machine, bool enabled)
@@ -568,6 +640,193 @@ float lod_distance(bool enabled, uint32_t caller, float distance)
 	// Only the two render-only car detail tests, never collision/proximity queries.
 	if (!enabled && (caller == 0xfefbf5 || caller == 0xff0d3b)) return -1.0f;
 	return distance;
+}
+
+uint32_t animated_prop_gate(uint32_t handler)
+{
+	return find_animated_prop(handler) ? handler + 0xf : 0;
+}
+
+uint32_t animated_prop_mask(uint32_t handler)
+{
+	const animated_prop *prop = find_animated_prop(handler);
+	return prop ? prop->mask : 0;
+}
+
+// Each case follows its handler's drawing path after the gate, and changes nothing. It gives the
+// pose that the handler drew last, so a culled copy keeps the last pose and does not jump. Where
+// the handler steps its animation before it draws, the record holds the drawn value. Where it
+// steps after it draws, the drawn value is one step before the record's.
+std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t record)
+{
+	std::vector<render_object> objects;
+	const uint32_t handler = machine.read32(record + 0xa);
+	auto field16 = [&](uint32_t offset) { return machine.read16(record + offset); };
+	auto angle = [&](uint32_t offset) { return int16_t(field16(offset)); };
+	auto number = [&](uint32_t offset) { return std::bit_cast<float>(machine.read32(record + offset)); };
+	auto origin = [&] {
+		tgp_matrix m;
+		m.translate(number(0x1e), number(0x22), number(0x26));
+		m.rotate_y(angle(0x2c));
+		return m;
+	};
+	auto fixed_origin = [&](uint32_t table) {
+		tgp_matrix m;
+		m.translate(rom_float(machine, table), rom_float(machine, table + 4), rom_float(machine, table + 8));
+		m.rotate_y(angle(0x2c));
+		return m;
+	};
+	auto draw = [&](const tgp_matrix &m, uint32_t list, int part) {
+		const uint32_t polygon = rom_word(machine, list, 12);
+		if (!polygon || polygon >= machine.polygon_rom().size() / 4) {
+			fprintf(stderr, "VR draw distance: invalid polygon %08x for animated record %06x\n", polygon, record);
+			std::abort();
+		}
+		objects.push_back({ rom_word(machine, list + 4, 4), polygon, 0, record, m.transform(),
+			1, {}, (uint64_t(record) << 2) | uint64_t(part) });
+	};
+	auto frame = [&](uint32_t mask, bool step_after) {
+		// The list table at 18 holds one model for each animation frame.
+		const uint16_t count = uint16_t(field16(0x1c) - (step_after ? 1 : 0));
+		return rom_word(machine, machine.read32(record + 0x18) + (count & mask) * 4, 4);
+	};
+	switch (handler) {
+	case 0xffaab5:   // light pole (FFAB69)
+	case 0xffb66a:   // building beside the windmill (FFB6FE)
+		draw(origin(), machine.read32(record + 0x18), 0);
+		break;
+	case 0xffb0dc:   // banner (FFB214): frame 1C, stepped after the draw
+		draw(origin(), frame(0x1f, true), 0);
+		// Its arcade draw uses the camera-facing light, not the static scenery's light.
+		objects.back().light = std::array<float, 3>{0, 0, 1};
+		break;
+	case 0xffb75a: {   // windmill (FFB7EE): blades turn by 200 before the draw
+		tgp_matrix m = origin();
+		draw(m, machine.read32(record + 0x18), 0);
+		m.translate(0, std::bit_cast<float>(0x4138a3d7u), std::bit_cast<float>(0xc08e147bu));
+		m.rotate_z(int16_t(field16(0x2e)));
+		draw(m, 0x2e00e0, 1);
+		break;
+	}
+	case 0xffbf6c: {   // ten sailboats (FFBF86): the fleet turns and bobs before the draw
+		const uint16_t heading = field16(0x2c);
+		uint32_t wave = field16(0x1c) & 0xff;
+		const uint32_t models = machine.read32(record + 0x18);
+		for (int i = 0; i < 10; i++, wave += 0x19) {
+			tgp_matrix m;
+			const uint32_t place = 0xffc0b6 + uint32_t(i) * 12;
+			m.translate(rom_float(machine, place), rom_float(machine, place + 4), rom_float(machine, place + 8));
+			m.rotate_y(int16_t(heading + i * 0x1999));
+			const uint16_t height = uint16_t(rom_word(machine, 0xfd9bc3 + wave * 2, 2));
+			m.translate(0, std::bit_cast<float>(0xba449ba6u) * float(height), rom_float(machine, 0xffc156 + uint32_t(i) * 4));
+			m.rotate_y(0x4000);
+			const uint16_t roll = uint16_t(height - 0x300);
+			m.rotate_x(int16_t(roll));
+			m.rotate_z(int16_t(roll << 1));
+			draw(m, rom_word(machine, models + uint32_t(i) * 4, 4), i);
+		}
+		break;
+	}
+	case 0xffc1a3: {   // flag (FFC204): pole, then cloth frame 1C, stepped after the draw
+		const tgp_matrix m = origin();
+		draw(m, 0x2e01c0, 0);
+		draw(m, frame(0x1f, true), 1);
+		break;
+	}
+	case 0xffd0d3: {   // arrow board (FFD134)
+		tgp_matrix m = origin();
+		m.rotate_x(angle(0x2a));
+		m.rotate_z(angle(0x2e));
+		m.scale(2);
+		draw(m, machine.read32(record + 0x18), 0);
+		break;
+	}
+	case 0xffd76b: {   // ride (FFD7D7): its arm swings from a table, stepped before the draw
+		tgp_matrix m = fixed_origin(0xffd8e3);
+		draw(m, machine.read32(record + 0x18), 0);
+		m.translate(0, std::bit_cast<float>(0x41d40000u), 0);
+		const uint16_t step = field16(0x1c);
+		int16_t swing = int16_t(rom_word(machine, 0xffd863 + (step & 0x3f) * 2, 2));
+		if (step & 0x40) swing = int16_t(-swing);
+		m.rotate_z(swing);
+		draw(m, 0x2e0110, 1);
+		break;
+	}
+	case 0xffd919: {   // wheel (FFD985): turns by 80 before the draw
+		const tgp_matrix base = fixed_origin(0xffda78);
+		tgp_matrix m = base;
+		m.translate(0, 0, -0.5f);
+		draw(m, 0x2e0130, 0);
+		m = base;
+		m.translate(0, std::bit_cast<float>(0x4230cccdu), -1);
+		draw(m, 0x2e0140, 1);
+		m = base;
+		m.translate(0, std::bit_cast<float>(0x4230cccdu), 2);
+		m.rotate_z(int16_t(field16(0x2e)));
+		draw(m, 0x2e0150, 2);
+		break;
+	}
+	case 0xffdaab: {   // ride (FFDB17): swings by 40 before the draw
+		tgp_matrix m = fixed_origin(0xffdbde);
+		draw(m, machine.read32(record + 0x18), 0);
+		const uint16_t swing = field16(0x2a);
+		int16_t tilt = int16_t(0x3fff - (swing >> 1));
+		if (tilt < 0) tilt = int16_t(-tilt);
+		m.translate(0, 4, std::bit_cast<float>(0xc04147aeu));
+		m.rotate_x(tilt);
+		draw(m, 0x2e0170, 1);
+		m.translate(0, std::bit_cast<float>(0xbf666666u), std::bit_cast<float>(0x413051ecu));
+		m.rotate_y(int16_t(swing << 4));
+		draw(m, 0x2e0180, 2);
+		break;
+	}
+	case 0xffdc3e: {   // tall palm (FFDD63): sway frame 1C, stepped after the draw
+		const tgp_matrix base = origin();
+		const uint32_t list = frame(0x7f, true);
+		if (!(machine.read8(record + 0x36) & 2)) {
+			draw(base, list, 0);
+			break;
+		}
+		// A struck palm (FFDDA5) shakes from a table and drops its fronds (FFDDF4).
+		tgp_matrix m = base;
+		if (const uint8_t shake = machine.read8(record + 0x38))
+			m.rotate_x(int16_t(rom_word(machine, 0xfd9061 + uint32_t(shake) * 2, 2)));
+		draw(m, list, 0);
+		const uint32_t fall = machine.read8(record + 0x37);
+		const uint32_t lift = 0xfd90a1 + fall * 4, reach = 0xfd9261 + fall * 4, tip = 0xfd9421 + fall * 2;
+		tgp_matrix crown = base;
+		crown.translate(0, 0, 1.5f);
+		for (int i = 0; i < 3; i++) {
+			tgp_matrix frond = crown;
+			frond.rotate_y(int16_t(std::array<uint16_t, 3>{ 0x93ff, 0x47ff, 0xbc01 }[i]));
+			frond.translate(0, rom_float(machine, lift + 0x10 * (i + 1)), rom_float(machine, reach + 0x10 * (i + 1)));
+			frond.rotate_x(int16_t(rom_word(machine, tip + 8 * (i + 1), 2)));
+			if (i) frond.scale(0.75f);
+			draw(frond, 0x2e04e0, 1 + i);
+		}
+		break;
+	}
+	}
+	if (handler == 0xffdc3e) {
+		const uint32_t view = machine.read32(record + 0xe);
+		if (view < 0x500000 || view > 0x53ffe4) {
+			fprintf(stderr, "VR draw distance: invalid palm view %08x for record %06x\n", view, record);
+			std::abort();
+		}
+		const std::array<float, 3> light{
+			std::bit_cast<float>(machine.read32(view + 0x10)),
+			std::bit_cast<float>(machine.read32(view + 0x14)),
+			std::bit_cast<float>(machine.read32(view + 0x18))
+		};
+		const glm::vec3 direction(light[0], light[1], light[2]);
+		if (!std::all_of(light.begin(), light.end(), [](float v) { return std::isfinite(v); }) ||
+			!std::isfinite(glm::dot(direction, direction)) || glm::dot(direction, direction) == 0) {
+			fprintf(stderr, "VR draw distance: invalid palm light for record %06x\n", record);
+			std::abort();
+		}
+		for (auto &object : objects) object.light = light;
+	}
+	return objects;
 }
 
 namespace {

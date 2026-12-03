@@ -27,7 +27,7 @@ def gitOutput = { List<String> args ->
 def nativeVersion = androidVersionName == null ? gitOutput(['describe', '--tags', '--always']) : androidVersionName
 def nativeCommit = gitOutput(['rev-parse', '--short', 'HEAD'])
 def games = [
-    vr:      [title: 'Virtua Racing', applicationId: 'recomp.vr1.android', io: 'model1io.zip', log: 'virtua-racing-log.txt'],
+    vr:      [title: 'Virtua Racing', appTitle: 'Virtua Racing Refueled', applicationId: 'recomp.vr1.android', io: 'model1io.zip', log: 'virtua-racing-log.txt'],
     swa:     [title: 'Star Wars Arcade', applicationId: 'recomp.swa.android', io: 'model1io.zip', log: 'swa-log.txt'],
     wingwar: [title: 'Wing War', applicationId: 'recomp.wingwar.android', io: 'model1io2.zip', log: 'wingwar-log.txt'],
 ]
@@ -82,9 +82,11 @@ android {
         games.each { id, game ->
             create(id) {
                 dimension 'game'
+                def appTitle = game.appTitle ?: "${game.title} Recomp"
                 applicationId game.applicationId
-                manifestPlaceholders = [appLabel: "${game.title} Recomp"]
+                manifestPlaceholders = [appLabel: appTitle]
                 buildConfigField 'String', 'GAME_TITLE', "\"${game.title}\""
+                buildConfigField 'String', 'APP_TITLE', "\"${appTitle}\""
                 buildConfigField 'String', 'GAME_ARCHIVE', "\"${id}.zip\""
                 buildConfigField 'String', 'IO_ARCHIVE', "\"${game.io}\""
                 buildConfigField 'String', 'LOG_NAME', "\"${game.log}\""
