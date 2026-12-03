@@ -126,7 +126,7 @@ orange/red backfire animation uses 16 models from `241664` to `24a313`, each wit
 car-owned cloud contributes one local light at the particles' average position,
 rather than one light per triangle. This bounds its cost and leaves room for other
 lights in the viewport. The spark geometry and its normal rendering are unchanged.
-Yellow sparks contribute one quarter of the tunnel/backfire light intensity, keeping
+Yellow sparks contribute one eighth of the tunnel/backfire light intensity, keeping
 their spill visible without washing out the road and car. This per-source intensity
 is applied on CPU, SDL_GPU and Metal, at both Half and Full quality.
 `build/bin/model1_video_test build/vr --spark-lighting-rom` checks both model

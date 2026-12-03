@@ -132,7 +132,7 @@ object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, 
 		const uint16_t pen = surface.material & 0x3ff;
 		const glm::vec3 n(normal[0], normal[1], normal[2]);
 		surface.emissive_cluster = collect && shadows && reflections && (backfire || sparks) && (flags & 3) == 2;
-		surface.emissive = surface.emissive_cluster ? (sparks ? 0.25f : 1.0f) :
+		surface.emissive = surface.emissive_cluster ? (sparks ? 0.125f : 1.0f) :
 			(collect && shadows && reflections && world && pen == 0x363 &&
 			 (polygon == 0xa41d3 || polygon == 0xa4a12 || polygon == 0xa7be5 || polygon == 0xa9b08) ? 1.0f : 0.0f);
 		const bool road_marking = world &&

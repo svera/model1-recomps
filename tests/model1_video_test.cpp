@@ -78,7 +78,7 @@ struct model1_video_test
 				assert(lights.empty() && particles == 0);
 			} else {
 				assert(lights.size() == 1 && particles > 0);
-				assert(lights[0].intensity == (backfire ? 1.0f : 0.25f));
+				assert(lights[0].intensity == (backfire ? 1.0f : 0.125f));
 				models++;
 			}
 		}
@@ -1062,7 +1062,7 @@ struct model1_video_test
 				auto effect = game::vr::video_effects(m, 0x400d00, model, rom);
 				game::surface_effects surface{0x127};
 				effect.surface(0, 0x01025602, {0, 0, -1}, true, surface);
-				assert(surface.emissive == (shadows && reflections ? 0.25f : 0.0f));
+				assert(surface.emissive == (shadows && reflections ? 0.125f : 0.0f));
 				assert(surface.emissive_cluster == (surface.emissive > 0));
 			}
 		}
