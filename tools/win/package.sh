@@ -1,7 +1,7 @@
 #!/bin/bash
 # The Windows releases, cross-compiled on the Mac with MinGW-w64 (brew install mingw-w64):
-#   tools/win/package.sh [game ...]   ->  build/win/<game>/<FILE>Recomp-windows.zip
-#                                         (VirtuaRacingRecomp-windows.zip)
+#   tools/win/package.sh [game ...]   ->  build/win/<game>/<RELEASE_NAME>-windows.zip
+#                                         (VirtuaRacingRefueled-windows.zip)
 # With no game named, every game enabled in tools/release/games.sh is built (currently VR, SWA and Wing War; settings:
 # tools/games/<game>/release/game.sh). Each holds the game's .exe, SDL3.dll, the assets, README and
 # LICENSES. No ROMs or anything made from them: each game reads the player's own set at start-up.
@@ -69,12 +69,12 @@ V4=$(echo "$VER" | sed -E 's/^v//; s/-([0-9]+)-g[0-9a-f]+$/.\1/' | awk -F. '{ pr
 
 for G in $GAMES; do
 	release_game $G
-	EXE=$FILE ZIP=${FILE}Recomp-windows.zip
+	EXE=$FILE ZIP=${RELEASE_NAME}-windows.zip
 	ICON=; [ -z "$ICO" ] || ICON="1 ICON \"$PWD/$ICO\""
 	W=$D/$G
 	mkdir -p "$W"
 	# the manifest (tools/win/app.manifest), named for the game
-	sed "s/@NAME@/${FILE}Recomp/" tools/win/app.manifest > "$W/$G.manifest"
+	sed "s/@NAME@/${RELEASE_NAME}/" tools/win/app.manifest > "$W/$G.manifest"
 	cat > "$W/$G.rc" <<RC
 $ICON
 1 24 "$W/$G.manifest"

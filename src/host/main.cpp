@@ -382,6 +382,16 @@ std::string host_app_name()
 	return std::string(host_title()) + " Recomp";
 }
 
+const char *host_window_title()
+{
+	return host_game().name == "vr" ? "Virtua Racing Refueled" : host_title();
+}
+
+std::string host_display_app_name()
+{
+	return host_game().name == "vr" ? host_window_title() : host_app_name();
+}
+
 struct pad_state
 {
 	bool back_was = false, back_combo = false, start_was = false;
@@ -1485,8 +1495,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		if (p && layout != cabinet_layout::windows) { c.display = cabinets[0]->display; continue; }
 		c.display = std::make_shared<local_display>();
 		const bool split = layout != cabinet_layout::windows;
-		const std::string title = split ? host_title() :
-			std::string(host_title()) + " - Cabinet " + std::to_string(p + 1) + " (P/Esc pause both, F3 reset both)";
+		const std::string title = split ? host_window_title() :
+			std::string(host_window_title()) + " - Cabinet " + std::to_string(p + 1) + " (P/Esc pause both, F3 reset both)";
 		const int width = layout == cabinet_layout::side_by_side ? 1280 : split ? 800 : 640;
 		const int height = split ? (layout == cabinet_layout::side_by_side ? 480 : 600) : 480;
 		const bool start_fullscreen = fullscreen > 0 || (fullscreen < 0 && c.config.fullscreen);
@@ -1729,7 +1739,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		if (shared) c.display = cabinets[0]->display;
 		else {
 			c.display = std::make_shared<local_display>();
-			const std::string title = std::string(host_title()) + " - Live Monitor";
+			const std::string title = std::string(host_window_title()) + " - Live Monitor";
 			c.display->window = SDL_CreateWindow(title.c_str(), 640, 480,
 				SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (hidden ? SDL_WINDOW_HIDDEN : 0));
 			if (!c.display->window) { fprintf(stderr, "Live Monitor: window: %s\n", SDL_GetError()); return false; }
@@ -1931,7 +1941,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			fprintf(stderr, "two cabinets: could not initialize join overlay from %s\n", assets.c_str());
 			return 1;
 		}
-		join_overlay.set_footer(host_app_name() + " " + M1_VERSION + (*M1_DATE ? std::string(" \u00b7 ") + M1_DATE : ""));
+		join_overlay.set_footer(host_display_app_name() + " " + M1_VERSION + (*M1_DATE ? std::string(" \u00b7 ") + M1_DATE : ""));
 	}
 	bool running = true, paused = false, menu_failed = false;
 	std::array<uint64_t, 5> next_picture{};
@@ -2878,7 +2888,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		queued_controller = 0;
 		if (return_to_solo) joined_controllers = {};
 		if (return_to_solo) player1_started = false;
-		if (on_demand && !SDL_SetWindowTitle(cabinets[0]->display->window, host_title())) {
+		if (on_demand && !SDL_SetWindowTitle(cabinets[0]->display->window, host_window_title())) {
 			fprintf(stderr, "two cabinets: window title: %s\n", SDL_GetError());
 			return false;
 		}
@@ -3040,7 +3050,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		if (audio) SDL_ClearAudioStream(audio.get());
 		frame_clock.reset();
 		last = SDL_GetTicksNS();
-		if (!SDL_SetWindowTitle(cabinets[0]->display->window, host_title())) {
+		if (!SDL_SetWindowTitle(cabinets[0]->display->window, host_window_title())) {
 			fprintf(stderr, "two cabinets: session title: %s\n", SDL_GetError());
 			return false;
 		}
@@ -3704,7 +3714,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					for (int p = 0; p < cabinet_count; p++) {
 						cabinets[p]->config.timings = perf_enabled;
 						cabinets[p]->settings_dirty = true;
-						if (!perf_enabled && !SDL_SetWindowTitle(cabinets[p]->display->window, host_title())) {
+						if (!perf_enabled && !SDL_SetWindowTitle(cabinets[p]->display->window, host_window_title())) {
 							fprintf(stderr, "two cabinets: window title: %s\n", SDL_GetError());
 							return 1;
 						}
@@ -4310,7 +4320,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			}
 			char title[256];
 			snprintf(title, sizeof title, "%s | %.1f FPS | CPU %.2f ms | Draw %.2f ms | Present %.2f ms",
-				host_title(), perf_frames / seconds, double(perf_sim_total) / perf_frames / 1e6,
+				host_window_title(), perf_frames / seconds, double(perf_sim_total) / perf_frames / 1e6,
 				double(render_total) / std::max<uint64_t>(1, render_count) / 1e6,
 				double(perf_present_total) / std::max<size_t>(1, perf_present_samples.size()) / 1e6);
 			for (int p = 0; p < cabinet_count; p++)
@@ -4938,7 +4948,7 @@ int main(int argc, char **argv)
 		}
 	}
 	window_fullscreen fullscreen_state;
-	SDL_Window *win = SDL_CreateWindow(host_title(), win_w, win_h,
+	SDL_Window *win = SDL_CreateWindow(host_window_title(), win_w, win_h,
 									   SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
 									   window_fullscreen::creation_flags(fullscreen) |
 									   (getenv("M1_HIDDEN") ? SDL_WINDOW_HIDDEN : 0));   // testing: never on screen
@@ -5492,8 +5502,8 @@ int main(int argc, char **argv)
 	// 496x384 fills a 4:3 tube on the cabinet; widescreen widens the same picture
 	auto present_shape = [&] {
 		char title[96];
-		if (link_player) snprintf(title, sizeof title, "%s  Cabinet %d  %dx  %s", host_title(), link_player, cfg.scale, ASPECT_NAMES[aspect_i]);
-		else snprintf(title, sizeof title, "%s  %dx  %s", host_title(), cfg.scale, ASPECT_NAMES[aspect_i]);
+		if (link_player) snprintf(title, sizeof title, "%s  Cabinet %d  %dx  %s", host_window_title(), link_player, cfg.scale, ASPECT_NAMES[aspect_i]);
+		else snprintf(title, sizeof title, "%s  %dx  %s", host_window_title(), cfg.scale, ASPECT_NAMES[aspect_i]);
 		SDL_SetRenderLogicalPresentation(ren, int(std::lround(384 * shape_now)), 384, SDL_LOGICAL_PRESENTATION_LETTERBOX);
 		SDL_SetWindowTitle(win, title);
 	};
@@ -5670,7 +5680,7 @@ int main(int argc, char **argv)
 	game_menu menu;
 	if (!menu.init(win, ren, find_assets()))
 		fprintf(stderr, "menu: couldn't load assets/ui (the game runs without it)\n");
-	menu.set_footer(host_app_name() + " " + M1_VERSION + (*M1_DATE ? std::string(" \u00b7 ") + M1_DATE : ""));
+	menu.set_footer(host_display_app_name() + " " + M1_VERSION + (*M1_DATE ? std::string(" \u00b7 ") + M1_DATE : ""));
 	// a new scale or shape reallocates the picture: draw it again at once when the game is stopped
 	display_frame_trace display_trace;
 	auto redraw_if_stopped = [&] {
@@ -6540,7 +6550,7 @@ int main(int argc, char **argv)
 			pstate[0] = pstate[1] = pad_state{};
 			resume_clock();
 			SDL_SetWindowTitle(win, preview_credits ? "SWA: credits preview - P to play, Esc for display settings" :
-				(std::string(host_title()) + ": manual handoff paused - P to play").c_str());
+				(std::string(host_window_title()) + ": manual handoff paused - P to play").c_str());
 			fprintf(stderr, "input replay: %s %zu frames, RAM hash %016llx in %.1f s; paused for manual control (P to play)\n",
 				replay_until < 0 ? "verified" : "replayed the first", replay.frames.size(), (unsigned long long)actual,
 				double(SDL_GetTicksNS() - replay_start) / 1e9);
@@ -6807,7 +6817,7 @@ int main(int argc, char **argv)
 				}
 				else if (e.key.scancode == SDL_SCANCODE_P) {
 					paused = !paused;
-					if (replay_mode) SDL_SetWindowTitle(win, paused ? (std::string(host_title()) + ": manual play paused - P to play").c_str() : host_title());
+					if (replay_mode) SDL_SetWindowTitle(win, paused ? (std::string(host_window_title()) + ": manual play paused - P to play").c_str() : host_window_title());
 					if (paused) save_recording("paused");
 				}
 				else if (e.key.scancode == SDL_SCANCODE_F9 && !force_frame_timings) { perf.show = cfg.timings = !perf.show; cfg_dirty = true; if (!perf.show) present_shape(); }
@@ -7520,7 +7530,7 @@ int main(int argc, char **argv)
 				char t[200];
 				const double secs = double(SDL_GetTicksNS() - perf.since) / 1e9;
 				snprintf(t, sizeof t, "%s  %dx  %.0f passes/s  %.0f shown/s  load %.0f%%  game %.1f ms/frame (max %.1f)  picture %.1f ms  sound dropouts %d",
-						 host_title(),
+						 host_window_title(),
 						 cfg.scale, 120 / secs, perf.shown / secs, perf.work / (secs * 1e7), perf.emu / (secs * FRAME_HZ) / 1e6, perf.emu_max / 1e6,
 						 perf.present / 120e6, perf.starved);
 				SDL_SetWindowTitle(win, t);

@@ -2,7 +2,8 @@
 # tools/linux/container.sh) from the repository's root. Enabled games are listed in release_games;
 # each needs tools/games/<game>/release/game.sh, its settings:
 #   TITLE        the app's name ("Virtua Fighter Recomp")
-#   FILE         the .exe's, the Linux folder's and launcher's ($R/$FILE.sh) and the downloads' name
+#   FILE         the executable, Linux folder, and launcher name ($R/$FILE.sh)
+#   RELEASE_NAME the package download name (defaults to $FILE plus "Recomp")
 #   PROG         the make target built (build/bin/$PROG: <game>-native, or <game> on the interpreter)
 #   MAC_ID       the Mac app's bundle identifier
 #   COPYRIGHT    the .exe's copyright line
@@ -26,10 +27,11 @@ release_games()
 # the settings of game $1 (R: its release folder)
 release_game()
 {
-	TITLE= FILE= PROG= MAC_ID= COPYRIGHT= ICNS= ICO= PNG=
+	TITLE= FILE= RELEASE_NAME= PROG= MAC_ID= COPYRIGHT= ICNS= ICO= PNG=
 	README_MAC= README_WIN= README_LINUX= ROMS_README= FAST_BUILD=
 	R=tools/games/$1/release
 	. ./$R/game.sh
+	RELEASE_NAME=${RELEASE_NAME:-${FILE}Recomp}
 }
 
 # copies game $1's assets into the folder $2 (a package's assets/)

@@ -25,7 +25,7 @@ tools/android/build.sh assembleVrRelease assembleSwaRelease assembleWingwarRelea
 mkdir -p build/android-release
 for game in vr swa wingwar; do
     case "$game" in
-        vr) name=VirtuaRacingRecomp-android.apk ;;
+        vr) name=VirtuaRacingRefueled-android.apk ;;
         swa) name=StarWarsArcadeRecomp-android.apk ;;
         wingwar) name=WingWarRecomp-android.apk ;;
     esac

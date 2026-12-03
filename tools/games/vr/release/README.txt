@@ -1,19 +1,19 @@
-VIRTUA RACING RECOMP (preview)
-==============================
+VIRTUA RACING REFUELED (preview)
+================================
 
 An unofficial fan project, not made, approved or supported by SEGA.
 No game files are included. You need your own MAME "vr" set (vr.zip) and the Model 1 I/O
 board's program (model1io.zip).
 
 FIRST LAUNCH
-Start Virtua Racing Recomp. It asks for your vr.zip, checks it and copies it into its user-data
+Start Virtua Racing Refueled. It asks for your vr.zip, checks it and copies it into its user-data
 folder, so you only do this once. Put model1io.zip next to your vr.zip first: it is copied too.
 The wheel and pedals go through the I/O board, so without model1io.zip the game starts but you
 can't steer or accelerate.
 
 On Steam Deck / Linux, put vr.zip and model1io.zip in the package's roms
-folder instead: Game Mode has no file picker. Then add VirtuaRacing.sh as a Non-Steam Game and set
-Start In to the extracted VirtuaRacing folder.
+folder instead: Game Mode has no file picker. Then add VirtuaRacingRefueled.sh as a Non-Steam Game and set
+Start In to the extracted VirtuaRacingRefueled folder.
 
 Keep your ROMs in a folder of your own? Add  roms_folder = <your folder>  to settings.ini, or
 start the game with  --roms "<your folder>".

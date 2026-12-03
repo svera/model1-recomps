@@ -22,17 +22,17 @@ jobs:
         include:
           - platform: mac
             runner: macos-15
-            archive: build/mac/vr/VirtuaRacingRecomp-mac.zip
+            archive: build/mac/vr/VirtuaRacingRefueled-mac.zip
             swa_archive: build/mac/swa/StarWarsArcadeRecomp-mac.zip
             wingwar_archive: build/mac/wingwar/WingWarRecomp-mac.zip
           - platform: win
             runner: macos-15
-            archive: build/win/vr/VirtuaRacingRecomp-windows.zip
+            archive: build/win/vr/VirtuaRacingRefueled-windows.zip
             swa_archive: build/win/swa/StarWarsArcadeRecomp-windows.zip
             wingwar_archive: build/win/wingwar/WingWarRecomp-windows.zip
           - platform: linux
             runner: ubuntu-24.04
-            archive: build/linux/vr/VirtuaRacingRecomp-linux.tar.gz
+            archive: build/linux/vr/VirtuaRacingRefueled-linux.tar.gz
             swa_archive: build/linux/swa/StarWarsArcadeRecomp-linux.tar.gz
             wingwar_archive: build/linux/wingwar/WingWarRecomp-linux.tar.gz
     env:
@@ -141,16 +141,16 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           gh release upload "$RELEASE_TAG" \
-            packages/vr/VirtuaRacingRecomp-mac.zip \
-            packages/vr/VirtuaRacingRecomp-windows.zip \
-            packages/vr/VirtuaRacingRecomp-linux.tar.gz \
+            packages/vr/VirtuaRacingRefueled-mac.zip \
+            packages/vr/VirtuaRacingRefueled-windows.zip \
+            packages/vr/VirtuaRacingRefueled-linux.tar.gz \
             packages/swa/StarWarsArcadeRecomp-mac.zip \
             packages/swa/StarWarsArcadeRecomp-windows.zip \
             packages/swa/StarWarsArcadeRecomp-linux.tar.gz \
             packages/wingwar/WingWarRecomp-mac.zip \
             packages/wingwar/WingWarRecomp-windows.zip \
             packages/wingwar/WingWarRecomp-linux.tar.gz \
-            packages/VirtuaRacingRecomp-android.apk \
+            packages/VirtuaRacingRefueled-android.apk \
             packages/StarWarsArcadeRecomp-android.apk \
             packages/WingWarRecomp-android.apk \
             --clobber
