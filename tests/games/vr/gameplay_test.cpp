@@ -608,6 +608,9 @@ static void animated_scenery_settings()
 		machine.set_rear_view(rear);
 		auto state = std::static_pointer_cast<game::vr::gameplay_state>(machine.game_state());
 		for (int i = 0; i < 8; i++) state->nearby_scenery[i] = 1u << (i * 3);
+		// The gates also control animation and collisions: they always read the arcade's masks.
+		// A gate's read of its record's own cell only notes the result for the renderer.
+		machine.cpu().set_reg(25, 0x407900);
 		for (uint32_t pc : { 0xffd77au, 0xffd928u, 0xffdabau, 0xffc1b2u, 0xffbf7bu, 0xffb57eu,
 			0xffb0ebu, 0xffb769u, 0xffaac4u, 0xffb679u, 0xffd644u, 0xffdc4du, 0xffd0e2u, 0xffcc8cu,
 			0xfef9f3u, 0xfefdb2u, 0xfefe08u, 0xfea9d3u, 0xfedd7au, 0xff4198u, 0xff5ce4u,
@@ -617,13 +620,23 @@ static void animated_scenery_settings()
 				pc == 0xffb679 || pc == 0xffdc4d || pc == 0xffd0e2;
 			const bool narrow_mask = pc == 0xffd77a || pc == 0xffd928 || pc == 0xffdaba ||
 				pc == 0xffc1b2 || pc == 0xffbf7b;
-			for (uint32_t address = 0x501a9c; address <= 0x501ae0; address += 4) {
-				machine.write32(address, 0x12345678);
-				const bool mask = (narrow_mask && address >= 0x501aa0 && address <= 0x501abc) ||
-					(wide_mask && address >= 0x501ac0 && address <= 0x501adc);
-				const uint32_t added = full ? 0xffffffffu : state->nearby_scenery[((address - 0x501aa0) & 31) / 4];
-				assert(machine.read32(address) == (mask && (full || rear) ? 0x12345678u | added : 0x12345678u));
-				assert(machine.work_ram()[address - 0x500000] == 0x78);
+			assert(game::vr::animated_prop_gate(pc - 0xf) == (wide_mask || narrow_mask ? pc : 0u));
+			if (wide_mask || narrow_mask)
+				assert(game::vr::animated_prop_mask(pc - 0xf) == (wide_mask ? 0x501ac0u : 0x501aa0u));
+			for (int cell : { 0, 37, 255 }) {
+				machine.write16(0x407934, uint16_t(cell));
+				for (uint32_t address = 0x501a9c; address <= 0x501ae0; address += 4) {
+					const uint32_t value = (address & 4) ? 0x12345678u : 0x87654321u;
+					machine.write32(address, value);
+					state->prop_gates.clear();
+					assert(machine.read32(address) == value);
+					assert(machine.work_ram()[address - 0x500000] == uint8_t(value));
+					const uint32_t base = wide_mask ? 0x501ac0 : 0x501aa0;
+					if ((wide_mask || narrow_mask) && address == base + cell / 32 * 4) {
+						assert(state->prop_gates.size() == 1 && state->prop_gates[0].first == 0x407900);
+						assert(state->prop_gates[0].second == bool((value >> (cell % 32)) & 1));
+					} else assert(state->prop_gates.empty());
+				}
 			}
 			machine.write8(0x501a35, 0);
 			assert(machine.read8(0x501a35) == 0);

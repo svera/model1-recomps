@@ -3520,6 +3520,119 @@ struct model1_video_test
 		assert(samples > 1000 && moving > 100 && wrong == 0);
 	}
 
+	// Compares VR's renderer-only animated props with the CPU's own drawing of the same props.
+	// At the scenery matrix, the CPU drew this update's visible props: their records give the
+	// poses as drawn. Struck palms shake from a counter that the pose cannot undo, so skip them.
+	struct animated_prop_poses
+	{
+		model1 &m;
+		std::vector<game::render_object> reference;
+		std::map<uint32_t, int> matching, wrong;
+		// The transition to culled: the parts that the CPU drew last for each record (world space), and
+		// for each handler the culled copies that keep that pose (held) or show another one (jumped).
+		// A record counts only when the CPU drew it in the update just before (a course change reuses records).
+		std::map<uint32_t, std::pair<int, std::vector<std::pair<uint32_t, glm::mat4>>>> last_drawn;
+		int updates = 0;
+		std::map<uint32_t, int> held, jumped;
+		std::vector<std::string> jumps;   // the first jumps, for the report
+
+		static bool struck_palm(model1 &m, uint32_t record)
+		{
+			return m.read32(record + 0xa) == 0xffdc3e && (m.read8(record + 0x36) & 2);
+		}
+		void capture()
+		{
+			auto state = std::static_pointer_cast<game::vr::gameplay_state>(m.game_state());
+			if (m.cpu().pc() != 0xff8500 || m.read32(m.cpu().reg(31)) != 0xff846f || !state->scenery_pending) return;
+			reference.clear();
+			for (const auto &[record, visible] : state->gated_props) {
+				if (struck_palm(m, record)) continue;
+				if (visible) {
+					for (auto &o : game::vr::animated_prop_objects(m, record)) reference.push_back(o);
+					continue;
+				}
+				// The gate culls a record that the CPU drew before: its copy must keep the last pose.
+				const auto last = last_drawn.find(record);
+				if (last == last_drawn.end()) continue;
+				if (last->second.first != updates) {
+					last_drawn.erase(last);
+					continue;
+				}
+				const uint32_t handler = m.read32(record + 0xa);
+				for (const auto &o : game::vr::animated_prop_objects(m, record)) {
+					glm::mat4 expected(1);
+					const float *v = o.transform->data();
+					for (int c = 0; c < 3; c++) for (int k = 0; k < 3; k++) expected[c][k] = v[c * 3 + k];
+					for (int k = 0; k < 3; k++) expected[3][k] = v[9 + k];
+					float best = std::numeric_limits<float>::infinity();
+					for (const auto &[polygon, actual] : last->second.second) {
+						if (polygon != o.polygon) continue;
+						float error = 0;
+						for (int c = 0; c < 4; c++)
+							for (int r = 0; r < 3; r++) error = std::max(error, std::fabs(actual[c][r] - expected[c][r]));
+						best = std::min(best, error);
+					}
+					// Another model (the next frame of a banner, a flag or a palm) is another pose too.
+					(best < .01f ? held : jumped)[handler]++;
+					if (best >= .01f && jumps.size() < 8) {
+						char line[200];
+						snprintf(line, sizeof line, "frame %d record %06x handler %06x polygon %06x error %g (%zu drawn parts)",
+							int(m.frame_number()), record, handler, o.polygon, double(best), last->second.second.size());
+						jumps.push_back(line);
+					}
+				}
+				last_drawn.erase(last);
+			}
+		}
+		// After a frame: a new list holds the matrices that the CPU drew with.
+		void compare()
+		{
+			const auto &list = m.m_logic[1];
+			if (list.frame != m.frame_number() - 1 || !list.has_camera) return;
+			auto mat = [](const float *v) {
+				glm::mat4 r(1);
+				for (int c = 0; c < 3; c++) for (int k = 0; k < 3; k++) r[c][k] = v[c * 3 + k];
+				for (int k = 0; k < 3; k++) r[3][k] = v[9 + k];
+				return r;
+			};
+			const glm::mat4 camera = glm::inverse(mat(list.camera.data()));
+			updates++;
+			std::map<uint32_t, std::vector<std::pair<uint32_t, glm::mat4>>> drawn;
+			for (const auto &slot : list.slots) {
+				if (slot.owner < 0x407900 || slot.owner >= 0x410000 || slot.polys.empty()) continue;
+				const uint32_t handler = m.read32(slot.owner + 0xa);
+				if (!game::vr::animated_prop_gate(handler)) continue;
+				if (!struck_palm(m, slot.owner)) drawn[slot.owner].push_back({ slot.polys[0], camera * mat(slot.mat) });
+				// Boats share models, so a part matches the closest copy with its model.
+				float best = std::numeric_limits<float>::infinity();
+				for (const auto &object : reference) {
+					if (object.owner != slot.owner || object.polygon != slot.polys[0]) continue;
+					const glm::mat4 actual = camera * mat(slot.mat), expected = mat(object.transform->data());
+					float error = 0;
+					for (int c = 0; c < 4; c++)
+						for (int r = 0; r < 3; r++) error = std::max(error, std::fabs(actual[c][r] - expected[c][r]));
+					best = std::min(best, error);
+				}
+				if (best < std::numeric_limits<float>::infinity()) (best < .01f ? matching : wrong)[handler]++;
+			}
+			for (auto &[record, parts] : drawn) last_drawn[record] = { updates, std::move(parts) };
+		}
+		void report_transitions(const char *name) const
+		{
+			for (const auto &[handler, count] : held)
+				printf("%s: handler %06x keeps its last pose in %d culled parts\n", name, handler, count);
+			for (const auto &[handler, count] : jumped)
+				printf("%s: handler %06x shows another pose in %d culled parts\n", name, handler, count);
+			for (const auto &line : jumps) printf("%s: jump at %s\n", name, line.c_str());
+			fflush(stdout);
+		}
+		int count(const std::map<uint32_t, int> &counts, uint32_t handler) const
+		{
+			const auto found = counts.find(handler);
+			return found == counts.end() ? 0 : found->second;
+		}
+	};
+
 	static void trackside_collisions()
 	{
 		model1::regions regions;
@@ -3533,14 +3646,12 @@ struct model1_video_test
 				for (bool visible : { false, true }) {
 					const uint32_t mask = visible ? 1u << (cell % 32) : 0;
 					m.write32(0x501ac0 + cell / 32 * 4, mask);
+					// Full never runs a culled prop's collision query, so every result stays real.
 					for (uint32_t pc : { 0xffb19du, 0xffb1bdu, 0xffb797u, 0xffb6a7u, 0xffaaedu,
 						0xffdc94u, 0xffdc4du, 0u })
 						for (float distance : { -1000.0f, -1.0f, 0.0f, 1.0f, 1000.0f }) {
-							const bool added_query = pc == 0xffb19d || pc == 0xffb1bd || pc == 0xffb797 ||
-								pc == 0xffb6a7 || pc == 0xffaaed || pc == 0xffdc94;
 							const uint32_t value = std::bit_cast<uint32_t>(distance);
-							const uint32_t expected = std::bit_cast<uint32_t>(full && !visible && added_query ? 10000.0f : distance);
-							assert(m.m_gameplay.copro_result(pc, value) == expected);
+							assert(m.m_gameplay.copro_result(pc, value) == value);
 							assert(m.read32(0x501ac0 + cell / 32 * 4) == mask);
 						}
 				}
@@ -3611,19 +3722,24 @@ struct model1_video_test
 		polygons[2].insert(full.read32(0x2e01c0));
 		for (uint32_t table = 0xfd9fc3; table <= 0xfda4c3; table += 0x80)
 			for (int i = 0; i < 32; i++) polygons[2].insert(full.read32(full.read32(table + i * 4)));
+		// The gates keep the arcade's masks. Full draws each culled prop once from its record.
+		constexpr std::array<uint32_t, 7> handlers{ 0xffb75a, 0xffb0dc, 0xffc1a3, 0xffaab5, 0xffb66a, 0xffdc3e, 0xffd0d3 };
+		constexpr std::array<int, 7> parts{ 2, 1, 2, 1, 1, 1, 1 };
+		std::array<int, 7> copies{};
 		const auto read = full.m_gameplay.read32_value;
 		full.m_gameplay.read32_value = [&](uint32_t pc, uint32_t address, uint32_t value) {
-			const int type = pc == 0xffb769 ? 0 : pc == 0xffb0eb ? 1 : pc == 0xffc1b2 ? 2 :
-				pc == 0xffaac4 ? 3 : pc == 0xffb679 ? 4 : pc == 0xffdc4d ? 5 : pc == 0xffd0e2 ? 6 : -1;
+			int type = -1;
+			for (int t = 0; t < 7; t++) if (pc == game::vr::animated_prop_gate(handlers[t])) type = t;
 			const uint32_t result = read(pc, address, value);
 			if (type >= 0) {
 				const uint32_t cell = full.read16(full.cpu().reg(25) + 0x34);
-				assert(cell < 256 && result == 0xffffffff);
+				assert(cell < 256 && result == value);
 				calls[type]++;
 				if (!(value & (1u << (cell % 32)))) outside[type]++;
 			}
 			return result;
 		};
+		animated_prop_poses poses{ full };
 		const auto matrix = full.m_gameplay.matrix_objects;
 		full.m_gameplay.matrix_objects = [&](uint32_t &word) {
 			if (full.cpu().pc() == 0xff8500) {
@@ -3636,14 +3752,23 @@ struct model1_video_test
 				if (caller == 0xffddd4 || caller == 0xffddeb) writes[5]++;
 				if (caller == 0xffd19c) writes[6]++;
 			}
+			poses.capture();
 			auto extra = matrix(word);
-			for (const auto &o : extra)
-				if (o.owner && full.read32(o.owner + 0xa) == 0xffcc7d) {
+			for (const auto &o : extra) {
+				if (!o.owner) continue;
+				const uint32_t handler = full.read32(o.owner + 0xa);
+				if (handler == 0xffcc7d) {
 					calls[7]++;
 					outside[7]++;
 					assert(o.transform);
 					assert(polygons[7].count(o.polygon));
 				}
+				for (int t = 0; t < 7; t++)
+					if (handler == handlers[t]) {
+						assert(o.transform && o.key && polygons[t].count(o.polygon));
+						copies[t]++;
+					}
+			}
 			return extra;
 		};
 		const auto object = full.m_gameplay.object;
@@ -3672,6 +3797,7 @@ struct model1_video_test
 				assert(simulation[0][compared] == simulation[1][compared]);
 				compared++;
 			}
+			if (smooth) poses.compare();
 			if (f % 4 != 1 || (smooth && full.m_logic[1].frame != f - 1)) continue;
 			bool rear = false;
 			if (smooth) {
@@ -3724,16 +3850,28 @@ struct model1_video_test
 				racing_breakable_pixels, calls[7]);
 			assert(calls[7] > 100);
 		}
+		poses.report_transitions("Trackside");
+		// The first culled update after a drawn one keeps the pose that the CPU drew last.
+		assert(poses.jumped.empty());
+		if (smooth && !racing) assert(!poses.held.empty());
 		for (int type = 0; type < 8; type++) {
-			printf("Trackside %s (%s): %d calls, %d outside, %d part writes, %d distant pixel samples; car simulation unchanged\n",
+			const int matching = type < 7 ? poses.count(poses.matching, handlers[type]) : 0;
+			const int wrong = type < 7 ? poses.count(poses.wrong, handlers[type]) : 0;
+			printf("Trackside %s (%s): %d calls, %d outside, %d part writes, %d renderer copies, %d/%d matching poses, %d distant pixel samples; car simulation unchanged\n",
 				type == 0 ? "windmill" : type == 1 ? "banner" : type == 2 ? "flag" :
 					type == 3 ? "light pole" : type == 4 ? "windmill building" : type == 5 ? "palm" :
 					type == 6 ? "arrow board" : "breakable board",
 				native ? "native" : "interpreter",
-				calls[type], outside[type], writes[type], pixels[type]);
+				calls[type], outside[type], writes[type], type < 7 ? copies[type] : calls[7],
+				matching, matching + wrong, pixels[type]);
 			if (!racing || type >= 6)
 				assert(calls[type] > 100 && outside[type] > 100 && pixels[type] > (type >= 6 ? 0 : 5));
-			if (type != 7) assert(writes[type] == calls[type] * (type == 0 || type == 2 ? 4 : 2));
+			if (type == 7) continue;
+			// Only the gates that pass run the drawing code. Full draws the others from records.
+			assert(writes[type] == (calls[type] - outside[type]) * parts[type] * 2);
+			assert(copies[type] == outside[type] * parts[type]);
+			assert(wrong == 0);
+			if (smooth && (!racing || type >= 6) && calls[type] > outside[type] + 10) assert(matching > 10);
 		}
 	}
 
@@ -4202,22 +4340,31 @@ struct model1_video_test
 			};
 		}
 		size_t compared = 0;
+		int copies = 0;
 		const auto read = m.m_gameplay.read32_value;
 		m.m_gameplay.read32_value = [&](uint32_t pc, uint32_t address, uint32_t value) {
 			const uint32_t result = read(pc, address, value);
 			if (pc == 0xffbf7b) {
 				calls++;
 				const uint32_t cell = m.read16(m.cpu().reg(25) + 0x34);
-				assert(cell < 256 && result == 0xffffffffu);
+				assert(cell < 256 && result == value);
 				if (!(value & (1u << (cell % 32)))) outside++;
 			}
 			return result;
 		};
+		animated_prop_poses poses{ m };
 		const auto matrix = m.m_gameplay.matrix_objects;
 		m.m_gameplay.matrix_objects = [&](uint32_t &word) {
 			if (m.cpu().pc() == 0xff8500 && m.read32(m.cpu().reg(31)) == 0xffc0a1)
 				matrices++;
-			return matrix(word);
+			poses.capture();
+			auto extra = matrix(word);
+			for (const auto &o : extra)
+				if (o.owner && m.read32(o.owner + 0xa) == 0xffbf6c) {
+					assert(o.transform && o.key);
+					copies++;
+				}
+			return extra;
 		};
 		std::set<uint32_t> polygons;
 		for (int i = 0; i < 10; i++) polygons.insert(m.read32(m.read32(0xffc12e + i * 4)));
@@ -4226,6 +4373,7 @@ struct model1_video_test
 		for (int f = 1; f <= 1800; f++) {
 			arcade.run_frame();
 			m.run_frame();
+			if (smooth) poses.compare();
 			const size_t common = std::min(simulation[0].size(), simulation[1].size());
 			while (compared < common) {
 				assert(simulation[0][compared] == simulation[1][compared]);
@@ -4260,10 +4408,18 @@ struct model1_video_test
 			}
 			m.m_gameplay.object = object;
 		}
-		printf("Acropolis boats (%s, smooth %s, LOD %s): %d calls, %d outside mask, %d matrix writes, %d in-mask and %d distant pixel samples (%d near final curve), %zu matching simulation updates\n",
+		const int matching = poses.count(poses.matching, 0xffbf6c), wrong = poses.count(poses.wrong, 0xffbf6c);
+		printf("Acropolis boats (%s, smooth %s, LOD %s): %d calls, %d outside mask, %d matrix writes, %d renderer copies, %d/%d matching poses, %d in-mask and %d distant pixel samples (%d near final curve), %zu matching simulation updates\n",
 			native ? "native" : "interpreter", smooth ? "on" : "off", lod ? "on" : "off",
-			calls, outside, matrices, inside_pixels, outside_pixels, late_pixels, compared);
-		assert(calls > 100 && outside > 100 && matrices == calls * 20); // Ten matrices, two 16-bit writes each.
+			calls, outside, matrices, copies, matching, matching + wrong, inside_pixels, outside_pixels, late_pixels, compared);
+		poses.report_transitions("Acropolis boats");
+		// The first culled update after a drawn one keeps the pose that the CPU drew last.
+		assert(poses.jumped.empty());
+		// The gate keeps the arcade's mask: the CPU draws the visible fleet (ten matrices, two
+		// 16-bit writes each), and the renderer draws the culled fleet from its record.
+		assert(calls > 100 && outside > 100 && matrices == (calls - outside) * 20 && copies == outside * 10);
+		assert(wrong == 0);
+		if (smooth) assert(matching > 100);
 		assert(inside_pixels > 5 && outside_pixels > 5 && late_pixels > 0 && compared > 500);
 		if (native) assert(rec::fallback_count() == 0);
 	}
@@ -4282,7 +4438,8 @@ struct model1_video_test
 		game::vr::set_extended_draw_distance(m, full);
 		game::vr::set_lod(m, lod);
 		m.reset();
-		int checks = 0, wheels = 0, culled = 0, active = 0, parts = 0, outside = 0;
+		int checks = 0, wheels = 0, culled = 0, active = 0, parts = 0, outside = 0, distant = 0, copies = 0;
+		animated_prop_poses poses{ m };
 		std::map<std::vector<uint32_t>, std::set<uint32_t>> expected;
 		const auto read32_value = m.m_gameplay.read32_value;
 		m.m_gameplay.read32_value = [&](uint32_t pc, uint32_t address, uint32_t value) {
@@ -4291,14 +4448,23 @@ struct model1_video_test
 				wheels++;
 				const uint32_t bit = 1u << (m.read16(m.cpu().reg(25) + 0x34) % 32);
 				if (!(value & bit)) outside++;
-				if (!(result & bit)) culled++;
-				else if (m.read8(0x501a35)) active++;
+				assert(result == value);
+				if (!(result & bit)) {
+					culled++;
+					if (m.read8(0x501a35)) distant++;
+				} else if (m.read8(0x501a35)) active++;
 			}
 			return result;
 		};
 		const auto matrix_objects = m.m_gameplay.matrix_objects;
 		m.m_gameplay.matrix_objects = [&](uint32_t &word) {
+			poses.capture();
 			auto extra = matrix_objects(word);
+			for (const auto &o : extra)
+				if (o.owner && m.read32(o.owner + 0xa) == 0xffd919) {
+					assert(o.transform && o.key);
+					copies++;
+				}
 			if (m.cpu().pc() == 0xff8500) {
 				const uint32_t caller = m.read32(m.cpu().reg(31));
 				if (caller == 0xffd9e8 || caller == 0xffda21 || caller == 0xffda67) parts++;
@@ -4321,6 +4487,7 @@ struct model1_video_test
 		for (int f = 1; f <= 6000; f++) {
 			m.run_frame();
 			if (!smooth) continue;
+			poses.compare();
 			const auto &frame = m.m_logic[1];
 			if (frame.frame != f - 1) continue;
 			std::set<uint32_t> drawn;
@@ -4334,25 +4501,41 @@ struct model1_video_test
 				}
 				for (const auto &o : slot.extra) drawn.insert(o.polygon);
 				for (uint32_t poly : slot.polys) drawn.insert(poly);
+				// The CPU's wheel parts belong to their record's slot. The renderer's copies of a
+				// culled wheel are in the scenery slot, and each copy names its record.
 				for (uint32_t caller_poly : { 0x2e0130u, 0x2e0140u, 0x2e0150u }) {
 					const uint32_t polygon = m.read32(caller_poly);
-					if (std::find(slot.polys.begin(), slot.polys.end(), polygon) != slot.polys.end())
-						assert(slot.owner >= 0x400000 && slot.owner < 0x410000);
+					const auto drawn_parts = std::count(slot.polys.begin(), slot.polys.end(), polygon);
+					const auto copied_parts = std::count_if(slot.extra.begin(), slot.extra.end(),
+						[&](const auto &o) { return o.polygon == polygon; });
+					if (drawn_parts > copied_parts) assert(slot.owner >= 0x400000 && slot.owner < 0x410000);
+					for (const auto &o : slot.extra)
+						if (o.polygon == polygon) assert(o.owner >= 0x407900 && o.owner < 0x410000);
 				}
 			}
 			if (!course) continue;
 			checks++;
 			for (uint32_t polygon : *course) assert(drawn.count(polygon));
 		}
-		printf("Attract scenery (%s, %s, smooth %s, LOD %s): %d complete lists; wheel %d calls, %d outside, %d culled, %d part writes\n",
+		int matching = 0, wrong = 0, rides = 0;
+		for (const auto &[handler, count] : poses.matching) matching += count;
+		for (const auto &[handler, count] : poses.wrong) wrong += count;
+		for (uint32_t handler : { 0xffd76bu, 0xffd919u, 0xffdaabu })
+			if (poses.count(poses.matching, handler) > 10) rides++;
+		printf("Attract scenery (%s, %s, smooth %s, LOD %s): %d complete lists; wheel %d calls, %d outside, %d culled, %d part writes, %d renderer copies; %d/%d matching prop poses (%d rides)\n",
 			native ? "native" : "interpreter", full ? "full" : "arcade", smooth ? "on" : "off", lod ? "on" : "off",
-			checks, wheels, outside, culled, parts);
+			checks, wheels, outside, culled, parts, copies, matching, matching + wrong, rides);
+		poses.report_transitions("Attract scenery");
+		// The first culled update after a drawn one keeps the pose that the CPU drew last.
+		assert(poses.jumped.empty());
 		assert(wheels > 100 && outside > 100 && active > 0);
 		assert(parts == active * 3 * 2); // Each matrix command is written as two 16-bit words.
+		// The gate keeps the arcade's mask in both modes. Full draws the culled wheel from its record.
+		assert(culled == outside && wrong == 0);
 		if (full) {
-			assert(culled == 0);
-			if (smooth) assert(checks > 100);
-		} else assert(culled == outside && checks == 0);
+			assert(distant > 0 && copies == distant * 3);
+			if (smooth) assert(checks > 100 && matching > 100 && rides == 3);
+		} else assert(copies == 0 && checks == 0);
 	}
 
 	static void crash_materials()
