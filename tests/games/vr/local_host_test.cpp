@@ -134,6 +134,25 @@ int main(int argc, char **argv)
 	assert(raytracing->value() == "Half" && machine.rt_shadows_half() && machine.rt_reflections_half());
 	raytracing->change(-1);
 	assert(raytracing->value() == "Off" && settings_changes == 6);
+	auto blur = std::find_if(quality.begin(), quality.end(), [](const menu_item &item) { return item.label == "Motion blur"; });
+	assert(blur != quality.end() && blur->value() == "Off" && host->motion_blur_quality() == 0);
+	blur->change(1);
+	assert(host->motion_blur_quality() == 1 && blur->value().starts_with("Low"));
+	blur->change(1);
+	assert(host->motion_blur_quality() == 2 && host->shared_display_settings().at("motion_blur") == "medium");
+	blur->change(1);
+	assert(host->motion_blur_quality() == 0);
+	blur->change(-1);
+	assert(host->motion_blur_quality() == 2);
+	assert(!host->motion_blur_scene());
+	machine.write8(0x40dc8c, 0);
+	assert(host->motion_blur_scene());
+	machine.work_ram()[0x1138] = 0x12;
+	assert(!host->motion_blur_scene());
+	machine.work_ram()[0x1138] = 0x14;
+	context.replay = true;
+	assert(!host->motion_blur_scene());
+	context.replay = false;
 	host->load_settings({{"raytrace_shadows", "on"}, {"shadow_resolution", "half"},
 		{"raytrace_reflections", "on"}, {"reflection_resolution", "full"}});
 	assert(raytracing->value() == "Half" && machine.rt_shadows_enabled() && machine.rt_reflections_enabled() &&
@@ -156,12 +175,14 @@ int main(int argc, char **argv)
 	assert(saved);
 	host->save_settings(saved);
 	rewind(saved);
-	bool saved_half = false;
+	bool saved_half = false, saved_blur = false;
 	char line[128];
-	while (fgets(line, sizeof line, saved))
+	while (fgets(line, sizeof line, saved)) {
 		if (std::string(line) == "raytracing = half\n") saved_half = true;
+		if (std::string(line) == "motion_blur = medium\n") saved_blur = true;
+	}
 	fclose(saved);
-	assert(saved_half);
+	assert(saved_half && saved_blur);
 	auto restored = make_game_host();
 	restored->load_settings({{"raytrace_shadows", "on"}, {"raytrace_reflections", "on"}});
 	auto old_quality = restored->display_quality_menu_items();
@@ -170,6 +191,13 @@ int main(int argc, char **argv)
 	restored->load_settings({{"raytrace_shadows", "off"}, {"raytrace_reflections", "off"}});
 	assert(old_raytracing->value() == "Off");
 	restored->load_settings(host->shared_display_settings());
+	assert(restored->motion_blur_quality() == 2);
+	restored->load_settings({{"motion_blur", "off"}});
+	assert(restored->motion_blur_quality() == 0);
+	restored->load_settings({{"motion_blur", "low"}});
+	assert(restored->motion_blur_quality() == 1);
+	restored->load_settings({{"motion_blur", "invalid"}});
+	assert(restored->motion_blur_quality() == 1);
 	model1::regions restored_regions;
 	restored_regions.title = game::vr::ID;
 	restored_regions.maincpu.resize(0x1000000);

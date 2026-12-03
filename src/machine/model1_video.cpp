@@ -44,6 +44,22 @@ bool model1::rt_shadows_enabled() const
 	return m_rt_shadows_setting.value_or(enabled) && m_video->raytrace;
 }
 
+void model1::set_motion_blur(int strength, bool eligible, uint32_t view)
+{
+	const bool active = strength > 0 && eligible && m_video->motion_world && m_gpu3d && m_gpu3d_on &&
+		m_g3_target && m_gpu3d->supports_motion_blur();
+	if (!active || !m_motion_enabled || strength != motion_blur_strength || view != m_motion_view)
+		m_motion_history.reset();
+	motion_blur_strength = strength;
+	m_motion_enabled = active;
+	m_motion_view = view;
+	if (!strength) motion_blur_status.clear();
+	else if (!eligible) motion_blur_status = "Active solo races only";
+	else if (!active) motion_blur_status = "SDL GPU rendering only";
+	else motion_blur_status.clear();
+	if (!active && m_gpu3d) m_gpu3d->set_motion_blur(nullptr);
+}
+
 bool model1::rt_reflections_enabled() const
 {
 	static const bool enabled = [] {
@@ -1993,6 +2009,8 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 
 		quad_t cquad;
 		cquad.foreground = foreground;
+		cquad.motion_world = m_motion_enabled && m_motion_world_pass && !foreground && !rear &&
+			!occlusion_group && m_video->motion_world(owner);
 		cquad.occlusion_group = occlusion_group;
 		int appearance = 0;
 		int clip_level = 0;
@@ -2846,6 +2864,11 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 		// smooth motion draws the kept list (model1_interp.cpp)
 		if (m_replaying) { m_display_list_current = m_logic[m_replay_older ? 0 : 1].list.data(); m_replay_slot = 0; }
 		else set_current_render_list();
+		if (m_motion_enabled && !m_replaying) {
+			const int buffer = m_display_list_current == m_display_list1 ? 1 : 0;
+			m_motion_camera_valid = m_list_has_camera[buffer];
+			if (m_motion_camera_valid) m_motion_camera = motion_blur::camera(m_list_camera[buffer].data());
+		}
 		update_rear_view_origin();
 		M1_LOG(LOG_TGP, "VIDEO: render list %d\n", get_list_number());
 
@@ -2874,6 +2897,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 			int type = readi(list_offset + 0);
 			m_rt_collect = (rt_shadows_enabled() || rt_reflections_enabled()) &&
 				pass == RENDER_BELOW_HUD && !hud_view && !hud_viewport && !m_probing;
+			m_motion_world_pass = pass == RENDER_BELOW_HUD && !hud_view && !hud_viewport && !m_probing;
 
 			switch (type)
 			{
@@ -3466,6 +3490,7 @@ void model1::record_quads(view_t *view, int count)
 							});
 				if (m_rec_spans.size() == from) continue;
 				m_rec_polys.push_back(g);
+				if (m_motion_enabled) m_motion_polys.emplace_back();
 				if (m_rec_rt) m_rec_rt_indices.push_back(UINT32_MAX);
 				continue;
 			}
@@ -3509,6 +3534,30 @@ void model1::record_quads(view_t *view, int count)
 		m_rec_y0 = std::min(m_rec_y0, ya); m_rec_y1 = std::max(m_rec_y1, yb);
 		if (g.flags & G3_SHADOW) { m_rec_m0 = std::min(m_rec_m0, ya); m_rec_m1 = std::max(m_rec_m1, yb); }
 		m_rec_polys.push_back(g);
+		if (m_motion_enabled) {
+			gpu3d_motion_poly motion;
+			const glm::vec4 projection(view->zoomx * view->scale, -view->zoomy * view->scale,
+				(view->xc + view->viewx + view->ext) * view->scale, (view->yc - view->viewy) * view->scale);
+			if (q.motion_world && !(color & MOIRE)) {
+				if (m_motion_projection != projection) {
+					m_motion_history.reset();
+					m_motion_projection = projection;
+				}
+				motion.enabled = m_motion_camera_valid;
+				const glm::mat4 back = m_motion_history.previous * glm::affineInverse(m_motion_camera);
+				for (int k = 0; k < 4; k++) {
+					const auto &p = *q.p[k];
+					const glm::vec3 previous(back * glm::vec4(p.x, p.y, p.z, 1));
+					motion.screen[k][0] = p.fx; motion.screen[k][1] = p.fy;
+					if (p.z <= 0 || previous.z <= 0 || !std::isfinite(previous.z)) motion.enabled = 0;
+					motion.inverse_z[k] = p.z > 0 ? 1 / p.z : 0;
+					motion.previous[k][0] = previous.x * projection.x + projection.z * previous.z;
+					motion.previous[k][1] = previous.y * projection.y + projection.w * previous.z;
+					motion.previous[k][2] = previous.z;
+				}
+			}
+			m_motion_polys.push_back(motion);
+		}
 		if (m_rec_rt) {
 			uint32_t receiver_index = UINT32_MAX;
 			if (scene && q.rt_source != UINT32_MAX && !(q.col & MOIRE) &&
@@ -3544,6 +3593,8 @@ void model1::gpu3d_begin(const bitmap_rgb32 &bitmap)
 	m_rec_rt = rt_gpu_enabled();
 	m_rec_bad = bool(m_gameplay.wireframe);
 	m_rec_batches.clear(); m_rec_quads.clear(); m_rec_polys.clear(); m_rec_spans.clear();
+	m_motion_polys.clear();
+	if (!m_replaying) m_motion_camera_valid = false;
 	m_rec_rt_indices.clear(); m_rec_rt_receivers.clear(); m_rec_rt_batches.clear(); m_rec_rt_nodes.clear(); m_rec_rt_triangles.clear();
 	m_quadpt = m_quadbase = m_quaddb.get();
 	m_pointpt = m_pointbase = m_pointdb.get();
@@ -3597,12 +3648,27 @@ void model1::gpu3d_end(bitmap_rgb32 &bitmap)
 			m_rec_rt_triangles.data(), m_rec_rt_triangles.size(), m_rt_reflections_half && rt_reflections_enabled(),
 			m_rt_shadows_half && rt_shadows_enabled()};
 		const bool made = m_gpu3d->make_targets(bitmap.width(), bitmap.height(), G3_TARGETS);
+		gpu3d_motion motion;
+		if (m_motion_enabled) {
+			const double time = (m_replaying ? m_draw_time : double(m_picture_frame)) / 57.5;
+			const double elapsed = m_motion_handoff_ns ? double(t0 - m_motion_handoff_ns) / 1e9 : 0;
+			if (elapsed > 0.1) m_motion_history.reset();
+			const bool valid = m_motion_camera_valid && m_motion_history.advance(m_motion_camera, time,
+				bitmap.width(), bitmap.height(), m_motion_view, m_video->camera_cut_distance);
+			if (!m_motion_camera_valid) m_motion_history.reset();
+			if (valid) {
+				motion = {m_motion_polys.data(), m_motion_polys.size(),
+					motion_blur::exposure(motion_blur_strength, elapsed), float(bitmap.width()) * 0.0125f};
+			}
+			m_gpu3d->set_motion_blur(valid ? &motion : nullptr);
+		}
 		const bool drawn = made && (m_rec_rt
 			? m_gpu3d->draw_raytrace_target(m_rec_polys.data(), m_rec_polys.size(), m_rec_spans.data(), m_rec_spans.size(), size_t(m_rec_rows) * 2,
 				bitmap.width(), bitmap.height(), m_rec_y0, m_rec_y1, t, rt)
 			: m_gpu3d->draw_target(m_rec_polys.data(), m_rec_polys.size(), m_rec_spans.data(), m_rec_spans.size(), size_t(m_rec_rows) * 2,
 				bitmap.width(), bitmap.height(), m_rec_y0, m_rec_y1, t));
 		if (drawn) {
+			if (m_motion_enabled) m_motion_handoff_ns = t0;
 			m_g3_next = (t + 1) % G3_TARGETS;
 			m_parts->d3_target = t;
 			m_g3.pictures++;
@@ -3616,6 +3682,11 @@ void model1::gpu3d_end(bitmap_rgb32 &bitmap)
 		}
 		fprintf(stderr, "the 3D on the GPU: drawing into the renderer's texture failed: the pictures come back to the CPU from now on\n");
 		m_g3_target = false;
+	}
+	if (m_motion_enabled) {
+		m_motion_history.reset();
+		m_gpu3d->set_motion_blur(nullptr);
+		motion_blur_status = "GPU composition unavailable";
 	}
 	if (m_rec_bad) ok = false;
 	else if (!m_rec_polys.empty()) {

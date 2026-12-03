@@ -118,6 +118,11 @@ public:
 
 	void load_settings(const settings_map &settings) override
 	{
+		if (const auto it = settings.find("motion_blur"); it != settings.end()) {
+			if (it->second == "off" || it->second == "low" || it->second == "medium")
+				motion_blur = it->second == "low" ? 1 : it->second == "medium" ? 2 : 0;
+			else fprintf(stderr, "VR: invalid motion_blur '%s'; expected off, low or medium\n", it->second.c_str());
+		}
 		if (const auto it = settings.find("lod"); it != settings.end()) {
 			if (it->second == "on" || it->second == "off") lod = it->second == "on";
 			else fprintf(stderr, "VR: invalid lod '%s'; expected on or off\n", it->second.c_str());
@@ -175,13 +180,15 @@ public:
 	settings_map shared_display_settings() const override
 	{
 		return {{"draw_distance", extended ? "extended" : "arcade"}, {"lod", lod ? "on" : "off"},
-			{"raytracing", !raytrace.value_or(false) ? "off" : raytrace_half ? "half" : "full"}};
+			{"raytracing", !raytrace.value_or(false) ? "off" : raytrace_half ? "half" : "full"},
+			{"motion_blur", motion_blur == 1 ? "low" : motion_blur == 2 ? "medium" : "off"}};
 	}
 
 	void save_settings(FILE *f) const override
 	{
 		fprintf(f, "draw_distance = %s\n", extended ? "extended" : "arcade");
 		fprintf(f, "lod = %s\n", lod ? "on" : "off");
+		fprintf(f, "motion_blur = %s\n", motion_blur == 1 ? "low" : motion_blur == 2 ? "medium" : "off");
 		fprintf(f, "raytracing = %s\n", !raytrace.value_or(false) ? "off" : raytrace_half ? "half" : "full");
 		if (arcade_coin >= 0) fprintf(f, "arcade_coins = %d\n", arcade_coin);
 	}
@@ -223,7 +230,24 @@ public:
 				change_raytrace_quality(raytrace, raytrace_half, d);
 				apply_raytrace(ctx->machine);
 				ctx->settings_changed();
+			} },
+			{ "Motion blur", "Experimental camera-motion blur for active solo races on the SDL GPU renderer. Cars, sky and HUD stay sharp. Not in LAN, split-screen, Live Monitor, replays, look-back or free camera.",
+			[this] {
+				const std::string choice = motion_blur == 1 ? "Low" : motion_blur == 2 ? "Medium" : "Off";
+				return motion_blur && ctx && !ctx->machine.motion_blur_status.empty()
+					? choice + " (" + ctx->machine.motion_blur_status + ")" : choice;
+			},
+			[this](int d) {
+				motion_blur = (motion_blur + d + 3) % 3;
+				ctx->settings_changed();
 			} } };
+	}
+
+	int motion_blur_quality() const override { return motion_blur; }
+	bool motion_blur_scene() const override
+	{
+		return ctx && !ctx->replay && ctx->machine.work_ram()[0x1138] == 0x14 &&
+			ctx->machine.read8(0x40dc8c) == 0 && !ctx->machine.free_cam();
 	}
 
 	std::vector<menu_item> game_menu_items() override
@@ -496,6 +520,7 @@ private:
 	host_context *ctx = nullptr;
 	bool extended = true;
 	bool lod = false;
+	int motion_blur = 0;
 	std::optional<bool> raytrace;
 	bool raytrace_half = false;
 	bool default_blue_pending = false;

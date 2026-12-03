@@ -108,6 +108,8 @@ public:
 	// Game-specific choices on the shared Display > Picture and Display > Quality pages.
 	virtual std::vector<menu_item> display_picture_menu_items() { return {}; }
 	virtual std::vector<menu_item> display_quality_menu_items() { return {}; }
+	virtual int motion_blur_quality() const { return 0; }
+	virtual bool motion_blur_scene() const { return false; }
 	// Game-specific choices in Game, and main-menu pages after Game and Controls.
 	virtual std::vector<menu_item> sound_menu_items() { return {}; }
 	virtual std::vector<menu_item> game_menu_items() { return {}; }

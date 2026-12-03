@@ -51,6 +51,12 @@ elements follow the screen edges. Picture shape changes do not restart the game;
 keeps the arcade's MONITOR TYPE at 4:3 NORMAL.
 Display > LOD defaults to Off for full-detail models at every distance. Turn it On for the
 arcade's simpler distant models and better performance. Draw distance controls scenery visibility.
+Display > Quality > Motion blur offers Off (default), Low and Medium experimental
+camera-motion blur. Desktop solo races on the SDL GPU renderer only, at 30, 60 or
+120 FPS; cars, sky and HUD stay sharp. It pauses for countdowns, attract, replays,
+free camera, look-back, LAN, split-screen and Live Monitor. Your choice is kept while bypassed;
+the menu shows why it is unavailable. It adds GPU work and may reduce performance.
+Original 1x 4:3 rendering is excluded; use 2x or a wide picture shape.
 Virtua Racing recompiles your ROM's V60 program to native code at startup. Use --interp to run on the
 Model 1 interpreter instead.
 

@@ -50,6 +50,8 @@ model1::model1(regions &&r)
 
 void model1::reset()
 {
+	m_motion_history.reset();
+	m_motion_camera_valid = false;
 	m_scanline = 0;
 	if (m_comm) m_comm->reset();
 	m_tgp_cycles = 0;

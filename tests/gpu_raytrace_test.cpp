@@ -351,6 +351,24 @@ int main()
 		if (renderer->supports_raytrace_targets()) {
 			require(renderer->make_targets(2, 2, 2), "production render targets");
 			require(renderer->draw_raytrace_target(&poly, 1, spans, 2, 0, 2, 2, 0, 1, 0, rt), "production target draw");
+			require(renderer->supports_motion_blur(), "production motion-blur capability");
+			gpu3d_motion_poly geometry{};
+			geometry.enabled = 1;
+			const float screen[4][2] = {{0, 0}, {2, 0}, {2, 2}, {0, 2}};
+			for (int v = 0; v < 4; v++) {
+				std::copy_n(screen[v], 2, geometry.screen[v]);
+				geometry.inverse_z[v] = 0.1f;
+				geometry.previous[v][0] = (screen[v][0] + .1f) * 10;
+				geometry.previous[v][1] = screen[v][1] * 10;
+				geometry.previous[v][2] = 10;
+			}
+			const gpu3d_motion motion{&geometry, 1, .5f, 1};
+			renderer->set_motion_blur(&motion);
+			require(renderer->supports_motion_blur(), "production motion-blur shaders");
+			require(renderer->draw_target(&poly, 1, spans, 2, 0, 2, 2, 0, 1, 1), "motion-blurred target submission");
+			require(renderer->draw_raytrace_target(&poly, 1, spans, 2, 0, 2, 2, 0, 1, 0, rt), "ray-traced motion-blur submission");
+			require(SDL_WaitForGPUIdle(dev), "motion-blur submissions completed");
+			renderer->set_motion_blur(nullptr);
 			draw(true);
 		}
 		double elapsed = -1;

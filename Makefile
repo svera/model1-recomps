@@ -314,6 +314,7 @@ $(BIN)/model1_video_test: $(OBJ)/tests/model1_video_test.o $(GAMES_LINK) $(call 
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
 test-model1-video: $(BIN)/model1_video_test
 	$(BIN)/model1_video_test
+	$(BIN)/model1_video_test --motion-blur
 	$(BIN)/model1_video_test --raytrace-switch
 	$(BIN)/model1_video_test --raytrace-bvh
 	$(BIN)/model1_video_test --raytrace-banner

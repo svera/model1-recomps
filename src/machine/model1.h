@@ -2,6 +2,7 @@
 // C functions (MAME 0.210's simulation) and the polygon rasterizer (MAME's model1_v.cpp).
 // Ported from MAME's Model 1 driver, BSD-3-Clause, copyright-holders: Olivier Galibert.
 #pragma once
+#include "motion_blur.h"
 #include <algorithm>
 #include <cstdlib>
 #include "parallel.h"
@@ -432,6 +433,7 @@ public:
 		int col = 0;
 		uint32_t obj = 0;      // the model it came from (its polygon data's address)
 		bool foreground = false;
+		bool motion_world = false;
 		uint16_t occlusion_group = 0;
 		uint32_t rt_source = UINT32_MAX;
 		uint32_t rt_reflection = 0;
@@ -826,8 +828,11 @@ public:
 	// GPU into the same bitmap at the end of the 3D (gpu3d_end); anything it can't (a wireframe
 	// line, a vertex that isn't a number) or a GPU error: that picture drawn by the CPU from the
 	// recording. Off: the CPU's way, untouched.
-	void set_gpu3d(gpu3d *g) { m_gpu3d = g; }
+	void set_gpu3d(gpu3d *g) { if (m_gpu3d != g) m_motion_history.reset(); m_gpu3d = g; }
 	void set_gpu3d_on(bool on) { m_gpu3d_on = on; }
+	void set_motion_blur(int strength, bool eligible, uint32_t view = 0);
+	int motion_blur_strength = 0;
+	std::string motion_blur_status = "Solo SDL GPU rendering only";
 	void set_raytrace_shadows(bool on) { m_rt_shadows_setting = on; }
 	bool rt_shadows_enabled() const;
 	void set_raytrace_reflections(bool on) { m_rt_reflections_setting = on; }
@@ -860,6 +865,13 @@ public:
 	void recheck_gpu3d();
 	int m_gpu3d_check = 0;     // tests (M1_GPU3D_CHECK=n): every n-th GPU picture drawn by the CPU too and compared
 private:
+	bool m_motion_enabled = false, m_motion_camera_valid = false, m_motion_world_pass = false;
+	uint32_t m_motion_view = 0;
+	uint64_t m_motion_handoff_ns = 0;
+	glm::mat4 m_motion_camera{1};
+	std::vector<gpu3d_motion_poly> m_motion_polys;
+	glm::vec4 m_motion_projection{};
+	motion_blur::history m_motion_history;
 	uint64_t m_frame = 0;
 
 	// Memory

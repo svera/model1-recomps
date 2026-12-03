@@ -343,6 +343,7 @@ struct video_traits
 	std::optional<draw_records> records;   // none: the parts matched from the lists alone
 	// Nonzero keys opt related objects into geometric occlusion ordering within their group.
 	uint16_t (*occlusion_group)(uint32_t owner) = nullptr;
+	bool (*motion_world)(uint32_t owner) = nullptr;
 };
 
 class auto_play;

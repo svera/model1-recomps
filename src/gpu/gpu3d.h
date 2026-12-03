@@ -44,6 +44,20 @@ enum gpu3d_flag : uint32_t
 };
 struct gpu3d_span { uint32_t poly; int32_t y, xa, xb; };   // pixels xa..xb of row y (none: xa > xb)
 
+struct gpu3d_motion_poly
+{
+	float screen[4][2]{};
+	float inverse_z[4]{};
+	float previous[4][3]{};
+	uint32_t enabled = 0;
+};
+struct gpu3d_motion
+{
+	const gpu3d_motion_poly *polys = nullptr;
+	size_t count = 0;
+	float exposure = 0, radius = 0;
+};
+
 struct gpu3d_rt_face
 {
 	float points[3][3], screen[2], a[2], b[2], normal[3], inverse_area;
@@ -88,6 +102,8 @@ public:
 	virtual bool draw(const gpu3d_poly *polys, size_t count, const gpu3d_span *spans, size_t nspans, size_t rowspans,
 		uint32_t *px, size_t bytes, int w, int h, int y0, int y1, double *gpu_ms = nullptr) = 0;
 	virtual bool supports_raytrace_shadows() const { return false; }
+	virtual bool supports_motion_blur() const { return false; }
+	virtual void set_motion_blur(const gpu3d_motion *) {}
 	virtual bool prepare_raytrace_shadows() { return supports_raytrace_shadows(); }
 	virtual bool draw_raytrace(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
 		uint32_t *, size_t, int, int, int, int, const gpu3d_raytrace &, double *) { return false; }

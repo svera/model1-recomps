@@ -34,10 +34,7 @@ float eye_distance(const float *pa, const float *pb)
 // (records) A camera as the game keeps it: 12 floats, the rotation's columns, then the move.
 glm::mat4 camera_matrix(const float *m)
 {
-	glm::mat4 r(1);
-	for (int c = 0; c < 3; c++) r[c] = glm::vec4(m[c * 3], m[c * 3 + 1], m[c * 3 + 2], 0);
-	r[3] = glm::vec4(m[9], m[10], m[11], 1);
-	return r;
+	return motion_blur::camera(m);
 }
 
 // A camera that turns over 25 degrees or jumps over max_jump units in a game frame
@@ -70,6 +67,7 @@ glm::quat turn_quat(const glm::vec3 &v)
 void model1::set_smooth(bool on)
 {
 	if (on == m_smooth) return;
+	m_motion_history.reset();
 	m_smooth = on;
 	for (auto &history : m_tile_slides) history.clear();
 	m_logic[0] = m_logic[1] = m_logic_prev = logic_frame{};
@@ -97,7 +95,7 @@ void model1::list_written(int buffer, uint32_t word)
 	}
 	if ((!m_smooth && !m_gameplay.object && !m_gameplay.rear_view_pivot) || !m_video->records) return;
 	const game::draw_records &r = *m_video->records;
-	if (m_smooth && m_gameplay.draw_camera) {
+	if ((m_smooth || m_motion_enabled) && m_gameplay.draw_camera) {
 		const auto camera = m_gameplay.draw_camera(buffer);
 		m_list_has_camera[buffer] = camera.has_value();
 		if (camera) m_list_camera[buffer] = *camera;
@@ -115,11 +113,11 @@ void model1::list_written(int buffer, uint32_t word)
 			if (w.indirect) rec = read32(rec);
 			owner = rec >= r.records_from && rec < r.records_to ? rec : 1;
 			camera_follow = w.camera_follow;
-			if (!m_smooth) break;
-			if (!m_gameplay.draw_camera) {
+			if ((m_smooth || m_motion_enabled) && !m_gameplay.draw_camera) {
 				memcpy(m_list_camera[buffer].data(), &m_ram_b[r.camera - 0x500000], sizeof m_list_camera[buffer]);
 				m_list_has_camera[buffer] = true;
 			}
+			if (!m_smooth) break;
 			if (m_list_visibility_frame[buffer] != m_frame) {
 				m_list_visibility[buffer].clear();
 				m_list_visibility_frame[buffer] = m_frame;
@@ -539,6 +537,7 @@ double model1::list_move(const logic_frame &a, const logic_frame &b)
 
 void model1::smooth_cut()
 {
+	m_motion_history.reset();
 	m_logic[0] = m_logic[1];
 	m_logic_prev = logic_frame{};
 }
@@ -546,6 +545,7 @@ void model1::smooth_cut()
 // The picture for a moment `now`, in frames (the newest frame's number plus how far into it).
 bool model1::render_smooth(double now, bool shown)
 {
+	m_motion_camera_valid = false;
 	m_draw_time = now - 2;     // the picture is a game frame (two video frames) behind
 	// what redraw() needs to draw it again: the moment and the frame it's drawn in
 	auto drawn = [&] {
@@ -639,6 +639,7 @@ bool model1::render_smooth(double now, bool shown)
 		if (!cut && m_replay_extra) m_still_carried = b.frame;   // (the list after it catches up from there)
 	}
 	m_blend_cut = cut;
+	if (cut || (m_replay_older && !m_replay_extra)) m_motion_camera_valid = false;
 	if (cut && b.frame != m_cut_frame) m_cut_frame = b.frame;
 	// After a cut the game moves the sky into place over a few frames (at most 4): the picture
 	// before the cut used to stay until it stopped jumping, a picture held for 2-7 refreshes at
@@ -2193,6 +2194,10 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 	const glm::vec3 eye = glm::mix(glm::vec3(ia[3]), glm::vec3(ib[3]), u);
 	glm::mat4 raw_camera = glm::mat4_cast(raw_turn);
 	raw_camera[3] = glm::vec4(-glm::mat3(raw_camera) * eye, 1);
+	if (m_motion_enabled) {
+		m_motion_camera = raw_camera;
+		m_motion_camera_valid = a.has_camera && b.has_camera && !m_blend_cut;
+	}
 	const bool smooth_turn = !m_blend_cut && a.turn_age > 0 && b.turn_age == 2 && !(a.turn_hold > 0 && b.turn_hold > 0);
 	glm::quat smooth_camera_turn = raw_turn;
 	if (smooth_turn) {

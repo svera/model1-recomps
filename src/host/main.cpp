@@ -1138,10 +1138,9 @@ struct local_cabinet
 	bool settings_dirty = false;
 	bool gpu_enabled = false, gpu_shared = false, compose_enabled = false, composed = false;
 	bool gpu_crashed = false, gpu_retry_pending = false, gpu_marker_owned = false;
-#ifdef __ANDROID__
 	bool arcade_picture_pending = false;
+	bool blur_arcade_parts = false;
 	int next_arcade_frame = 0;
-#endif
 	std::string gpu_notice;
 	uint64_t gpu_failed = 0;
 };
@@ -1670,7 +1669,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			return true;
 		}
 #if M1_GPU3D_SDL
-		c.machine.m_gpu3d_verify = 3;
+		c.machine.m_gpu3d_verify = getenv("M1_G3_NO_VERIFY") ? 0 : 3;
 #endif
 		if (requested == 2 && !c.gpu_enabled) {
 			fprintf(stderr, "two cabinets: Auto chose CPU for %s (its GPU is drawn on the CPU)\n", c.dir.c_str());
@@ -3301,6 +3300,33 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	pin_render_thread();
 	bool android_lan_active = false;
 #endif
+	auto configure_motion_blur = [&](local_cabinet &c) {
+		const int quality = c.game->motion_blur_quality();
+		if (!quality) {
+			if (c.machine.motion_blur_strength) c.machine.set_motion_blur(0, false);
+			c.blur_arcade_parts = false;
+			return;
+		}
+#ifdef __ANDROID__
+		const char *reason = "Desktop SDL GPU only";
+#else
+		const char *reason = cabinet_count != 1 ? "Solo only" :
+			cabinets[monitor_slot] || c.config.live_monitor ? "Live Monitor" :
+			lan.role() != LAN_OFF || network_cabinet.active() ? "LAN" :
+			!c.compose_enabled || !c.gpu_shared || !c.gpu_enabled || !c.machine.gpu3d_target() ||
+				!c.gpu || !c.gpu->supports_motion_blur() ? "SDL GPU rendering required" :
+			c.machine.render_scale() == 1 && c.machine.aspect() <= 4.0f / 3.0f ? "Use 2x or a wide shape" :
+			paused || join_overlay.is_open() ? "Paused" :
+			fast_forward || join_pending ? "Race transition" :
+			c.machine.free_cam() ? "Free camera" :
+			c.machine.rear_view() ? "Look-back" :
+			!c.game->motion_blur_scene() ? "Active solo races only" : nullptr;
+#endif
+		c.machine.set_motion_blur(quality, !reason,
+			c.machine.camera() ^ (uint32_t(c.config.fps) << 24));
+		if (reason) c.machine.motion_blur_status = reason;
+		c.blur_arcade_parts = !reason;
+	};
 	while (running && (quit_after < 0 || frames < quit_after)) {
 		if (controller_restart_pending) {
 			controller_restart_pending = false;
@@ -3890,6 +3916,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		}
 		const double elapsed = std::min(0.1, double(now - last) / 1e9);
 		last = now;
+		for (auto &c : cabinets) if (c) configure_motion_blur(*c);
 		if (paused) frame_clock.reset();
 		else if (fast_forward || lan_booting) {
 			frame_clock.reset();
@@ -3924,14 +3951,16 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				lan_waiting = true;
 				break;
 			}
-#ifdef __ANDROID__
 			std::array<bool, 5> arcade_draws{};
-#endif
 			for (int p = 0; p < cabinet_count; p++) {
 				auto &c = *cabinets[p];
 				c.machine.set_parts_mode(c.compose_enabled);
-#ifdef __ANDROID__
+#ifndef __ANDROID__
+				configure_motion_blur(c);
+				const bool arcade_skip = c.blur_arcade_parts && !c.machine.smooth();
+#else
 				const bool arcade_skip = !c.machine.smooth() && !lan_booting;
+#endif
 				if (arcade_skip && c.gpu_enabled && c.machine.gpu3d_target())
 					prepare_gpu_targets(c);
 				c.machine.set_arcade_parts_mode(arcade_skip && c.compose_enabled &&
@@ -3944,7 +3973,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					c.arcade_picture_pending = false;
 					c.next_arcade_frame = frames;
 				}
-#endif
 				read_cabinet_inputs(p);
 				c.game->before_frame();
 			}
@@ -3973,13 +4001,11 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			display_trace.log("simulation begin", cabinets[0]->display->window);
 			run_frame();
 			display_trace.log("simulation returned", cabinets[0]->display->window);
-#ifdef __ANDROID__
 			for (int p = 0; p < cabinet_count; p++)
 				if (arcade_draws[p]) {
 					cabinets[p]->arcade_picture_pending = true;
 					cabinets[p]->next_arcade_frame = frames + 2;
 				}
-#endif
 			if (!finish_frame(lan_boot_frame, perf_enabled ? SDL_GetTicksNS() - frame_started : 0)) return 1;
 			if (network_cabinet.active() && !network_cabinet.update(lan, SDL_GetTicks(), cabinets[0]->machine)) {
 				if (!finish_lan(false)) return 1;
@@ -3997,7 +4023,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		uint64_t ahead_ns = 0;
 		auto ahead_possible = [&] {
 			auto &machine = cabinets[0]->machine;
-			return use_game_thread && instance_count() == 1 && on_demand &&
+			return use_game_thread && instance_count() == 1 && on_demand && !cabinets[0]->game->motion_blur_quality() &&
 				!paused && !fast_forward && !join_overlay.is_open() && !lan_booting &&
 				!join_pending && !shape_restart && !shot_due && !screenshot_pending &&
 				(shot_at < 0 || shot_saved || frames + 1 < shot_at) &&
@@ -4097,6 +4123,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 #endif
 			bool composed = false;
 			bool whole_picture = true;
+			configure_motion_blur(c);
 			if (c.machine.smooth() && c.compose_enabled) {
 				display_trace.log("GPU targets/parts begin", c.display->window);
 				prepare_gpu_targets(c);
@@ -4141,7 +4168,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				}
 			} else if (c.machine.smooth())
 				c.machine.render_smooth(double(c.machine.frame_number() - 1) + frame_clock.fraction());
-#ifdef __ANDROID__
 			else if (!shape_changed && c.arcade_picture_pending) {
 				if (const auto *parts = c.machine.arcade_parts()) {
 					const int aa = c.machine.render_scale() / std::max(1, c.config.scale);
@@ -4160,7 +4186,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				}
 			}
 			c.arcade_picture_pending = false;
-#endif
 			if (c.gpu_enabled && c.machine.m_g3.failed > c.gpu_failed) {
 				c.machine.set_gpu3d_on(false);
 				c.gpu_enabled = false;

@@ -147,6 +147,11 @@ automatically migrate to Standard. Saved Linear settings remain Arcade.
 ### Game-specific settings
 
 - **Display > Quality > Ray tracing:** experimental hard shadows, water and car-paint reflections, and Medium tunnel lighting. Off by default; Half trades detail for fewer rays, while Full traces at full resolution. Uses the GPU when supported; CPU fallback can be very slow.
+- **Display > Quality > Motion blur:** experimental Off (default), Low or Medium camera-motion blur.
+  Desktop solo races on the SDL GPU renderer only, at 30/60/120 FPS. Cars, sky and HUD stay sharp.
+  Bypassed in countdowns, attract, replays, free camera, look-back, LAN, split-screen and Live Monitor;
+  the menu shows why it is unavailable without changing your selection.
+  Original 1x 4:3 rendering is excluded; use 2x or a wide shape.
 - **Game:** choose your car color, language, course, and difficulty.
   With two players, Language is directly under Game and applies to both players
   and the Live Monitor. Player submenus keep car color, difficulty and service settings.

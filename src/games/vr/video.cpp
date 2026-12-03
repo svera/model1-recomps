@@ -201,6 +201,7 @@ const video_traits VIDEO{ .smooth_frames = true,
 		animated_scenery_writer(0xffde6e), animated_scenery_writer(0xffdedc), animated_scenery_writer(0xffdf42),
 		{ 0xff8500, 19 }, { 0xff85d8, 25, 0, 0, false, false }
 	}, 0x400000, 0x410000, 0x501b00 },
-	.occlusion_group = car_group };
+	.occlusion_group = car_group,
+	.motion_world = [](uint32_t owner) { return owner == 1 || (owner >= 0x407900 && owner < 0x410000); } };
 
 }

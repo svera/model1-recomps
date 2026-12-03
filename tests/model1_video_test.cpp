@@ -23,6 +23,162 @@
 
 struct model1_video_test
 {
+	struct motion_gpu : gpu3d {
+		bool supported = true, target_result = true;
+		int targets = 0, blurred = 0;
+		model1 *machine = nullptr;
+		size_t protected_cars = 0;
+		gpu3d_motion parameters;
+		std::vector<gpu3d_motion_poly> metadata;
+		const char *name() const override { return "motion metadata test"; }
+		bool supports_motion_blur() const override { return supported; }
+		bool make_targets(int, int, int) override { return true; }
+		void set_motion_blur(const gpu3d_motion *data) override {
+			parameters = data ? *data : gpu3d_motion{};
+			metadata = data ? std::vector(data->polys, data->polys + data->count) : std::vector<gpu3d_motion_poly>{};
+		}
+		bool draw_target(const gpu3d_poly *, size_t count, const gpu3d_span *, size_t, size_t,
+			int, int, int, int, int) override {
+			++targets;
+			if (machine) for (const auto *q : machine->m_rec_quads) {
+				if (q->occlusion_group) { assert(!q->motion_world); ++protected_cars; }
+				if (q->foreground) assert(!q->motion_world);
+			}
+			if (parameters.polys) { ++blurred; assert(metadata.size() == count); }
+			return target_result;
+		}
+		bool draw(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
+			uint32_t *, size_t, int, int, int, int, double *) override { return true; }
+	};
+
+	static void motion_blur_contract()
+	{
+		for (int hz : {30, 60, 120}) {
+			const double dt = 1.0 / hz;
+			assert(std::abs(motion_blur::exposure(1, dt) - .25f) < 1e-6f);
+			assert(std::abs(motion_blur::exposure(2, dt) - .5f) < 1e-6f);
+		}
+		assert(motion_blur::exposure(2, .08) * .08 <= 1.0 / 60 + 1e-8);
+		for (double dt : {0.0, -1.0, .101, std::numeric_limits<double>::quiet_NaN()})
+			assert(motion_blur::exposure(1, dt) == 0);
+		motion_blur::history history;
+		const glm::mat4 identity(1);
+		assert(!history.advance(identity, 1, 100, 100, 0, 8));
+		assert(history.advance(identity, 1.02, 100, 100, 0, 8));
+		assert(!history.advance(identity, 1.02, 100, 100, 0, 8));
+		assert(!history.advance(identity, 1.3, 100, 100, 0, 8));
+		assert(!history.advance(identity, 1.32, 200, 100, 0, 8));
+		assert(!history.advance(identity, 1.34, 200, 100, 1, 8));
+		const glm::mat4 spin = glm::mat4_cast(glm::angleAxis(glm::radians(45.0f), glm::vec3(0, 1, 0)));
+		assert(!history.advance(spin, 1.35, 200, 100, 1, 8));
+		glm::mat4 cut(1); cut[3].x = -20;
+		assert(!history.advance(cut, 1.36, 200, 100, 1, 8));
+		history.reset();
+		assert(!history.advance(cut, 1.38, 200, 100, 1, 8));
+
+		motion_gpu gpu;
+		model1::regions regions{}; regions.title = game::id{"vr"};
+		model1 m(std::move(regions));
+		m.set_gpu3d(&gpu); m.set_gpu3d_on(true); m.set_gpu3d_target(true);
+		m.m_gpu3d_verify = m.m_gpu3d_check = 0;
+		bitmap_rgb32 bitmap; bitmap.allocate(100, 100);
+		model1::gpu_parts parts{};
+		m.m_parts = &parts;
+		auto &view = *m.m_view;
+		view.x1 = view.y1 = 0; view.x2 = view.y2 = 99;
+		view.zoomx = view.zoomy = 100; view.xc = view.yc = 50;
+		view.viewx = view.viewy = view.ext = 0; view.scale = 1;
+		model1::point_t points[4];
+		model1::quad_t world(0x123456, 10, &points[0], &points[1], &points[2], &points[3]);
+		world.motion_world = true;
+		model1::quad_t car = world; car.motion_world = false;
+		auto picture = [&](double time, float camera_x) {
+			m.gpu3d_begin(bitmap);
+			m.m_motion_camera = glm::mat4(1); m.m_motion_camera[3].x = camera_x;
+			m.m_motion_camera_valid = true;
+			m.m_replaying = true; m.m_draw_time = time * 57.5;
+			for (int k = 0; k < 4; k++) {
+				auto &p = points[k];
+				p.x = ((k == 1 || k == 2) ? 2 : -2) + camera_x;
+				p.y = k >= 2 ? -2 : 2; p.z = k >= 2 ? 20 : 10;
+				p.s.x = int(p.fx = 50 + p.x / p.z * 100);
+				p.s.y = int(p.fy = 50 - p.y / p.z * 100);
+			}
+			m.m_quadind[0] = &world; m.m_quadind[1] = &car;
+			m.record_quads(&view, 2);
+			m.gpu3d_end(bitmap);
+		};
+		m.set_motion_blur(0, true);
+		picture(1, 0);
+		assert(gpu.metadata.empty() && m.m_motion_polys.empty());
+		m.set_motion_blur(1, true);
+		picture(1.02, 0);
+		assert(gpu.metadata.empty());
+		picture(1.04, -1);
+		assert(gpu.metadata.size() == 2 && gpu.metadata[0].enabled && !gpu.metadata[1].enabled);
+		assert(std::abs(gpu.parameters.exposure - .25f) < 1e-6f);
+		assert(std::abs(gpu.parameters.radius - 1.25f) < 1e-6f);
+		for (int k = 0; k < 4; k++) {
+			const auto &p = gpu.metadata[0];
+			const float dx = p.previous[k][0] / p.previous[k][2] - p.screen[k][0];
+			assert(std::abs(dx - (k >= 2 ? 5 : 10)) < 1e-5f);
+			assert(std::abs(p.previous[k][1] / p.previous[k][2] - p.screen[k][1]) < 1e-5f);
+		}
+		picture(1.04, -1);
+		assert(gpu.metadata.empty());
+		m.set_motion_blur(1, false);
+		assert(!m.m_motion_enabled && m.motion_blur_strength == 1);
+		m.set_motion_blur(1, true);
+		picture(1.06, -2);
+		assert(gpu.metadata.empty());
+		gpu.target_result = false;
+		picture(1.08, -3);
+		assert(m.m_motion_history.time < 0 && gpu.metadata.empty());
+		m.set_gpu3d_target(true); gpu.supported = false;
+		m.set_motion_blur(1, true);
+		assert(!m.m_motion_enabled && !m.motion_blur_status.empty());
+		puts("Motion blur: exposure, reprojection, protected geometry, Off, cuts and fallback passed");
+	}
+
+	static void motion_blur_rom(const char *dir, bool smooth)
+	{
+		motion_gpu gpu;
+		model1 m(load_regions(dir, game::id{"vr"}));
+		gpu.machine = &m;
+		m.set_smooth(smooth);
+		m.set_render_scale(2);
+		m.set_gpu3d(&gpu); m.set_gpu3d_on(true); m.set_gpu3d_target(true);
+		m.set_parts_mode(true); m.set_arcade_parts_mode(!smooth);
+		m.m_gpu3d_verify = m.m_gpu3d_check = 0;
+		m.reset();
+		auto play = game::make_auto_play(game::id{"vr"}, "", 12345, false);
+		int world = 0, cars = 0, samples = 0;
+		for (int frame = 1; frame <= 4300; frame++) {
+			const auto in = play->frame(frame, m);
+			for (size_t c = 0; c < in.analog.size(); c++)
+				if (in.analog[c] >= 0) assert(m.set_analog_input(c, uint8_t(in.analog[c])));
+			for (size_t p = 0; p < in.pressed.size(); p++) m.m_inputs[p] = uint8_t(~in.pressed[p]);
+			m.set_motion_blur(1, m.work_ram()[0x1138] == 0x14);
+			m.set_drawing(frame >= 3800);
+			m.run_frame();
+			if (smooth && frame >= 3800) {
+				model1::gpu_parts parts;
+				m.render_parts(double(m.frame_number()) - .5, parts);
+			}
+			if (!gpu.metadata.empty()) {
+				for (const auto &p : gpu.metadata) {
+					if (p.enabled) ++world; else ++cars;
+				}
+				++samples;
+			}
+		}
+		assert(samples > 20 && world > 100 && cars > 100 && gpu.blurred > 20);
+		assert(gpu.protected_cars > 100);
+		assert(m.m_motion_camera_valid);
+		printf("VR motion metadata (%s): %d pictures, %d world / %d protected polygons\n",
+			smooth ? "smooth" : "arcade", samples, world, cars);
+	}
+
 	static void raytrace_vr_pit_shadow_rom(const char *dir)
 	{
 		model1 m(load_regions(dir, game::id{"vr"}));
@@ -7718,6 +7874,14 @@ struct model1_video_test
 
 int main(int argc, char **argv)
 {
+	if (argc > 1 && std::string(argv[1]) == "--motion-blur") {
+		model1_video_test::motion_blur_contract();
+		return 0;
+	}
+	if (argc > 2 && std::string(argv[2]) == "--motion-blur-rom") {
+		for (bool smooth : {false, true}) model1_video_test::motion_blur_rom(argv[1], smooth);
+		return 0;
+	}
 	if (argc > 2 && std::string(argv[2]) == "--spark-lighting-rom") {
 		for (bool backfire : {false, true}) model1_video_test::spark_lighting_rom(argv[1], backfire);
 		return 0;

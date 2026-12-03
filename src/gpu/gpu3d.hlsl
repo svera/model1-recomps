@@ -23,6 +23,14 @@
 // D3D12_BUFFER_*_FLAG_RAW), and a raw view in a structured buffer's slot is undefined there. NVIDIA's
 // recent drivers read it anyway; AMD's (a Radeon 780M, vf1-recomp #10) drew nothing. Vulkan has no
 // such distinction (SPIR-V's storage buffers are the same either way).
+#if defined(K_MOTION_SOURCE)
+#define K_TARGET
+#define MOTION_SOURCE
+#endif
+#if defined(K_MOTION_RT_SOURCE)
+#define K_RT_TARGET
+#define MOTION_SOURCE
+#endif
 #define LD(b, i) (b).Load((i) * 4u)
 #define ST(b, i, v) (b).Store((i) * 4u, (v))
 
@@ -429,7 +437,11 @@ void main(uint3 g : SV_DispatchThreadID)
 #endif
 
 #ifdef K_RT_TARGET
+#ifdef MOTION_SOURCE
+RWByteAddressBuffer motion_colour : register(u0, space1);
+#else
 [[vk::image_format("rgba8")]] RWTexture2D<unorm float4> target : register(u0, space1);
+#endif
 cbuffer k : register(b0, space2) { uint k_W; uint k_H; uint k_y0; uint k_y1; uint k_half; uint k_count; };
 float3 rt_rgb(uint c) { return float3((c >> 16) & 255u, (c >> 8) & 255u, c & 255u) / 255.0f; }
 [numthreads(8, 8, 1)]
@@ -459,7 +471,11 @@ void main(uint3 g : SV_DispatchThreadID)
 			else out_colour = float4(min(rt_rgb(h) * (255.0f / 127.0f), 1.0f), 128.0f / 255.0f);
 		}
 	}
+#ifdef MOTION_SOURCE
+	motion_colour.Store4((g.y * k_W + g.x) * 16u, asuint(out_colour));
+#else
 	target[g.xy] = out_colour;
+#endif
 }
 #endif
 
@@ -623,7 +639,11 @@ void main(uint3 g : SV_DispatchThreadID)
 ByteAddressBuffer polys : register(t0, space0);
 ByteAddressBuffer owner : register(t1, space0);
 ByteAddressBuffer shade : register(t2, space0);
+#ifdef MOTION_SOURCE
+RWByteAddressBuffer motion_colour : register(u0, space1);
+#else
 [[vk::image_format("rgba8")]] RWTexture2D<unorm float4> target : register(u0, space1);
+#endif
 cbuffer k : register(b0, space2) { uint k_W; uint k_H; uint k_y0; uint k_y1; };
 float3 rgb(uint c) { return float3((c >> 16) & 255u, (c >> 8) & 255u, c & 255u) / 255.0f; }
 [numthreads(8, 8, 1)]
@@ -645,6 +665,84 @@ void main(uint3 g : SV_DispatchThreadID)
 				o = float4(min(rgb(h) * (255.0f / 127.0f), 1.0f), 128.0f / 255.0f);
 		}
 	}
+#ifdef MOTION_SOURCE
+	motion_colour.Store4((g.y * k_W + g.x) * 16u, asuint(o));
+#else
 	target[g.xy] = o;
+#endif
+}
+#endif
+
+#ifdef K_MOTION_BLUR
+ByteAddressBuffer colours : register(t0, space0);
+ByteAddressBuffer owners : register(t1, space0);
+ByteAddressBuffer motion : register(t2, space0);
+[[vk::image_format("rgba8")]] RWTexture2D<unorm float4> target : register(u0, space1);
+cbuffer k : register(b0, space2) { uint width; uint height; float exposure; float radius; };
+
+bool motion_at(uint index, float2 pixel, out float2 previous, out float depth)
+{
+	previous = pixel; depth = 0;
+	if (!index) return false;
+	const uint base = (index - 1u) * 100u;
+	if (!motion.Load(base + 96u)) return false;
+	[unroll] for (uint face = 0; face < 2; face++) {
+		const uint a = 0, b = face + 1u, c = face + 2u;
+		const float2 sa = asfloat(motion.Load2(base + a * 8u));
+		const float2 sb = asfloat(motion.Load2(base + b * 8u));
+		const float2 sc = asfloat(motion.Load2(base + c * 8u));
+		const float2 ab = sb - sa, ac = sc - sa, ap = pixel - sa;
+		const float area = ab.x * ac.y - ab.y * ac.x;
+		if (abs(area) < 1e-8f) continue;
+		const float v = (ap.x * ac.y - ap.y * ac.x) / area;
+		const float w = (ab.x * ap.y - ab.y * ap.x) / area;
+		const float u = 1.0f - v - w;
+		if (min(u, min(v, w)) < -0.02f) continue;
+		const float3 weights = float3(u, v, w) * float3(
+			asfloat(motion.Load(base + 32u + a * 4u)),
+			asfloat(motion.Load(base + 32u + b * 4u)),
+			asfloat(motion.Load(base + 32u + c * 4u)));
+		const float inverse_z = weights.x + weights.y + weights.z;
+		const float3 old = weights.x * asfloat(motion.Load3(base + 48u + a * 12u)) +
+			weights.y * asfloat(motion.Load3(base + 48u + b * 12u)) +
+			weights.z * asfloat(motion.Load3(base + 48u + c * 12u));
+		if (inverse_z <= 0 || old.z <= 1e-6f || !all(isfinite(old))) return false;
+		previous = old.xy / old.z;
+		depth = 1.0f / inverse_z;
+		return all(isfinite(previous));
+	}
+	return false;
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 g : SV_DispatchThreadID)
+{
+	if (g.x >= width || g.y >= height) return;
+	const uint at = g.y * width + g.x;
+	const float4 original = asfloat(colours.Load4(at * 16u));
+	const float2 pixel = float2(g.xy) + 0.5f;
+	float2 previous; float depth;
+	if (original.a != 0 || !motion_at(LD(owners, at), pixel, previous, depth)) {
+		target[g.xy] = original;
+		return;
+	}
+	float2 velocity = (previous - pixel) * exposure;
+	const float distance = length(velocity);
+	if (!isfinite(distance) || distance > float(width) * 0.25f) { target[g.xy] = original; return; }
+	velocity *= min(1.0f, radius / max(distance, 1e-6f));
+	if (length(velocity) < 0.5f) { target[g.xy] = original; return; }
+	float4 sum = original;
+	float count = 1;
+	[unroll] for (uint sample = 1; sample <= 8; sample++) {
+		const int2 p = int2(floor(pixel + velocity * (float(sample) / 8.0f)));
+		if (any(p < 0) || p.x >= int(width) || p.y >= int(height)) break;
+		const uint offset = uint(p.y) * width + uint(p.x);
+		const float4 colour = asfloat(colours.Load4(offset * 16u));
+		float2 ignored; float sample_depth;
+		if (colour.a != 0 || !motion_at(LD(owners, offset), float2(p) + 0.5f, ignored, sample_depth) ||
+			abs(sample_depth - depth) > 0.1f * depth) break;
+		sum += colour; count++;
+	}
+	target[g.xy] = sum / count;
 }
 #endif

@@ -44,6 +44,54 @@ The three release variants were also built locally and their signatures and
 16 KB alignment checked using the local release key; this does not verify the
 values of the GitHub secrets or a published-release workflow run.
 
+## Virtua Racing camera-motion blur
+
+The experimental **Display > Quality > Motion blur** setting is VR-only and
+defaults to Off (`motion_blur = off|low|medium` in settings.ini). It requires the
+desktop solo cabinet host, shared SDL GPU targets and GPU composition. Countdown,
+attract, replays, free camera, look-back, LAN, split-screen and Live Monitor bypass it while
+retaining the selection. The menu reports the bypass reason.
+
+The painter-order owner buffer identifies the final visible polygon; the existing
+shadow-order buffer is not geometric depth. An optional parallel polygon buffer
+instead carries projected vertices, reciprocal camera-space depth and the previous
+camera's homogeneous screen coordinates. Static-world and trackside owners opt in
+through VR's video traits. Cars and pit crew, HUD viewports, foreground objects,
+direct overlays and moire faces do not. Interpolated pictures use the raw camera
+that actually transforms the world, not the filtered camera turn used for cars.
+The noninterpolated path captures the list's own camera too.
+
+The SDL GPU target pass can write current 3D colour into a float4 storage buffer.
+A separate compute pass reconstructs perspective-correct camera motion at each
+covered world pixel and gathers up to eight trailing taps from that same picture.
+No previous-frame colours are accumulated. Protected/uncovered pixels are copied
+unchanged; taps stop at protected coverage or a 10% geometric-depth discontinuity.
+Motion under half a pixel is left alone. Large/invalid projections are rejected,
+and the gather radius is capped at 1.25% of render width. Low exposes a quarter of
+the rendered-picture interval, Medium a half, both capped at 1/60 second.
+
+The result occupies the usual 3D target, before sky/HUD composition, edge AA,
+supersampling resolve and display colour/filter processing. No compositor shader
+change is needed. The 30 FPS choice uses the existing arcade-parts capture and
+presentation cadence rather than enabling interpolation. Original 1x 4:3 rendering
+keeps its existing whole-picture bypass; blur is unavailable there (use 2x or a
+wide shape). Camera cuts, repeated/invalid
+picture times, gaps over 100 ms, projection/size/view changes, smoothing changes,
+pause and eligibility changes reset history; failed GPU handoffs also reset it.
+Optional buffers are released on bypass and target resize; pipelines are created
+lazily. Shader/allocation failures log an error and disable blur for that renderer,
+preserving unblurred rendering. Off records no motion metadata and submits no blur
+passes. Early simulation handoff is disabled while the preference is selected,
+so eligibility and camera identity are never read from concurrently advancing RAM.
+
+This is camera-only blur, not object-velocity blur: animated scenery's own motion
+is ignored, and protected silhouettes can shorten a gather. It adds GPU bandwidth
+and sampling work and is not supported by the CPU or legacy Metal backend.
+Nonvisual motion tests cover timing, reprojection, ownership, reset and fallback;
+real-ROM tests exercise both arcade and smooth metadata, and GPU tests submit both
+ordinary and ray-traced motion passes. Appearance is checked manually, not through
+automated screenshot comparisons.
+
 ## Virtua Racing ray-traced shadows
 
 The opt-in ray-traced shadows experiment retains the Model 1 rasterizer for primary

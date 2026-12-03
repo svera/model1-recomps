@@ -23,6 +23,8 @@ namespace {
 constexpr uint32_t KEY = 0xff000000u, SHADOW_KEY = 0xfd000000u, MOIRE_MARK = 0x01000000u;
 static_assert(sizeof(gpu3d_rt_face) == 76 && sizeof(gpu3d_rt_receiver) == 176 &&
 	sizeof(gpu3d_rt_node) == 40 && sizeof(gpu3d_rt_triangle) == 44 && sizeof(gpu3d_rt_batch) == 1308);
+static_assert(sizeof(gpu3d_motion_poly) == 100 && offsetof(gpu3d_motion_poly, inverse_z) == 32 &&
+	offsetof(gpu3d_motion_poly, previous) == 48 && offsetof(gpu3d_motion_poly, enabled) == 96);
 static_assert(offsetof(gpu3d_rt_face, screen) == 36 && offsetof(gpu3d_rt_face, normal) == 60 &&
 	offsetof(gpu3d_rt_face, inverse_area) == 72 && offsetof(gpu3d_rt_receiver, source) == 152 &&
 	offsetof(gpu3d_rt_receiver, batch) == 156 && offsetof(gpu3d_rt_receiver, flags) == 160 &&
@@ -38,10 +40,11 @@ public:
 	~gpu3d_sdlgpu() override
 	{
 		wait_targets();
-		for (SDL_GPUComputePipeline *p : { m_clear, m_rows, m_solid, m_shadow, m_pixels, m_target, m_rt_half, m_rt_pixels, m_rt_target }) if (p) SDL_ReleaseGPUComputePipeline(m_dev, p);
+		for (SDL_GPUComputePipeline *p : { m_clear, m_rows, m_solid, m_shadow, m_pixels, m_target, m_rt_half, m_rt_pixels, m_rt_target,
+			m_motion_source, m_motion_rt_source, m_motion_blur }) if (p) SDL_ReleaseGPUComputePipeline(m_dev, p);
 		for (SDL_GPUTexture *t : m_tg) SDL_ReleaseGPUTexture(m_dev, t);
 		for (SDL_GPUBuffer *b : { m_pbuf, m_sbuf, m_jp, m_jb, m_owner, m_depth, m_shade, m_res, m_kind,
-			m_rt_indices, m_rt_receivers, m_rt_batches, m_rt_nodes, m_rt_triangles }) if (b) SDL_ReleaseGPUBuffer(m_dev, b);
+			m_rt_indices, m_rt_receivers, m_rt_batches, m_rt_nodes, m_rt_triangles, m_motion_data, m_motion_colour }) if (b) SDL_ReleaseGPUBuffer(m_dev, b);
 		if (m_up) SDL_ReleaseGPUTransferBuffer(m_dev, m_up);
 		if (m_down) SDL_ReleaseGPUTransferBuffer(m_dev, m_down);
 		if (m_own) SDL_DestroyGPUDevice(m_dev);
@@ -92,6 +95,24 @@ public:
 	const char *name() const override { return m_name; }
 	bool software() const override { return m_software; }
 	bool supports_raytrace_shadows() const override { return m_rt_pixels != nullptr; }
+	bool supports_motion_blur() const override { return m_target && !m_motion_failed; }
+	void set_motion_blur(const gpu3d_motion *motion) override
+	{
+		m_motion = motion ? *motion : gpu3d_motion{};
+		if (!motion) {
+			for (auto *b : {m_motion_data, m_motion_colour}) if (b) SDL_ReleaseGPUBuffer(m_dev, b);
+			m_motion_data = m_motion_colour = nullptr;
+			m_motion_data_n = m_motion_colour_n = 0;
+			return;
+		}
+		if (!m_motion_blur && !m_motion_failed) {
+			m_motion_source = make(K(motion_source), 3, 1, 8, 8);
+			m_motion_rt_source = make(K(motion_rt_source), 8, 1, 8, 8);
+			m_motion_blur = make(K(motion_blur), 3, 0, 8, 8, 1);
+			m_motion_failed = !m_motion_source || !m_motion_rt_source || !m_motion_blur;
+			if (m_motion_failed) fprintf(stderr, "Motion blur: shader creation failed; disabled for this renderer\n");
+		}
+	}
 	bool supports_raytrace_targets() const override { return m_rt_target != nullptr; }
 	bool prepare_raytrace_shadows() override
 	{
@@ -124,6 +145,7 @@ public:
 		if (!m_target || w <= 0 || h <= 0 || count <= 0) return false;
 		if (m_tw == w && m_th == h && int(m_tg.size()) == count) return true;
 		wait_targets();
+		set_motion_blur(nullptr);
 		for (SDL_GPUTexture *t : m_tg) SDL_ReleaseGPUTexture(m_dev, t);
 		m_tg.clear();
 		m_tw = m_th = 0;
@@ -210,6 +232,9 @@ private:
 		const uint32_t cs = uint32_t(nspans * sizeof(gpu3d_span)), jb = uint32_t(std::max<size_t>(m_jobpoly.size(), 1) * 4);
 		const uint32_t resb = len * 4, kindb = rows_n * words * 4;
 		const bool tracing = !none && rt && rt->receiver_count;
+		bool motion = to_target && !none && m_motion.polys && m_motion.count == count &&
+			m_motion.exposure > 0 && !m_motion_failed;
+		const size_t motion_bytes = motion ? count * sizeof(gpu3d_motion_poly) : 0;
 		const uint32_t half_mode = tracing ? (rt->reflections_half ? 1u : 0u) | (rt->shadows_half ? 2u : 0u) : 0u;
 		size_t rt_sizes[5] = {}, rt_offsets[5] = {};
 		const bool cacheable = tracing && !to_target && test_repeat == 1;
@@ -251,6 +276,17 @@ private:
 				!grow(m_rt_nodes, m_rt_nodes_n, uint32_t(rt_sizes[3]), false) ||
 				!grow(m_rt_triangles, m_rt_triangles_n, uint32_t(rt_sizes[4]), false)) return false;
 		}
+		const size_t motion_offset = upload_bytes;
+		if (motion) {
+			if (motion_bytes > UINT32_MAX / 2 || npx > UINT32_MAX / 16 ||
+				!grow(m_motion_data, m_motion_data_n, uint32_t(motion_bytes), false) ||
+				!grow(m_motion_colour, m_motion_colour_n, npx * 16, true)) {
+				fprintf(stderr, "Motion blur: auxiliary buffers unavailable; disabled for this renderer\n");
+				m_motion_failed = true;
+				motion = false;
+			} else upload_bytes += motion_bytes;
+		}
+		if (upload_bytes > UINT32_MAX / 3u * 2u) return SDL_SetError("GPU picture upload exceeds buffer limit");
 		if (!grow(m_pbuf, m_pbuf_n, pb, false) || !grow(m_sbuf, m_sbuf_n, sb, true) || !grow(m_jp, m_jp_n, jb, false) || !grow(m_jb, m_jb_n, jb, false)
 			|| !grow(m_owner, m_owner_n, npx * 4, true) || !grow(m_depth, m_depth_n, npx * 4, true) || !grow(m_shade, m_shade_n, npx * 4, true)
 			|| !transfer(m_up, m_up_n, uint32_t(upload_bytes), SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD))
@@ -271,6 +307,7 @@ private:
 				for (int i = 0; i < 5; i++)
 					if (rt_sizes[i]) memcpy(map + rt_offsets[i], sources[i], rt_sizes[i]);
 			}
+			if (motion) memcpy(map + motion_offset, m_motion.polys, motion_bytes);
 			SDL_UnmapGPUTransferBuffer(m_dev, m_up);
 			cb = SDL_AcquireGPUCommandBuffer(m_dev);
 			if (!cb) return false;
@@ -288,6 +325,7 @@ private:
 					SDL_GPUBuffer *buffers[5] = {m_rt_indices, m_rt_receivers, m_rt_batches, m_rt_nodes, m_rt_triangles};
 					for (int i = 0; i < 5; i++) up(buffers[i], uint32_t(rt_offsets[i]), uint32_t(rt_sizes[i]));
 				}
+				if (motion) up(m_motion_data, uint32_t(motion_offset), uint32_t(motion_bytes));
 				SDL_EndGPUCopyPass(cp);
 			}
 			const uint32_t W = uint32_t(w);
@@ -367,8 +405,10 @@ private:
 		if (to_target) {   // (none: the target all clear)
 			SDL_GPUStorageTextureReadWriteBinding tw = {};
 			tw.texture = m_tg[target];
-			SDL_GPUComputePass *c = SDL_BeginGPUComputePass(cb, &tw, 1, nullptr, 0);
-			SDL_BindGPUComputePipeline(c, tracing ? m_rt_target : m_target);
+			SDL_GPUStorageBufferReadWriteBinding bw = {}; bw.buffer = m_motion_colour;
+			SDL_GPUComputePass *c = SDL_BeginGPUComputePass(cb, motion ? nullptr : &tw, motion ? 0 : 1,
+				motion ? &bw : nullptr, motion ? 1 : 0);
+			SDL_BindGPUComputePipeline(c, motion ? (tracing ? m_motion_rt_source : m_motion_source) : tracing ? m_rt_target : m_target);
 			SDL_GPUBuffer *ro[8] = { m_pbuf, m_owner, m_shade, m_rt_indices, m_rt_receivers, m_rt_batches, m_rt_nodes, m_rt_triangles };
 			SDL_BindGPUComputeStorageBuffers(c, 0, ro, tracing ? 8 : 3);
 			const uint32_t k[8] = { uint32_t(w), uint32_t(h), none ? 1u : uint32_t(y0), none ? 0u : uint32_t(y1),
@@ -376,6 +416,17 @@ private:
 			SDL_PushGPUComputeUniformData(cb, 0, k, tracing ? sizeof k : 4 * sizeof(uint32_t));
 			SDL_DispatchGPUCompute(c, (uint32_t(w) + 7) / 8, (uint32_t(h) + 7) / 8, 1);
 			SDL_EndGPUComputePass(c);
+			if (motion) {
+				c = SDL_BeginGPUComputePass(cb, &tw, 1, nullptr, 0);
+				SDL_BindGPUComputePipeline(c, m_motion_blur);
+				SDL_GPUBuffer *buffers[3] = {m_motion_colour, m_owner, m_motion_data};
+				SDL_BindGPUComputeStorageBuffers(c, 0, buffers, 3);
+				struct { uint32_t w, h; float exposure, radius; } blur{
+					uint32_t(w), uint32_t(h), m_motion.exposure, m_motion.radius};
+				SDL_PushGPUComputeUniformData(cb, 0, &blur, sizeof blur);
+				SDL_DispatchGPUCompute(c, (uint32_t(w) + 7) / 8, (uint32_t(h) + 7) / 8, 1);
+				SDL_EndGPUComputePass(c);
+			}
 			m_fence[target] = SDL_SubmitGPUCommandBufferAndAcquireFence(cb);
 			if (!m_fence[target]) { fprintf(stderr, "gpu3d sdl_gpu: submit: %s\n", SDL_GetError()); return false; }
 			return true;
@@ -481,6 +532,11 @@ private:
 	bool m_software = false, m_rt_prepared = false;
 	SDL_GPUComputePipeline *m_clear = nullptr, *m_rows = nullptr, *m_solid = nullptr, *m_shadow = nullptr, *m_pixels = nullptr, *m_target = nullptr;
 	SDL_GPUComputePipeline *m_rt_half = nullptr, *m_rt_pixels = nullptr, *m_rt_target = nullptr;
+	SDL_GPUComputePipeline *m_motion_source = nullptr, *m_motion_rt_source = nullptr, *m_motion_blur = nullptr;
+	SDL_GPUBuffer *m_motion_data = nullptr, *m_motion_colour = nullptr;
+	uint32_t m_motion_data_n = 0, m_motion_colour_n = 0;
+	gpu3d_motion m_motion;
+	bool m_motion_failed = false;
 	std::vector<SDL_GPUTexture *> m_tg;
 	std::vector<SDL_GPUFence *> m_fence;   // each target's last picture
 	int m_tw = 0, m_th = 0;
