@@ -71,6 +71,7 @@ public:
 		std::array<std::vector<uint32_t>, 2> render_owners;
 		std::array<std::vector<uint8_t>, 2> render_camera_follow;
 		std::array<std::optional<uint32_t>, 2> render_camera_targets;
+		std::array<std::vector<game::replay_camera_rig>, 2> render_camera_rigs;
 		std::array<lightparam_t, 256> render_lightparams{};
 		std::vector<uint32_t> poly_ram, copro_ram;
 		segas24_tile::memory_state tile_memory;
@@ -267,11 +268,14 @@ public:
 		int view = 0;
 		bool cockpit = false;
 		uint32_t owner = 0;
+		bool native_view = false;
 	};
 	bool set_replay_camera(std::optional<replay_camera> camera);
 	const std::optional<replay_camera> &replay_camera_override() const { return m_replay_camera; }
 	bool replay_camera_available() const { return m_replay_camera_available.load(std::memory_order_relaxed); }
 	std::vector<uint32_t> replay_camera_targets() const;
+	bool replay_camera_available_at(double now);
+	bool replay_scene_ready() const;
 	void set_rear_view(bool on) { m_rear_view = on; }
 	bool rear_view() const { return m_rear_view && !m_free_cam; }
 	// Antialiasing's Low: the 3D's edges smoothed after it's drawn (edge_aa.cpp), at the render
@@ -290,6 +294,7 @@ public:
 	void forget_camera() { if (m_profile->camera_ram) std::fill_n(&m_ram_b[*m_profile->camera_ram], 4, 0); }
 	// Frames run without drawing them (the display lists' uploads still happen, as MAME's skip).
 	void set_drawing(bool on) { m_draw = on; }
+	bool drawing() const { return m_draw; }
 	// Draws the picture last shown again, at the current settings (a change of scale, shape or
 	// filter while paused or in the menu): the same moment, from what it was drawn from, even when
 	// frames have run since without a new picture shown (a held scene change or camera cut). The
@@ -306,6 +311,7 @@ public:
 	// frame() holds a picture that wasn't shown (a held scene change, or a picture put together by
 	// the GPU): redraw() puts back the one that was, before a still (paused, the menu) shows frame().
 	bool frame_unshown() const { return m_unshown; }
+	std::optional<double> shown_time() const { return m_shown ? std::optional<double>{m_shown_now} : std::nullopt; }
 	bool frame_in_parts() const { return m_unshown && m_frame_parts; }   // frame() holds only the 3D of a picture in parts
 
 	// The picture in parts, for the GPU to put together (model1_gpu.cpp): render_smooth's picture for
@@ -527,6 +533,9 @@ private:
 	std::atomic<bool> m_replay_camera_available{false};
 	std::array<float, 12> m_replay_camera_matrix{};
 	std::array<float, 2> m_replay_camera_sky_shift{};
+	std::optional<std::array<float, 2>> m_replay_camera_sky_scroll;
+	std::optional<std::array<float, 2>> m_replay_camera_zoom;
+	std::optional<game::render_object> m_replay_camera_missing_model;
 	free_cam_pose m_free_cam_pose;
 	std::array<float, 12> m_free_cam_matrix = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
 	int m_scale = 1;
@@ -567,6 +576,7 @@ private:
 		double move = -1, carried = 0;
 		bool still = false;
 		std::array<float, 12> camera{};              // (video_traits::records) the camera as the list was written
+		std::vector<game::replay_camera_rig> replay_camera_rigs;
 		bool has_camera = false;
 		// (records) the camera's turn smoothed (blend_by_records): its rotation (a quaternion, w x y
 		// z) and turn a list (a rotation vector); 0: none, 1: from the camera as it is, 2: filtered
@@ -589,6 +599,7 @@ private:
 	bool m_replay_extra = false;                    // the older list drawn carried on past its frame (m_blend from the one before)
 	bool m_extra_crossed = false;                   // that picture carried the eye through a face (push_object)
 	bool m_probing = false;                         // a walk of the list for m_extra_crossed alone: nothing drawn
+	bool m_replay_camera_probe = false;
 	bool m_smooth = false, m_replaying = false;
 	float m_alpha = 1;
 	float m_object_fade = 1;                        // the extra object being drawn's render_object::fade
@@ -622,7 +633,15 @@ private:
 	// the sky's scroll each frame, as the tile chip has it (h, v) and with the fractions the game
 	// dropped (hx, vy: h & 0x1ff and v & 0x3ff plus those); nx, ny: the next frame's, worked out as
 	// this one ends (next_h/next_v: when that axis could be)
-	struct sky_sample { int frame = -1; uint16_t h = 0, v = 0; float hx = 0, vy = 0, nx = 0, ny = 0; bool next_h = false, next_v = false; int lands_h = 0, lands_v = 0; };
+	struct sky_sample {
+		int frame = -1;
+		uint16_t h = 0, v = 0;
+		float hx = 0, vy = 0, nx = 0, ny = 0;
+		bool next_h = false, next_v = false;
+		int lands_h = 0, lands_v = 0;
+		std::array<float, 4> replay_h{}, replay_next_h{};
+		bool replay_sky = false;
+	};
 	sky_sample m_sky_hist[SKY_HIST];
 	// Per-line scroll history for the registered tile slides.
 	struct tile_slide_scroll_sample { uint64_t frame = ~0ull; uint8_t mode = 0; std::array<uint16_t, SCREEN_H> rows{}; };
@@ -672,7 +691,7 @@ private:
 	void draw_capture();
 	bool smooth_matrix(uint32_t poly_adr, float *out);
 	void smooth_extra(size_t n, const std::array<float, 12> &local, float *out) const;
-	void smooth_sky_shift(float &dx, float &dy) const;
+	void smooth_sky_shift(float &dx, float &dy, int replay_view = -1) const;
 	// That shift in output pixels at scale s, rounded as the game rounds its scroll (the fraction
 	// of the scroll dropped): at a frame's own moment, the game's own placing.
 	static int sky_shift_x(float dx, int s) { return int(std::ceil(dx * s - 1e-3f)); }
@@ -798,7 +817,7 @@ private:
 	void parts_layer(int layer, int flags, const bitmap_rgb32 &px, bool stretch, float sdx, float sdy);
 	void parts_composite(bitmap_rgb32 &out, uint64_t &key, uint64_t &gen, std::initializer_list<int> layers);
 	const bitmap_rgb32 &padded_middle(const bitmap_rgb32 &src, bitmap_rgb32 &out, uint64_t &key, uint64_t &gen, uint64_t src_gen);
-	void parts_sky(const sky_art &a, int x_off, int y_base, int oy);
+	void parts_sky(const sky_art &a, int x_off, int y_base, int oy, bool stretch);
 	void parts_begin(bitmap_rgb32 &bitmap);
 	uint32_t parts_below(int x, int y) const;
 	void parts_end(bitmap_rgb32 &bitmap);
@@ -842,6 +861,9 @@ private:
 	void widen_direct(point_t *points, quad_t *quads);
 	void draw_tiles(bitmap_rgb32 &bitmap, const rectangle &cliprect, int layer, int flags);
 	bool stretch_backdrops() const { return !m_video || m_video->stretch_backdrops; }
+	// A replay-only panorama in widescreen: play shows the 4:3 tile sky stretched across the width,
+	// so the panorama is drawn with that same stretch (else pausing into a replay changed the clouds).
+	bool sky_stretched() const { return m_video && m_video->sky_replay_only && m_ext && m_wide_frame && stretch_backdrops(); }
 	bool repeat_tile_layer(int layer) const {
 		return m_ext && m_wide_frame && m_gameplay.repeat_tile_layer && m_gameplay.repeat_tile_layer(layer);
 	}
@@ -925,6 +947,7 @@ private:
 	std::vector<uint32_t> m_list_owner[2];
 	std::vector<uint8_t> m_list_camera_follow[2];
 	std::vector<game::record_visibility> m_list_visibility[2];
+	std::vector<game::replay_camera_rig> m_list_replay_camera_rigs[2];
 	uint64_t m_list_visibility_frame[2] = { ~0ull, ~0ull };
 	std::map<uint32_t, std::vector<game::render_object>> m_list_extra[2];
 	std::array<float, 12> m_list_camera[2]{};
@@ -1321,7 +1344,7 @@ private:
 	void    push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner = 0, const game::model_bounds *bounds = nullptr, bool rear = false, bool world = true);
 	void free_cam_point(point_t *point, bool rear, bool world = true) const;
 	void update_replay_camera();
-	bool replay_camera_anchor(uint32_t owner, std::array<float, 12> &anchor);
+	bool replay_camera_anchor(uint32_t owner, std::array<float, 12> &anchor, bool model_only = false);
 	void update_rear_view_origin();
 	void    draw_objects(bitmap_rgb32 &bitmap, const rectangle &cliprect);
 

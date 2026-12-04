@@ -167,7 +167,7 @@ constexpr game::matrix_writer animated_scenery_writer(uint32_t caller)
 // FF85D8 the pit crew's with theirs in R25. The animated-scenery callers of FF8500 also use R25:
 // R19 still holds the last car checked for a collision, not the palm being drawn. Car records
 // lie at 400D00 on, 0x280 apart; non-RAM owners are the still world (the track, R19 pointing in ROM; the SEGA logo too, which is drawn
-// without the camera: blend_by_records tells it by its place). The camera it drew with is at 501B00. No scenery split for the shadow fix, no hi-res skies.
+// without the camera: blend_by_records tells it by its place). The camera it drew with is at 501B00. No scenery split for the shadow fix.
 const video_traits VIDEO{ .smooth_frames = true,
 	.raytrace = true,
 	.pin_hud_edges = true,
@@ -179,6 +179,10 @@ const video_traits VIDEO{ .smooth_frames = true,
 	.edge_viewports = { { 405, 59, 1 } },   // Live Monitor's commentator window
 	.hud_tile_groups = { { 0x1180, 0x11bc } },   // position gauge, beside the large GO! tiles
 	.wide_tile_slides = { { 0x07, 1, 480 }, { 0x1c, 1, 480 } },   // linked-play notice and results
+	// FFE498 streams these ROMO bank records into tile map 2 from 704300.
+	.skies = { { "beginner", 0x1118029 }, { "advanced", 0x121dd6e }, { "expert", 0x1315e98 } },
+	.sky_replay_only = true,
+	.sky_tile_map = 2, .sky_first_row = 6,
 	// FFE3C6/FFE444 average these whole-pixel scrolls on even video frames; odd frames
 	// use the current pair directly. Keep the half-pixels lost by the tile-register writes.
 	.sky_scroll = sky_camera{ 0x501408, 0x50140a, 0x501418, 0x50141a, 0x500501, sky_camera::format::tile_pair, 0x501420 },

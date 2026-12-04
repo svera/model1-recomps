@@ -37,7 +37,8 @@ thread_local bool model1::s_cur_mshadow = false;
 
 bool model1::sync_replay_render_settings(const model1 &source)
 {
-	const bool changed = m_rt_shadows_setting != source.m_rt_shadows_setting ||
+	const bool gameplay_changed = m_gameplay.sync_render_settings && m_gameplay.sync_render_settings(source);
+	const bool changed = gameplay_changed || m_rt_shadows_setting != source.m_rt_shadows_setting ||
 		m_rt_reflections_setting != source.m_rt_reflections_setting ||
 		m_rt_shadows_half != source.m_rt_shadows_half ||
 		m_rt_reflections_half != source.m_rt_reflections_half ||
@@ -1717,10 +1718,42 @@ void model1::free_cam_point(point_t *p, bool rear, bool world) const
 // the preceding object so the z~40k wall occludes them (real-hardware
 // capture); resetting per object made them sort at z=0 (nearest) and paint
 // through the wall.
+namespace {
+void compose_transform(const float *parent, const float *pose, float *out);
+}
+
 void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner, const game::model_bounds *bounds, bool rear, bool world)
 {
 	const bool foreground = std::find(m_video->foreground_objects.begin(), m_video->foreground_objects.end(), poly_adr) != m_video->foreground_objects.end();
 	world = world && !foreground;
+	if (m_regions.replay_presentation && !world) return;
+	if (world && m_replay_camera_active && m_gameplay.replay_camera_parts) {
+		const auto parts = m_gameplay.replay_camera_parts(owner, poly_adr);
+		if (!parts.empty()) {
+			std::array<float, 12> parent;
+			std::copy_n(m_view->translation, 12, parent.begin());
+			const auto *shade_from = m_shade_from, *shade_to = m_shade_to, *shade_light = m_shade_light;
+			const auto &slots = m_logic[m_replaying && m_replay_older ? 0 : 1].slots;
+			for (const auto &part : parts) {
+				const bool captured = std::any_of(slots.begin(), slots.end(), [&](const auto &slot) {
+					if (slot.screen_space || slot.above_hud) return false;
+					return (slot.owner == owner &&
+						std::find(slot.polys.begin(), slot.polys.end(), part.polygon) != slot.polys.end()) ||
+						std::any_of(slot.extra.begin(), slot.extra.end(), [&](const auto &extra) {
+							return extra.owner == owner && extra.polygon == part.polygon;
+						});
+				});
+				if (captured || !part.transform) continue;
+				float transform[12];
+				compose_transform(parent.data(), part.transform->data(), transform);
+				m_view->set_translation_matrix(transform);
+				m_shade_from = m_shade_to = m_shade_light = nullptr;
+				push_object(part.texture, part.polygon, part.size, old_z, owner, nullptr, rear, world);
+			}
+			m_view->set_translation_matrix(parent.data());
+			m_shade_from = shade_from; m_shade_to = shade_to; m_shade_light = shade_light;
+		}
+	}
 	if (world && m_replay_camera_active && m_gameplay.replay_camera_model &&
 		!m_gameplay.replay_camera_model(owner, tex_adr, poly_adr, size)) return;
 	if (m_replay_camera_active) rear = false;
@@ -2889,6 +2922,15 @@ void compose_transform(const float *parent, const float *pose, float *out)
 }
 }
 
+bool model1::replay_scene_ready() const
+{
+	if ((m_listctl[1] & 0x1f) != 0x1f) return false;
+	const int select = m_listctl[0] & 4 ? 0x40 : 8;
+	const int buffer = m_listctl[0] & select ? 1 : 0;
+	return m_list_replay_camera_target[buffer].has_value() &&
+		!m_list_replay_camera_rigs[buffer].empty();
+}
+
 std::vector<uint32_t> model1::replay_camera_targets() const
 {
 	std::vector<uint32_t> owners;
@@ -2904,12 +2946,16 @@ std::vector<uint32_t> model1::replay_camera_targets() const
 				if (object.transform && m_gameplay.replay_camera_anchor_model(object.owner, object.polygon))
 					owners.push_back(object.owner);
 	}
+	if (m_gameplay.replay_camera_anchor_model)
+		for (const auto &rig : m_logic[1].replay_camera_rigs)
+			if (rig.anchor && m_gameplay.replay_camera_anchor_model(rig.owner, rig.polygon))
+				owners.push_back(rig.owner);
 	std::sort(owners.begin(), owners.end());
 	owners.erase(std::unique(owners.begin(), owners.end()), owners.end());
 	return owners;
 }
 
-bool model1::replay_camera_anchor(uint32_t owner, std::array<float, 12> &anchor)
+bool model1::replay_camera_anchor(uint32_t owner, std::array<float, 12> &anchor, bool model_only)
 {
 	const auto &slots = m_logic[m_replaying && m_replay_older ? 0 : 1].slots;
 	const int saved_slot = m_replay_slot;
@@ -2921,7 +2967,7 @@ bool model1::replay_camera_anchor(uint32_t owner, std::array<float, 12> &anchor)
 				m_gameplay.replay_camera_anchor_model(part.owner, polygon);
 		});
 		m_replay_slot = int(i);
-		if (part.owner == owner && (part.replay_camera_target || model != part.polys.end())) {
+		if (part.owner == owner && ((!model_only && part.replay_camera_target) || model != part.polys.end())) {
 			if (!m_replaying || !smooth_matrix(model == part.polys.end() ? 0 : *model, anchor.data()))
 				std::copy_n(part.mat, 12, anchor.begin());
 			m_replay_slot = saved_slot;
@@ -2952,6 +2998,9 @@ void model1::update_replay_camera()
 	m_replay_camera_active = false;
 	m_replay_camera_available.store(false, std::memory_order_relaxed);
 	m_replay_camera_sky_shift = {};
+	m_replay_camera_sky_scroll.reset();
+	m_replay_camera_zoom.reset();
+	m_replay_camera_missing_model.reset();
 	if (!m_regions.replay_presentation || !m_replay_camera || m_free_cam) return;
 	if (m_replaying) m_display_list_current = m_logic[m_replay_older ? 0 : 1].list.data();
 	else {
@@ -2959,18 +3008,23 @@ void model1::update_replay_camera()
 		set_current_render_list();
 	}
 	std::array<float, 12> anchor{};
+	uint32_t owner = m_replay_camera->owner;
+	const bool model_only = m_replay_camera->cockpit || m_replay_camera->native_view;
 	bool found = false;
-	if (m_replay_camera->owner) found = replay_camera_anchor(m_replay_camera->owner, anchor);
+	if (m_replay_camera->owner) found = replay_camera_anchor(m_replay_camera->owner, anchor, model_only);
 	else if (m_replaying) {
 		const auto &slots = m_logic[m_replay_older ? 0 : 1].slots;
 		for (size_t i = 0; i < slots.size(); i++) {
 			const auto &part = slots[i];
 			if (!part.replay_camera_target) continue;
+			owner = part.owner;
 			m_replay_slot = int(i);
 			if (!smooth_matrix(0, anchor.data())) std::copy_n(part.mat, 12, anchor.begin());
 			m_replay_slot = 0;
 			m_shade_from = m_shade_to = m_shade_light = nullptr;
 			found = true;
+			// The tagged player target can be the offset external driver, not the car body.
+			if (model_only) found = replay_camera_anchor(part.owner, anchor, true);
 			break;
 		}
 	} else {
@@ -2978,9 +3032,79 @@ void model1::update_replay_camera()
 		if (const auto offset = m_list_replay_camera_target[buffer]) {
 			for (int i = 0; i < 12; i++) anchor[i] = readf(*offset + 2 + i * 2);
 			found = true;
+			const auto &owners = m_list_owner[buffer];
+			if (*offset < owners.size()) owner = owners[*offset];
+			if (model_only) {
+				found = *offset < owners.size() && replay_camera_anchor(owners[*offset], anchor, true);
+			}
 		}
 	}
+	const int buffer = m_display_list_current == m_display_list1 ? 1 : 0;
+	const auto &rigs = m_replaying ? m_logic[m_replay_older ? 0 : 1].replay_camera_rigs :
+		m_list_replay_camera_rigs[buffer];
+	const auto rig = std::find_if(rigs.begin(), rigs.end(), [&](const auto &r) { return r.owner == owner; });
+	if (m_replay_camera->native_view && rig == rigs.end()) return;
+	if (!found && m_replay_camera->native_view && rig->anchor) {
+		anchor = *rig->anchor;
+		m_replay_camera_missing_model = game::render_object{rig->texture, rig->polygon, 0, owner, anchor};
+		found = true;
+	}
 	if (!found) return; // Menus and transitions have no tracked car.
+	auto pose = m_replay_camera->pose;
+	if (rear_view()) {
+		pose.yaw += 3.14159265358979323846f;
+		if (!m_replay_camera->cockpit) {
+			pose.position[0] = -pose.position[0];
+			pose.position[2] = -pose.position[2];
+		}
+	}
+	const float cy = std::cos(pose.yaw), sy = std::sin(pose.yaw);
+	const float cp = std::cos(pose.pitch), sp = std::sin(pose.pitch);
+	glm::mat3 desired(cy, -sp * sy, cp * sy, 0, cp, sp, -sy, -sp * cy, cp * cy);
+	const glm::vec3 eye(pose.position[0], pose.position[1], pose.position[2]);
+	glm::vec3 target = -desired * eye;
+	if (m_replay_camera->native_view) {
+		const int view = m_replay_camera->view + (rear_view() ? game::replay_camera_rig::VIEW_COUNT : 0);
+		auto matrix = rig->views[view];
+		auto sky = rig->sky_scroll[view];
+		auto zoom = rig->zoom[view];
+		if (m_replaying && !m_replay_older && !m_blend_cut) {
+			const auto &previous = m_logic[0].replay_camera_rigs;
+			const auto older = std::find_if(previous.begin(), previous.end(), [&](const auto &r) { return r.owner == owner; });
+			if (older != previous.end()) {
+				if (m_replay_camera_missing_model && older->anchor) {
+					for (size_t i = 0; i < anchor.size(); ++i)
+						anchor[i] = (*older->anchor)[i] + (anchor[i] - (*older->anchor)[i]) * m_alpha;
+					m_replay_camera_missing_model->transform = anchor;
+				}
+				if (older->cut[view] == rig->cut[view]) {
+					for (size_t i = 0; i < matrix.size(); ++i)
+						matrix[i] = older->views[view][i] + (matrix[i] - older->views[view][i]) * m_alpha;
+					float yaw = sky[0] - older->sky_scroll[view][0];
+					yaw -= 2048 * std::round(yaw / 2048);
+					sky[0] = older->sky_scroll[view][0] + yaw * m_alpha;
+					sky[1] = older->sky_scroll[view][1] + (sky[1] - older->sky_scroll[view][1]) * m_alpha;
+					for (size_t i = 0; i < zoom.size(); ++i)
+						zoom[i] = older->zoom[view][i] + (zoom[i] - older->zoom[view][i]) * m_alpha;
+				}
+			}
+		}
+		desired = glm::mat3(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5],
+			matrix[6], matrix[7], matrix[8]);
+		target = glm::vec3(matrix[9], matrix[10], matrix[11]);
+		if (!m_replay_camera->owner && m_replay_camera->view < 4 && m_frame &&
+			m_sky_hist[(m_frame - 1) % SKY_HIST].frame == int(m_frame) - 1 &&
+			m_sky_hist[(m_frame - 1) % SKY_HIST].replay_sky) {
+			float dx = 0, dy = 0;
+			smooth_sky_shift(dx, dy, m_replay_camera->view);
+			float correction = float(m_tiles.tile_r(0x5002) & 0x1ff) - dx - sky[0];
+			correction -= 512 * std::round(correction / 512);
+			sky[0] += correction;
+			sky[1] = float(m_tiles.tile_r(0x5006) & 0x3ff) + dy;
+		}
+		m_replay_camera_sky_scroll = sky;
+		if (zoom[0] > 0 && zoom[1] > 0) m_replay_camera_zoom = zoom;
+	}
 	const glm::mat3 basis(anchor[0], anchor[1], anchor[2], anchor[3], anchor[4], anchor[5],
 		anchor[6], anchor[7], anchor[8]);
 	const float determinant = glm::determinant(basis);
@@ -2989,13 +3113,8 @@ void model1::update_replay_camera()
 		fprintf(stderr, "Replay camera: invalid car matrix\n");
 		return;
 	}
-	const auto &pose = m_replay_camera->pose;
-	const float cy = std::cos(pose.yaw), sy = std::sin(pose.yaw);
-	const float cp = std::cos(pose.pitch), sp = std::sin(pose.pitch);
-	const glm::mat3 desired(cy, -sp * sy, cp * sy, 0, cp, sp, -sy, -sp * cy, cp * cy);
 	const glm::mat3 turn = desired * glm::inverse(basis);
-	const glm::vec3 eye(pose.position[0], pose.position[1], pose.position[2]);
-	const glm::vec3 translation = -desired * eye - turn * glm::vec3(anchor[9], anchor[10], anchor[11]);
+	const glm::vec3 translation = target - turn * glm::vec3(anchor[9], anchor[10], anchor[11]);
 	for (int r = 0; r < 3; r++) {
 		for (int c = 0; c < 3; c++) m_replay_camera_matrix[r * 3 + c] = turn[c][r];
 		m_replay_camera_matrix[9 + r] = translation[r];
@@ -3043,9 +3162,13 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 			if (!zoom) return;
 			float x = (*zoom)[0], y = (*zoom)[1];
 			smooth_zoom(viewport, x, y);
+			if (m_replay_camera_active && m_replay_camera_zoom && !hud_view && !hud_viewport) {
+				x = (*m_replay_camera_zoom)[0];
+				y = (*m_replay_camera_zoom)[1];
+			}
 			m_view->set_zoom(x * 4, y * 4);
 		};
-		bool retained_drawn = false;
+		bool retained_drawn = false, missing_model_drawn = false;
 		for (;;) {
 			int type = readi(list_offset + 0);
 			m_rt_collect = (rt_shadows_enabled() || rt_reflections_enabled()) &&
@@ -3059,6 +3182,19 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 			case 1:
 				// command 0x01 = object drawn below the cat1 HUD tilemaps
 				if (pass == RENDER_BELOW_HUD) {
+					if (!missing_model_drawn && !hud_view && !hud_viewport &&
+						m_replay_camera_active && m_replay_camera_missing_model) {
+						const auto &model = *m_replay_camera_missing_model;
+						std::array<float, 12> current;
+						std::copy_n(m_view->translation, 12, current.begin());
+						m_view->set_translation_matrix(model.transform->data());
+						const auto *from = m_shade_from, *to = m_shade_to, *light = m_shade_light;
+						m_shade_from = m_shade_to = m_shade_light = nullptr;
+						push_object(model.texture, model.polygon, model.size, old_z, model.owner);
+						m_view->set_translation_matrix(current.data());
+						m_shade_from = from; m_shade_to = to; m_shade_light = light;
+						missing_model_drawn = true;
+					}
 					quad_t *const first_quad = m_quadpt;
 					struct stamp_t { model1 *m; quad_t *from; uint32_t adr; ~stamp_t() { for (quad_t *q = from; q < m->m_quadpt; q++) q->obj = adr; } }
 						stamp{ this, first_quad, readi(list_offset + 4) };
@@ -3076,7 +3212,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 				break;
 			case 0x41:
 				// command 0x41 = object drawn above the HUD (e.g. SWA radar blips)
-				if (!m_free_cam) {
+				if (!m_free_cam && !m_regions.replay_presentation) {
 					m_above_hud_seen = true;
 					if (pass == RENDER_ABOVE_HUD)
 						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, false, false);
@@ -3087,7 +3223,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 			{
 				// direct (2D-projected) polys; push them in the below-HUD pass so
 				// they share the per-viewport z-sort with the 0x01 objects
-				if (pass == RENDER_BELOW_HUD)
+				if (pass == RENDER_BELOW_HUD && !(m_regions.replay_presentation && (hud_view || hud_viewport)))
 					list_offset = push_direct(list_offset);
 				else
 					list_offset = skip_direct(list_offset);

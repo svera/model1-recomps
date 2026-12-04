@@ -415,7 +415,7 @@ static bool replay_notice_pictures(SDL_Window *window, SDL_Renderer *renderer, c
 	for (const auto &size : {SDL_Point{496, 384}, SDL_Point{1280, 720}})
 		for (int state = 0; state < 3; ++state) {
 			const std::string target = state == 1 ? "Car 16 unavailable - recorded view" :
-				"Car 2 (external; player HUD)";
+				"Car 2 (external)";
 			const auto path = std::filesystem::path(directory) /
 				("replay-notice-" + std::to_string(size.x) + "-" + std::to_string(state) + ".png");
 			if (std::filesystem::exists(path) || !SDL_SetWindowSize(window, size.x, size.y) ||

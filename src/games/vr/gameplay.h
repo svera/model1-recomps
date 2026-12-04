@@ -12,6 +12,7 @@ struct gameplay_state : game::gameplay_state
 	bool scenery_pending = false;
 	bool attract_rank_pending = false;
 	bool standalone_car_color = false;
+	std::optional<replay_sky_inputs> replay_sky;
 	std::array<bool, 256> scenery_selected{};
 	std::array<uint32_t, 8> nearby_scenery{};   // camera's 5x5 cells, without directional culling
 	// Animated props whose visibility gate the CPU read, with the gate's result: prop_gates for
@@ -57,6 +58,7 @@ private:
 	bool m_pressed = false;
 	int m_frames = 0, m_view = 0;
 };
+bool initialize_replay_camera(model1 &machine);
 bool cycle_replay_camera(model1 &machine);
 bool cycle_replay_target(model1 &machine, int direction);
 std::string replay_target_label(model1 &machine);

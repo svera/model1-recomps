@@ -141,10 +141,11 @@ During solo play, **P** pauses into a replay viewer at the latest recorded frame
 when a recording is available. The live race stays frozen while you seek, change
 cameras or play the replay. **P** resumes the live race. You can also press
 **Esc** to pause straight into the replay viewer. **Left / Right** or the
-controller D-pad starts backward / forward playback; press the same direction
-again to jump to the beginning / end. **Down / Up** changes speed through
+controller D-pad starts backward / forward playback; repeated presses keep that
+direction without jumping. **Down / Up** changes speed through
 **0.25x, 0.5x, 1x, 2x and 4x**. **Space** or controller **A / Cross** pauses
-or resumes playback. **Esc** while viewing opens the separate settings menu;
+or resumes forward playback at the selected speed, even after rewinding.
+**Esc** while viewing opens the separate settings menu;
 its **Resume** returns to live play. Replay has no on-screen control buttons.
 
 Before a recording exists, **P** remains a normal pause.
@@ -164,14 +165,29 @@ Replays pause at the end instead of returning to the race automatically. Seek
 backward to watch again, or use **P / F8**, **Share / Replay**, or Android
 **MENU > Resume** to return to the live race.
 During playback, the remappable **Camera** control (**C**, **Y / Triangle**, or Android
-**VIEW**) cycles the four player-car replay views, including while paused.
+**VIEW**) cycles the four player-car views plus LIVE Monitor-style **Helicopter**
+and **Trackside** views, including while paused.
 **[ / ]** or controller **LB / RB** selects the previous / next captured car;
 shoulders retain their display shortcuts while **View / Select** is held.
-Other cars have three external views, without a cockpit view. Switching from
-the player's cockpit to another car selects an external view. The selected car and view
-survive seeking; reopening replay restores the recorded camera. The HUD remains
-the recorded player's HUD, not the followed car's. If the selected car becomes
-unavailable, the banner reports it and shows the recorded view until that car returns
+With **Rival cars** set to **Player**, other cars also have all six views,
+including cockpit. **Arcade** retains five external views; switching from
+the player's cockpit to an Arcade rival selects an external view. Switching back
+to Arcade while following a rival in cockpit also selects an external view.
+Player-model rivals include all four wheels in cockpit and external views.
+Cockpit views include the steering wheel and driver's hands for both your car and Player-model rivals.
+The selected car and view
+survive seeking. Replay keeps its starting camera until you change it, ignoring
+camera switches made during the race. Reopening replay resets the camera selection.
+Trackside uses the original course camera positions and distance-dependent zoom,
+returning to helicopter framing outside their covered sections. The automatic
+LIVE Monitor director and multi-car group framing do not run during replay.
+Pausing preserves the current fractional picture instead of snapping back a frame;
+resuming continues forward from that same moment, including after rewind.
+The game HUD is hidden during replay; replay controls and cockpit instruments remain visible.
+While following a rival, rewinding pauses at its last available frame instead of
+crossing into an unavailable view. Select your own car to rewind farther.
+If the selected car becomes unavailable during forward playback, the banner
+reports it and shows the recorded view until that car returns
 or you select another target. Other cars may appear less detailed.
 Replay uses your current graphics settings, including changes made while paused.
 External rear views swing around the car so it stays visible; the onboard view turns in place.

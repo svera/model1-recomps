@@ -2075,11 +2075,15 @@ stitch of art that does not repeat joins better than the plain wrap.
 Full distance also adds cars outside the arcade's camera-specific cell mask in player and Live Monitor
 views. The original drawing checks at `FEF9F3`, `FEFDB2` and `FEFE08` remain untouched: admitting cars
 through those CPU loops changes emulated timing. Instead the renderer attaches missing active cars
-to the same world matrix as the extra scenery. It uses each car's complete distant model (`record+A8`)
-and the position, suspension height, yaw, pitch and roll used by `FEFB8F`. Already-visible cars and
-the camera's own player record are excluded, avoiding duplicates. All 16 car records are considered.
-These additional distant cars use the arcade's simpler complete models even with LOD Off; LOD Off
-still preserves full detail inside the original visibility range. Arcade distance adds no cars.
+to the same world matrix as the extra scenery, using the position, suspension height, yaw, pitch and
+roll used by `FEFB8F`. Already-visible cars and the camera's own player record are excluded, avoiding
+duplicates. All 16 car records are considered. With LOD Off, each additional car repeats the
+full-detail path at `FEFC3F`: the shadow (`2E06A0`, flattened by the pitch and roll cosines), the body
+(`record+AC`) and the wheel set chosen from `FF13B9` by `record+B4`. Each part gets a stable key, so
+smooth motion pairs it across frames. A replay camera can then follow or pass a car crossing the live
+camera's cell mask without the car switching models. With LOD On, the additional cars use the
+arcade's one-piece distant model (`record+A8`), matching its own distance choice. Arcade distance adds
+no cars.
 
 The car-distance regression compares otherwise identical machines with and without only these host
 objects, with LOD and smooth motion on and off. It requires changed rendered pictures alongside exact
@@ -2893,34 +2897,199 @@ pictures were removed.
 ### Presentation-only spectator replay prototype
 
 Replay now supports Live Monitor-style followed-car selection without starting
-another linked emulated machine. It uses the existing external camera presets,
-not the original monitor's broadcast director, helicopter/trackside camera tables,
-portrait/commentary or monitor HUD. No new scene fields, geometry capture or
-storage-limit increase were needed.
+another linked emulated machine. It supports the four player-car camera presets,
+the native helicopter framing and the course-specific trackside camera tables.
+The automatic broadcast director, group framing, portrait/commentary and monitor
+HUD are not run. The added cameras need renderer metadata, not more geometry
+capture or a storage-limit increase.
 
 With Full draw distance, the existing scenery callback retains the static track
 and supplements distant cars with models positioned from their saved poses.
 At recorded tick 900, native and interpreter ROM-backed checks found 16 captured
 targets for 16 active cars. This is sampled coverage, not a guarantee for all
-scenes or draw-distance settings. Rival geometry can be a coarse one-piece model;
-the prototype cannot manufacture scenery or cockpit parts that were not captured.
+scenes or draw-distance settings. With LOD Off, supplemented cars use the same
+full-detail shadow, body and wheels as visible ones; with LOD On or Arcade
+distance, rival geometry can still be a coarse one-piece model. Player-model substitution can supply a detailed body and nose, but scenery
+coverage and separately submitted parts still depend on the captured scene.
 
 Target discovery excludes screen-space and above-HUD objects and matches each
-active car's body or distant-model descriptor. Camera anchors use the submitted
+active car's body or distant-model descriptor, including retained rigs whose
+bodies were culled. Camera anchors use the submitted
 body transform or compose a distant extra's transform with its parent, using the
 same composition helper as rendering. Smooth replay interpolates those anchors.
 Car selection is a presentation-only owner override: it does not alter inputs,
 RAM, recorded events or the simulation verification path, and scene playback
 continues to execute zero simulation CPU calls.
 
+Replay camera framing follows the native FF15C6 table and FEF129/FEF755 camera
+math, rather than treating those view-space translations as an eye position.
+Each display-list history captures the active cars' model-to-view matrices for
+all six views and their look-back variants. These include the recorded heading,
+track pitch/roll, suspension pose and ride height. External and cockpit heading
+rules remain distinct. All native views anchor to the body/nose, not the separate
+driver mesh, whose origin and orientation can differ.
+
+The helicopter uses FEE66B's top-down framing and default 32-unit offset,
+applied before the followed car's track pitch/roll/heading as in FEF755/FEF8C1.
+Trackside reads the three FD59AD course tables: 19 world-space camera
+positions with inclusive road-section bounds, selected using the followed car's
++A6 section. FEE6DE supplies the distance-dependent 0.09 zoom, 0.1–20 clamp and
+distance/30 eye-height correction capped at 5. Outside those sections it uses
+helicopter framing, as the native monitor does. Replay stores the native 70-unit
+projection (including the cabinet's wide-monitor correction) with each rig.
+The renderer applies it only to world geometry, updating normal projection and
+clipping through the existing zoom path. A changed trackside entry is a camera
+cut, not an interpolation between distant camera positions.
+Broadcast skies use FEF230/FEF325's pitch offset and FEF380's -256 sine scale,
+rather than the four player views' sky rule.
+This is deterministic per-car camera selection, not a reconstruction of the
+monitor's time-dependent director or multi-car framing.
+
+The matrices are renderer metadata: simulation snapshots and compressed scene
+histories retain them without modifying RAM or recorded inputs. Smooth playback
+blends the matching histories' framing; an older-history camera cut uses its own
+captured rig. Alternate views select the native settled framing immediately,
+without running the game's camera-transition simulation. Missing rigs use the
+existing unavailable-target/recorded-view fallback rather than an approximate
+camera pose.
+
+Rival rigs also retain their recorded model-to-view pose and distant-car model.
+If the followed rival was culled from the initial display list, replay uses this
+pose and submits the missing body through the normal replay-model path, including
+its wheels and cockpit parts. This keeps restart on the selected rival from
+position zero instead of briefly showing the recorded player's camera. Matching
+histories interpolate the retained pose, and an already captured body is not
+submitted twice. Initial arcade snapshots without history are indexed from their
+retained display list on the isolated presentation machine, so visible cars are
+recognized too. No simulation reconstruction or RAM writes are needed.
+
+Automatic recording waits for the countdown's first submitted car-camera display
+list before capturing its initial scene and matching simulation checkpoint.
+Entering phase 12 alone is too early: the preceding sky-only picture has no
+car-camera rig. Starting both captures at the usable frame keeps rewind-to-start
+on the selected rival while preserving every subsequent recorded RAM hash.
+
+Distant rival copies use a stable car-record key so their local poses, and the
+replay camera anchored to them, interpolate between recorded updates as well as
+the parent scenery matrix. Same-model pairing cannot substitute another car's
+pose for a keyed record, even when the cars are close together.
+
+Fractional rewind can request a moment before the current snapshot's older
+display-list endpoint. The isolated renderer temporarily selects the preceding
+history pair for that draw, rather than clamping the blend and holding a frame.
+It moves the histories without copying their scene vectors and restores them
+afterward; cameras, world geometry, keyed extras and sky all use the same pair.
+If no preceding history exists, the recording's first endpoint still holds.
+ROM-backed nonvisual checks compare forward and reverse presentations at the
+same fractional timestamps across list boundaries, for player/rival external
+and cockpit views, while verifying unchanged RAM and zero simulation CPU calls.
+
+Pausing preserves the clock's signed fractional presentation offset instead of
+resetting it to an integer scene boundary. Paused host loops do not consume pending
+frames, and resuming forward after reverse playback carries the negative offset
+until playback reaches the current scene's integer time. Entering paused replay
+from live play initializes this offset from the last shown live timestamp.
+Both single- and multi-cabinet paths use the same offset. ROM-backed nonvisual
+checks cover forward/reverse pause and forward resumption for player/rival
+external/cockpit/broadcast views, plus live entry timestamps and both native sky axes for all
+four player views. These checks do not establish pixel-identical live/replay
+appearance, which still requires manual inspection.
+
+Car-switch regressions cycle all captured targets at fixed fractional timestamps,
+including cockpit views with player-model rivals and both broadcast views, in
+Arcade and Smooth modes.
+Returning to a car must retain its camera matrix, sky scroll, projection, submitted model
+identities and model transforms; switching directly must also match a freshly
+loaded scene. These are nonvisual state comparisons, not screenshot comparisons,
+and verify unchanged RAM and zero CPU calls. Optional before/other/returned
+captures support manual inspection of visual glitches separately.
+
+When rewinding with a rival selected, the shared scene-playback controller checks
+each crossed video frame, including frames skipped at high speed, and the final
+fractional presentation time. Camera-only probes use the renderer's actual
+history, cut and native-rig selection without drawing pixels or running CPUs.
+On an available-to-unavailable transition, playback restores the last valid
+scene, clears pending fractional time and pauses without changing the car or view.
+Intermediate loads do not draw; Arcade redraws only the final accepted scene.
+Player-camera rewind and forward playback retain their existing behavior.
+Nonvisual regressions cover single-frame availability gaps at quarter/normal/4x
+speed, Arcade/Smooth modes, fractional-history boundaries, forward resumption,
+switching back to the player, unchanged RAM and zero CPU calls.
+
+Replay cockpit parts include the native instrument faces and RPM needle as well
+as the wheel and hands. Human-driven cars use their recorded +15E engine speed
+and the FF51E7/FF0D84 angle conversion and clamp, not the original player's HUD
+needle. AI rivals do not update RPM or gear fields. Their needle instead uses
+presentation-only estimated RPM from recorded +44 travel per update, FED240's
+native gear ratios and speed conversion, and FEDACA's automatic upshift thresholds.
+This stateless estimate remains repeatable when seeking or rewinding; it does not
+reconstruct AI engine simulation. Nonvisual checks cover moving AI recordings,
+stopped/reversing/high-speed readings, native human RPM and unchanged RAM.
+The renderer supplements only missing parts, so a recorded cockpit
+does not draw duplicate instruments. External views do not receive these parts;
+the screen-space game HUD is hidden during replay. No RAM writes or simulation
+CPU calls are involved.
+
+Each native rig also records absolute sky scroll for its car and view, including
+look-back. Horizontal scroll follows the native heading/32 rule; vertical scroll
+retains the player's pipelined native height, or uses the followed rival's own
+body pitch with the native -384 sine rule. Matching histories interpolate this
+metadata with shortest-path horizontal wrapping. Replay positions the complete
+panorama directly, rather than adding a relative 3D rotation to the recorded
+player's delayed tile scroll. This avoids inherited camera cuts, wrong-car sky
+motion and the tile fallback's 24-pixel clamp. The panorama path runs at native
+resolution too, and prepares immutable replay skies immediately when seeking.
+VR's three track panorama records are enabled only for replay cameras; live
+rendering retains its original tile path. In widescreen that live path stretches
+the 4:3 tile sky across the width, so replay draws the panorama with the same
+horizontal stretch: the picture's 4:3 span of panorama columns across the full
+width, in both the CPU copy and the GPU sky commands. Without it, pausing into a
+replay swapped the stretched clouds for wider, unstretched ones.
+Nonvisual checks cover native scroll parity, serialization, wrapping and panorama
+copy coordinates; appearance is checked manually, without pixel comparisons.
+
+The player's horizontal sky also preserves the native per-video-frame pipeline.
+FE48DC observes independent quantized heading inputs for all four player views;
+recorded camera changes therefore cannot supply another view's heading.
+Direct video frames display the preceding input, while mixed frames average
+current and preceding inputs. Captured histories retain both the current scroll
+and its next-frame prediction. Replay samples the selected view at the shown
+fractional timestamp and corrects its panorama modulo 512, preserving the
+2048-pixel full-turn quadrant. Display-list yaw alone is insufficient: it caused
+about 3.5 native pixels of horizontal error in cockpit and high-external views.
+ROM-backed live-to-paused checks now require both axes to match within 0.003
+native pixels in all four views. Manual inspection checks the cloud placement
+separately; the nonvisual assertions do not establish overall visual equivalence.
+
+ROM-backed nonvisual checks select each live camera through cabinet inputs, let
+its transition settle, and compare the captured body-to-view matrices with the
+game's submitted matrices (maximum component error below 0.003). Additional
+checks cover moving-car samples, rig serialization, interpolation, older-history
+selection and look-back. All four live/replay view pairs were manually inspected
+with smooth motion both off and on; no automated image comparisons are used.
+Broadcast regressions check all 19 native trackside positions and zooms across
+the three courses, section endpoints and helicopter fallback. Scene checks
+exercise switching, seeking, fractional rewind and pausing for player and rival
+broadcast views, with unchanged RAM and zero simulation CPU calls.
+
 Brackets and controller LB/RB cycle available captured cars in car-slot order,
-not race position. The remappable Camera control retains all four views for the
-player; rivals have three external views. Selecting a rival from the player's
-cockpit selects external view 0. Selection persists across seeking and reversal.
+not race position. The remappable Camera control offers six views for the
+player. Arcade rivals have five external views; selecting one from the player's
+cockpit selects external view 0. Player-model rivals retain all six views.
+Selection persists across seeking and reversal.
+Both host entry paths initialize a renderer-only camera selection from the loaded
+entry frame before activating playback. Leaving the override unset until the
+first viewer camera input would instead reproduce every recorded camera change.
+Initialization selects the original player and does not change recorded inputs
+or RAM; subsequent scene loads retain the viewer's selection.
 If geometry is missing, the selection remains, the recorded view is used and the
 banner reports the target unavailable. Cycling can recover to the player even
-when it is the only remaining captured car. The recorded player's HUD stays
-visible and the banner explicitly labels this limitation.
+when it is the only remaining captured car. Isolated replay presentation hides
+the game's HUD tile layers, screen-space models and above-HUD objects in both
+whole-frame and GPU-parts rendering, including recorded-camera fallback.
+Background/sky layers and world-space cockpit instruments remain visible.
+The host's replay controls are separate and remain available; live rendering
+and recorded RAM are unchanged.
 Availability also uses an atomically published renderer result, so a camera cut
 holding an older history without the target reports the recorded-view fallback
 even if the newest captured history already contains that car. Host notices do
@@ -2936,6 +3105,85 @@ manually inspected; no automated screenshot or rendered-pixel comparisons were
 used. The graphics test executable has a separate manual-only
 `--replay-notice-pictures OUTPUT_DIRECTORY` selector that exports the real menu
 and replay notice without running its automated graphics checks.
+
+#### Integrating Player-model rivals
+
+The current Rival cars option is now synchronized into isolated replay through
+the existing render-settings refresh path. It is not restored from a scene, so
+changing it while paused or seeking keeps the current preference and requests a
+redraw. Player mode allows the rival cockpit preset and preserves it when
+switching cars. Returning to Arcade while in a rival cockpit selects external
+view 0; the recorded player's four views remain available in either mode.
+
+The original Player-model replacement retains distance-based detail: the rival
+table's distant descriptor maps to the player's simpler model. For the selected
+replay rival only, replacement instead uses the detailed body (player table field
+4) externally or nose (field 8) in cockpit. Both reuse the existing livery-5
+surface-paint mapping and cache. Unselected rivals keep the normal model/detail
+policy. The recorded player is rendered externally when following another car's
+cockpit, rather than incorrectly replacing its body with a nose.
+
+ROM-backed descriptor checks cover near and distant source models for two rival
+slots, both replacement views and preservation of the recorded player's body.
+Native and interpreter replay tests cover both model modes, all four detailed
+views in smooth/non-smooth playback, settings persistence across seeks and
+cockpit fallback when the option is disabled. RAM and live state remain unchanged,
+scene playback executes zero CPU calls, and the actual game build matches
+`vr-native`. All four views for cars 2 and 16, non-smooth cockpit views and CPU
+ray tracing were manually inspected without automated pixel comparisons.
+For the followed Player-model rival, all four missing wheel assemblies are added
+relative to the captured, interpolated body transform. The renderer follows
+FF10F1: ROM offsets at FD3856, the car's recorded steering at +162 and wheel
+spin at +B4, suspension tilt at +E5/+E9, and detached-wheel flags. It uses the
+original front/rear left/right wheel descriptors, applies steering only to the
+front pair and the arcade's 1.2x rear-wheel width on the undamaged path, and skips
+a wheel already present in the selected render history, including extra objects.
+The detailed replacement body does not include rear wheels; these must be added
+alongside the front pair. No simulation calls, RAM writes or additional recorded
+scene fields are involved.
+
+Cockpit replay also supplies the separate steering wheel, gear lever, gloves and
+forearms from FF0D84 when they were not captured. This applies to the recorded
+player even with Arcade rivals, and to followed Player-model rivals. Wheel and
+arm rotation use the recorded player's steering value at 501060 or a human-driven
+rival's signed 16-bit steering accumulator at +10D, with the recorded hand-pose
+index at +1AC. The native human-driver mask at 40D833 distinguishes AI rivals,
+whose steering input remains zero. For these cars, the cockpit animation estimates
+steering from the wrapped heading step (+2C minus the previous body yaw at +4E,
+after removing its +E7 body offset),
+distance per update (+44), and the ROM's front/rear axle separation. It uses a
+nominal 4:1 cockpit/road-wheel ratio and clamps to the native cockpit input range;
+this is presentation-only estimated steering, not recovered AI driver input.
+Stopped AI cars center the wheel. The calculation uses only each scene's saved
+RAM, so seeking and reverse playback do not depend on previously viewed frames.
+Existing captured parts are retained without duplication. All native replay
+views anchor to the body/nose rather than the offset external-driver target;
+cockpit views omit the external driver model that can obstruct the cockpit.
+When changing a cockpit recording to an external replay camera, the model filter
+retains all four captured road-wheel assemblies. Only cockpit-only parts are
+hidden; existing wheels are neither removed nor replaced with synthetic copies.
+ROM-backed checks cover this transition in all three external views with smooth
+motion on and off, retaining unchanged RAM and zero scene-playback CPU calls.
+
+Manual exports include a scene recorded in an external view, then reloaded as a
+player cockpit with explicitly synthetic neutral/left/right steering, as well as
+rival cockpit fixtures in both motion modes. Steering wheel and gloves were
+visually inspected; fixture rendering leaves loaded RAM unchanged and executes
+zero CPU calls. The original captured cockpit is exported separately for manual
+reference.
+
+ROM-backed checks cover both steering signs, wheel offsets, spin, descriptors and
+damage omission. The sampled AI rivals have zero in their recorded steering field;
+no steering is invented from the player's inputs. Left/right turning was manually
+inspected using explicitly synthetic captured-scene fixtures, separately from the
+unaltered race, in cockpit and external views with smooth motion on and off.
+Rear-camera fixtures were also inspected: external look-back swings around the
+car, cockpit look-back turns in place, and release restores the selected preset.
+The remappable look-back action now reaches the isolated replay machine after
+scene loading, including while paused. Previously the replay camera transform
+overrode the rear-view transform. Native/interpreter checks retain unchanged RAM
+and live state, zero scene-playback CPU calls and deterministic hash verification.
+The screen-space game HUD is hidden during replay.
 
 ## VR's LAN rooms
 

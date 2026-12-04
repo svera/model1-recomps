@@ -16,15 +16,31 @@ public:
 
 	void reset(uint64_t now)
 	{
-		m_pending = 0;
+		clear_pending();
 		m_last = now;
 	}
 
-	void start(uint64_t now)
+	void clear_pending() { m_pending = 0; }
+
+	void start(uint64_t now, double offset = 0)
 	{
 		m_speed_index = 2;
 		m_direction = 1;
 		reset(now);
+		m_pending = std::clamp(offset, -1.0, 1.0);
+	}
+
+	void hold(uint64_t now)
+	{
+		m_pending = std::clamp(m_pending, -1.0, 1.0);
+		m_last = now;
+	}
+
+	void resume_forward(uint64_t now)
+	{
+		m_pending = presentation_offset();
+		m_direction = 1;
+		m_last = now;
 	}
 
 	void toggle_speed(uint64_t now)
@@ -49,9 +65,8 @@ public:
 	{
 		const double elapsed = double(now - m_last) / 1e9;
 		m_last = now;
-		if (paused) m_pending = 0;
 		// Late rendering may skip pictures, but its elapsed simulation time must not be discarded.
-		else m_pending += elapsed * m_hz * speed();
+		if (!paused) m_pending += elapsed * m_hz * speed();
 	}
 
 	double speed() const { return speeds[m_speed_index]; }
@@ -60,6 +75,7 @@ public:
 	bool defer_picture() const { return m_pending >= 2; }
 	void advance() { --m_pending; }
 	double fraction() const { return std::clamp(m_pending, 0.0, 1.0); }
+	double presentation_offset() const { return m_direction * std::clamp(m_pending, -1.0, 1.0); }
 
 private:
 	double m_hz;
@@ -439,6 +455,7 @@ public:
 	}
 
 	bool seeking() const { return m_position != m_target; }
+	bool scene_playback() const { return m_mode == mode::scenes; }
 	size_t position() const { return m_position; }
 	size_t target() const { return m_target; }
 	size_t length() const { return m_recording ? m_recording->frames.size() : 0; }
@@ -509,18 +526,26 @@ private:
 	bool m_started = false;
 };
 
+inline std::string toggle_pause(race_player &player, playback_clock &clock, bool &paused, uint64_t now)
+{
+	if (paused) {
+		if (player.target() == player.length()) {
+			const auto error = player.seek(0);
+			if (!error.empty()) return error;
+			clock.set_direction(1, now);
+		} else clock.resume_forward(now);
+	} else {
+		clock.hold(now);
+	}
+	paused = !paused;
+	return {};
+}
+
 inline std::string set_direction(race_player &player, playback_clock &clock, bool &paused,
 	int direction, uint64_t now)
 {
-	if (!paused && clock.direction() == direction) {
-		const auto error = player.seek(direction < 0 ? 0 : player.length());
-		if (!error.empty()) return error;
-		paused = true;
-	} else {
-		clock.set_direction(direction, now);
-		paused = direction < 0 ? player.target() == 0 : player.target() == player.length();
-	}
-	clock.reset(now);
+	clock.set_direction(direction, now);
+	paused = direction < 0 ? player.target() == 0 : player.target() == player.length();
 	return {};
 }
 
@@ -540,6 +565,52 @@ inline std::string advance_seek(race_player &player, model1 &machine, size_t bud
 
 inline std::string rewind(race_player &player, model1 &machine, playback_clock &clock, bool &paused)
 {
+	const auto camera = machine.replay_camera_override();
+	if (!player.seeking() && player.scene_playback() && camera && camera->owner) {
+		struct restore_drawing {
+			model1 &machine;
+			bool enabled;
+			~restore_drawing() { machine.set_drawing(enabled); }
+		} drawing{machine, machine.drawing()};
+		machine.set_drawing(false);
+		bool stepped = false;
+		auto finish = [&] {
+			machine.set_drawing(drawing.enabled);
+			if (stepped && drawing.enabled && !machine.smooth()) machine.redraw();
+			return std::string();
+		};
+		auto available = [&](double fraction = 0) {
+			if (!machine.replay_camera_available_at(double(machine.frame_number()) - 1 - fraction)) return false;
+			const auto targets = machine.replay_camera_targets();
+			return std::find(targets.begin(), targets.end(), camera->owner) != targets.end();
+		};
+		bool following = available();
+		while (clock.due() && player.position()) {
+			const size_t previous = player.position();
+			stepped = true;
+			if (const auto error = player.seek(previous - 1); !error.empty()) return error;
+			const bool next_available = available();
+			if (following && !next_available) {
+				if (const auto error = player.seek(previous); !error.empty()) return error;
+				if (!available()) return "replay camera boundary could not be restored";
+				clock.clear_pending();
+				paused = true;
+				return finish();
+			}
+			following = next_available;
+			clock.advance();
+		}
+		if (following && clock.fraction() && !available(clock.fraction())) {
+			clock.clear_pending();
+			paused = true;
+			if (!available()) return "replay camera boundary could not be restored";
+		}
+		if (!player.position()) {
+			clock.clear_pending();
+			paused = true;
+		}
+		return finish();
+	}
 	if (!player.seeking() && clock.due()) {
 		size_t frames = 0;
 		while (clock.due() && frames < player.position()) {

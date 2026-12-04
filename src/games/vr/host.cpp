@@ -519,6 +519,10 @@ private:
 		if (race_start && (!recorder || recording_complete || recording_failed || recording_frozen)) {
 			clear_recording();
 			recording_phase = phase;
+		}
+		if (phase == 0x12 && !recorder && !recording_failed) {
+			// Phase 12 begins before the first race display list has been submitted.
+			if (!ctx->machine.replay_scene_ready()) return;
 			try {
 				auto restore = capture_replay_checkpoint();
 				if (!restore) {
@@ -611,6 +615,7 @@ private:
 	}
 
 	const std::string &race_recording_error() const override { return recording_error; }
+	bool initialize_replay_camera(model1 &machine) const override { return game::vr::initialize_replay_camera(machine); }
 	bool cycle_replay_camera(model1 &machine) const override { return game::vr::cycle_replay_camera(machine); }
 	bool cycle_replay_target(model1 &machine, int direction) const override { return game::vr::cycle_replay_target(machine, direction); }
 	std::string replay_target_label(model1 &machine) const override { return game::vr::replay_target_label(machine); }

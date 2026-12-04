@@ -31,8 +31,10 @@ int main()
 	assert(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) > 8000);
 	assert(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) == 32767);
 	assert(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000);
-	assert(replay_camera_down(game::vr::CONTROLS, controls, pad, 0));
-	assert(!replay_camera_down(game::vr::CONTROLS, controls, pad, id));
+	assert(replay_action_down(game::vr::CONTROLS, controls, pad, 0));
+	assert(!replay_action_down(game::vr::CONTROLS, controls, pad, id));
+	controls.pad[game::vr::C_REAR] = PAD_LT;
+	assert(replay_action_down(game::vr::CONTROLS, controls, pad, 0, "look_back"));
 	controls.pad[game::vr::C_CAMERA] = SDL_GAMEPAD_BUTTON_EAST;
 	const unsigned replay_buttons = (1u << SDL_GAMEPAD_BUTTON_MISC1) |
 		(1u << SDL_GAMEPAD_BUTTON_MISC2) | (1u << SDL_GAMEPAD_BUTTON_MISC3) |
@@ -47,8 +49,8 @@ int main()
 	assert(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC4));
 	assert(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC5));
 	assert(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_NORTH));
-	assert(!replay_camera_down(game::vr::CONTROLS, controls, pad, 0));
-	assert(replay_camera_down(game::vr::CONTROLS, controls, pad, id));
+	assert(!replay_action_down(game::vr::CONTROLS, controls, pad, 0));
+	assert(replay_action_down(game::vr::CONTROLS, controls, pad, id));
 	android_touch_set_state(true, 0, {});
 	android_touch_update();
 	SDL_UpdateJoysticks();
@@ -61,7 +63,8 @@ int main()
 	assert(!SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC4));
 	assert(!SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC5));
 	assert(!SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_NORTH));
-	assert(!replay_camera_down(game::vr::CONTROLS, controls, pad, id));
+	assert(!replay_action_down(game::vr::CONTROLS, controls, pad, id));
+	assert(!replay_action_down(game::vr::CONTROLS, controls, pad, 0, "look_back"));
 
 	android_touch_set_state(true, (1u << SDL_GAMEPAD_BUTTON_DPAD_LEFT) |
 		(1u << SDL_GAMEPAD_BUTTON_DPAD_UP), {});

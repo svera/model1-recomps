@@ -150,7 +150,26 @@ struct record_visibility
 	bool culled;
 };
 
+struct replay_camera_rig
+{
+	static constexpr int VIEW_COUNT = 6;
+	uint32_t owner;
+	// Model-to-view matrices: player and broadcast views, followed by their look-back views.
+	std::array<std::array<float, 12>, VIEW_COUNT * 2> views;
+	std::array<std::array<float, 2>, VIEW_COUNT * 2> sky_scroll{};
+	std::array<std::array<float, 2>, VIEW_COUNT * 2> zoom{};
+	std::array<uint32_t, VIEW_COUNT * 2> cut{};
+	// A culled car still needs its recorded model-to-view pose when followed.
+	std::optional<std::array<float, 12>> anchor;
+	uint32_t texture = 0, polygon = 0;
+};
+
 enum class tile_cache_policy { frame, revision, revision_ignore_palette };
+
+struct replay_sky_inputs
+{
+	std::array<float, 4> heading{}, previous{};
+};
 
 struct gameplay_callbacks
 {
@@ -187,14 +206,18 @@ struct gameplay_callbacks
 	std::function<bool(uint32_t)> rear_view_pivot;
 	std::function<bool(uint32_t)> replay_camera_target;
 	std::function<bool(uint32_t, uint32_t)> replay_camera_anchor_model;
+	std::function<std::vector<replay_camera_rig>()> replay_camera_rigs;
+	std::function<std::optional<replay_sky_inputs>()> replay_sky;
 	// Renderer-only model selection; false omits the object from this view.
 	std::function<bool(uint32_t, uint32_t &, uint32_t &, uint32_t &)> replay_camera_model;
+	std::function<std::vector<render_object>(uint32_t, uint32_t)> replay_camera_parts;
 	// Snapshot active records when a relevant matrix is written, before visibility advances.
 	std::function<std::vector<game::record_visibility>(uint32_t)> record_visibility;
 	std::function<void()> render_begin;
 	std::function<void()> render_end;
 	std::function<std::vector<uint8_t>()> save_render_state;
 	std::function<bool(const std::vector<uint8_t> &)> load_render_state;
+	std::function<bool(const model1 &)> sync_render_settings;
 	// Look-back model replacement: owner, mutable texture, polygon and face limit. No display-list writes.
 	std::function<void(uint32_t, uint32_t &, uint32_t &, uint32_t &)> rear_view_model;
 	// Renderer-only model replacement: owner, mutable texture, polygon and face limit.
@@ -345,6 +368,7 @@ struct video_traits
 		return false;
 	}
 	std::vector<sky_record> skies;    // empty: no hi-res skies
+	bool sky_replay_only = false;
 	int sky_tile_map = 0, sky_first_row = 0;   // where the game streams the panoramas
 	std::optional<sky_camera> sky_scroll;      // none: the sky's scroll as the tile chip has it
 	std::vector<unset_texture_pen> unset_texture_pens;

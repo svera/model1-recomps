@@ -201,6 +201,8 @@ template <typename Archive, typename Frame> void scene_logic(Archive &ar, Frame 
 	ar(f.zooms, f.visibility, f.objects, f.above_hud, f.move, f.carried, f.still,
 		f.camera, f.has_camera, f.turn, f.turn_rate, f.turn_age, f.turn_hold,
 		f.turn_step, f.follows);
+	ar.section("logic-replay-cameras");
+	ar(f.replay_camera_rigs);
 }
 
 using scene_page = std::array<uint8_t, 4096>;
@@ -374,6 +376,7 @@ template <typename Archive> void model1::archive_render_scene(Archive &ar)
 		ar.section("list-camera");
 		ar(m_list_camera[b],
 			m_list_has_camera[b], m_list_rear_target[b], m_list_replay_camera_target[b]);
+		ar(m_list_replay_camera_rigs[b]);
 	}
 	ar.section("tiles");
 	for (auto &slides : m_tile_slides) ar(slides);
@@ -517,6 +520,17 @@ std::string model1::load_render_scene(const render_scene &scene)
 	m_sky_scaled_for = nullptr;
 	++m_tile_palette_revision;
 	for (auto &cache : m_layer_cache) cache.frame = ~0ull;
+	if (m_replay_camera && m_replay_camera->native_view &&
+		m_logic[1].list.empty() && m_logic[1].slots.empty()) {
+		// An initial arcade snapshot may predate history capture; index its retained display list.
+		struct restore_frame {
+			uint64_t &frame;
+			uint64_t saved;
+			~restore_frame() { frame = saved; }
+		} restore{m_frame, m_frame};
+		if (m_frame) --m_frame;
+		record_frame(false);
+	}
 	if (m_draw && !m_smooth) redraw();
 	return {};
 }
@@ -529,6 +543,7 @@ void model1::set_smooth(bool on)
 	m_logic[0] = m_logic[1] = m_logic_prev = logic_frame{};
 	for (int buffer = 0; buffer < 2; buffer++) {
 		m_list_visibility[buffer].clear();
+		m_list_replay_camera_rigs[buffer].clear();
 		m_list_visibility_frame[buffer] = ~0ull;
 	}
 	m_shown = false;
@@ -572,14 +587,16 @@ void model1::list_written(int buffer, uint32_t word)
 			if (w.indirect) rec = read32(rec);
 			owner = rec >= r.records_from && rec < r.records_to ? rec : 1;
 			camera_follow = w.camera_follow;
+			if (m_list_visibility_frame[buffer] != m_frame) {
+				m_list_visibility[buffer].clear();
+				m_list_replay_camera_rigs[buffer] = m_gameplay.replay_camera_rigs ?
+					m_gameplay.replay_camera_rigs() : std::vector<game::replay_camera_rig>{};
+				m_list_visibility_frame[buffer] = m_frame;
+			}
 			if (!m_smooth && !m_scene_recording) break;
 			if (!m_gameplay.draw_camera) {
 				memcpy(m_list_camera[buffer].data(), &m_ram_b[r.camera - 0x500000], sizeof m_list_camera[buffer]);
 				m_list_has_camera[buffer] = true;
-			}
-			if (m_list_visibility_frame[buffer] != m_frame) {
-				m_list_visibility[buffer].clear();
-				m_list_visibility_frame[buffer] = m_frame;
 			}
 			if (m_gameplay.record_visibility && m_list_visibility[buffer].empty())
 				m_list_visibility[buffer] = m_gameplay.record_visibility(owner);
@@ -602,6 +619,7 @@ void model1::index_objects(logic_frame &lf)
 	lf.zooms.clear();
 	lf.above_hud = false;
 	lf.visibility = m_list_visibility[m_picture_buffer];
+	lf.replay_camera_rigs = m_list_replay_camera_rigs[m_picture_buffer];
 	lf.slots.push_back({});                        // objects before the first matrix
 	const uint16_t *l = lf.list.data();
 	auto rdi = [&](int a) { return uint32_t(l[a & 0x7fff] | l[(a + 1) & 0x7fff] << 16); };
@@ -838,6 +856,21 @@ void model1::record_frame(bool capture_empty)
 	sky_sample &sm = m_sky_hist[m_frame % SKY_HIST];
 	sm = { int(m_frame), h, v, float(h & 0x1ff) + m_sky_frac_h, float(v & 0x3ff) + m_sky_frac_v };
 	sky_settled(sm.lands_h, sm.lands_v);
+	if (m_gameplay.replay_sky)
+		if (const auto inputs = m_gameplay.replay_sky()) {
+			sm.replay_sky = true;
+			for (size_t view = 0; view < sm.replay_h.size(); ++view) {
+				auto scroll = [&](bool between, bool next) {
+					// Direct video frames show the preceding heading; mixed frames average both.
+					const float value = between
+						? (inputs->heading[view] + inputs->previous[view]) * 0.5f
+						: (next ? inputs->heading[view] : inputs->previous[view]);
+					return value - 512 * std::floor(value / 512);
+				};
+				sm.replay_h[view] = scroll(m_sky_between, false);
+				sm.replay_next_h[view] = scroll(!m_sky_between, true);
+			}
+		}
 	// and the next frame's, when the game's routine wrote this one: it runs again at the next vblank
 	// from what is in its RAM now (the game moves the camera just after the routine, not before)
 	if (m_sky_written == m_frame && m_sky_read_h && m_sky_read_v) {
@@ -1006,6 +1039,19 @@ void model1::smooth_cut()
 	m_logic_prev = logic_frame{};
 }
 
+// Use the renderer's actual history selection without drawing a picture.
+bool model1::replay_camera_available_at(double now)
+{
+	struct restore_probe {
+		bool &flag;
+		bool saved;
+		~restore_probe() { flag = saved; }
+	} restore{m_replay_camera_probe, m_replay_camera_probe};
+	m_replay_camera_probe = true;
+	render_smooth(now, false);
+	return replay_camera_available();
+}
+
 // The picture for a moment `now`, in frames (the newest frame's number plus how far into it).
 bool model1::render_smooth(double now, bool shown)
 {
@@ -1023,7 +1069,8 @@ bool model1::render_smooth(double now, bool shown)
 		auto once = [&] { if (!done) { done = true; tail(); } };
 		gpu_parts *const parts = m_parts;
 		m_picture_tail = once;
-		smooth_screen_update(now);
+		if (m_replay_camera_probe) update_replay_camera();
+		else smooth_screen_update(now);
 		m_picture_tail = nullptr;
 		once();
 		m_parts = parts;
@@ -1036,6 +1083,28 @@ bool model1::render_smooth(double now, bool shown)
 		return true;
 	}
 	if (m_logic[1].list.empty()) { draw(drawn); return true; }
+	struct replay_history {
+		logic_frame *frames;
+		logic_frame &previous;
+		std::optional<logic_frame> latest;
+		~replay_history()
+		{
+			if (!latest) return;
+			previous = std::move(frames[0]);
+			frames[0] = std::move(frames[1]);
+			frames[1] = std::move(*latest);
+		}
+	} history{m_logic, m_logic_prev, std::nullopt};
+	// Rewind fractions can precede this snapshot's older endpoint. Blend the preceding
+	// pair instead of clamping there; restore the immutable scene's histories after drawing.
+	if (m_regions.replay_presentation && !m_logic_prev.list.empty() && !m_logic[0].list.empty()
+		&& m_logic_prev.frame < m_logic[0].frame && m_logic[0].frame < m_logic[1].frame
+		&& now < m_logic[0].frame + std::max(m_logic[1].frame - m_logic[0].frame, 2)) {
+		history.latest.emplace(std::move(m_logic[1]));
+		m_logic[1] = std::move(m_logic[0]);
+		m_logic[0] = std::move(m_logic_prev);
+		m_logic_prev = logic_frame{};
+	}
 	const logic_frame &a = m_logic[0], &b = m_logic[1];
 	double alpha = 1;
 	if (!a.list.empty() && b.frame > a.frame) {
@@ -2100,6 +2169,7 @@ void model1::pair_extras(const logic_frame &a, const logic_frame &b, const std::
 			if (pairs[k] >= 0) {
 				const auto [mf, ml] = same_model.equal_range(to[k].polygon);
 				for (auto it = mf; it != ml; ++it) {
+					if (to[k].owner && from[it->second].owner != to[k].owner) continue;
 					const auto &ta = *from[it->second].transform;
 					const float d = glm::length(vb - glm::vec3(ta[9], ta[10], ta[11]));
 					if (d * 4 < best) best = d * 4, pairs[k] = it->second;
@@ -2868,7 +2938,7 @@ void model1::sky_scroll_written(uint32_t a)
 // (straight between them, as the 3D's blend; past the newest frame, toward the next one's, worked
 // out as the newest ended). At a frame's own moment it is that frame's scroll, whose whole pixels
 // are what the game drew. The sky's map x is -hscroll, its y +vscroll (1024 rows, in two maps).
-void model1::smooth_sky_shift(float &dx, float &dy) const
+void model1::smooth_sky_shift(float &dx, float &dy, int replay_view) const
 {
 	dx = dy = 0;
 	if (!m_replaying) return;
@@ -2882,12 +2952,16 @@ void model1::smooth_sky_shift(float &dx, float &dy) const
 	if (newest < 0) return;
 	const sky_sample &cur = m_sky_hist[newest % SKY_HIST];
 	if (cur.frame != newest) return;
+	const bool replay_sky = replay_view >= 0 && replay_view < int(cur.replay_h.size()) && cur.replay_sky;
+	auto heading = [&](const sky_sample &s) {
+		return replay_sky && s.replay_sky ? s.replay_h[replay_view] : s.hx;
+	};
 	// frame f's scroll less the newest's (unwrapped), or false when it's not kept
 	auto at = [&](int f, bool horizontal, double &out) {
 		if (f < 0 || f > newest || f <= newest - SKY_HIST) return false;
 		const sky_sample &s = m_sky_hist[f % SKY_HIST];
 		if (s.frame != f) return false;
-		const double w = horizontal ? 512 : 1024, d = horizontal ? s.hx - cur.hx : s.vy - cur.vy;
+		const double w = horizontal ? 512 : 1024, d = horizontal ? heading(s) - heading(cur) : s.vy - cur.vy;
 		out = d - w * std::round(d / w);
 		return true;
 	};
@@ -2909,7 +2983,8 @@ void model1::smooth_sky_shift(float &dx, float &dy) const
 		if (k < newest) return at(k + 1, horizontal, b) && steady(b - a, have_p, a - p) ? a + (b - a) * fr : a;
 		fr = std::min(fr, 1.0);
 		if (horizontal ? cur.next_h : cur.next_v) {        // a == 0: the newest frame's
-			const double w = horizontal ? 512 : 1024, d = horizontal ? cur.nx - cur.hx : cur.ny - cur.vy;
+			const double w = horizontal ? 512 : 1024, d = horizontal
+				? (replay_sky ? cur.replay_next_h[replay_view] : cur.nx) - heading(cur) : cur.ny - cur.vy;
 			b = d - w * std::round(d / w);
 			return steady(b, have_p, a - p) ? b * fr : 0.0;
 		}
@@ -2919,16 +2994,16 @@ void model1::smooth_sky_shift(float &dx, float &dy) const
 	};
 	const int h_now = m_tiles.tile_r(0x5002) & 0x1ff, v_now = m_tiles.tile_r(0x5006) & 0x3ff;
 	auto wrapped = [](double d, double w) { return d - w * std::round(d / w); };
-	double h_t = cur.hx + moment(true), v_t = cur.vy + moment(false);
+	double h_t = heading(cur) + moment(true), v_t = cur.vy + moment(false);
 	if (m_sky_settling_now) {
 		// just after a cut, while the game's mix with the old view's camera moves the sky into
 		// place: where it lands
-		h_t = cur.lands_h;
+		if (!replay_sky) h_t = cur.lands_h;
 		v_t = cur.lands_v;
 	}
 	dx = float(wrapped(h_now - h_t, 512));               // sample at x + (h_now - h_t)
 	dy = float(wrapped(v_t - v_now, 1024));              // and y + (v_t - v_now)
-	if (std::fabs(dx) > MAX_SKY_STEP || std::fabs(dy) > MAX_SKY_STEP) dx = dy = 0;
+	if ((!replay_sky && std::fabs(dx) > MAX_SKY_STEP) || std::fabs(dy) > MAX_SKY_STEP) dx = dy = 0;
 }
 
 void model1::smooth_state(float &alpha, int &older, int &newer, float *place) const

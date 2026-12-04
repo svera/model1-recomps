@@ -68,6 +68,7 @@ void model1::reset()
 		m_list_replay_camera_target[buffer].reset();
 		m_list_has_camera[buffer] = false;
 		m_list_visibility[buffer].clear();
+		m_list_replay_camera_rigs[buffer].clear();
 		m_list_visibility_frame[buffer] = ~0ull;
 	}
 	m_still_carried = -1;
@@ -119,6 +120,7 @@ bool model1::save_simulation_state(simulation_state &saved, bool include_link) c
 		saved.render_owners[buffer] = m_list_owner[buffer];
 		saved.render_camera_follow[buffer] = m_list_camera_follow[buffer];
 		saved.render_camera_targets[buffer] = m_list_replay_camera_target[buffer];
+		saved.render_camera_rigs[buffer] = m_list_replay_camera_rigs[buffer];
 	}
 	saved.palette = m_paletteram16_ram;
 	saved.colour_xlat = m_color_xlat_ram;
@@ -279,6 +281,7 @@ bool model1::load_simulation_state(const simulation_state &saved, bool include_l
 		m_list_camera_follow[buffer] = saved.render_camera_follow[buffer];
 		m_list_rear_target[buffer].reset();
 		m_list_replay_camera_target[buffer] = saved.render_camera_targets[buffer];
+		m_list_replay_camera_rigs[buffer] = saved.render_camera_rigs[buffer];
 		m_list_has_camera[buffer] = false;
 		m_list_visibility[buffer].clear();
 		m_list_visibility_frame[buffer] = ~0ull;
@@ -846,6 +849,10 @@ bool model1::set_replay_camera(std::optional<replay_camera> camera)
 		return false;
 	}
 	if (camera) {
+		if (camera->view < 0 || camera->view >= game::replay_camera_rig::VIEW_COUNT) {
+			fprintf(stderr, "Replay camera: invalid view index %d\n", camera->view);
+			return false;
+		}
 		const auto &pose = camera->pose;
 		if (!std::all_of(std::begin(pose.position), std::end(pose.position), [](float v) { return std::isfinite(v); }) ||
 			!std::isfinite(pose.yaw) || !std::isfinite(pose.pitch)) {
@@ -857,6 +864,9 @@ bool model1::set_replay_camera(std::optional<replay_camera> camera)
 	m_replay_camera_active = false;
 	m_replay_camera_available.store(false, std::memory_order_relaxed);
 	m_replay_camera_sky_shift = {};
+	m_replay_camera_sky_scroll.reset();
+	m_replay_camera_zoom.reset();
+	m_replay_camera_missing_model.reset();
 	return true;
 }
 
@@ -1510,6 +1520,7 @@ void model1::prepare_layers()
 	static const int LAYERS[] = { 6, 2, 0, 7, 5, 3, 1 };
 	int todo[7], n = 0;
 	for (int l : LAYERS) {
+		if (m_regions.replay_presentation && l != 6) continue;
 		const int flags = l == 6 ? segas24_tile::DRAW_OPAQUE : 0;
 		std::array<float, SCREEN_H> slide_rows;
 		const double slide_time = smooth_tile_slide(l, slide_rows) ? m_draw_time : -1;
@@ -1634,13 +1645,14 @@ void model1::fill_backdrop_sides(bitmap_rgb32 &pixels, int layer, int flags)
 // The 2D layers are drawn at the arcade's resolution and scaled up to the render's.
 void model1::draw_tiles(bitmap_rgb32 &bitmap, const rectangle &cliprect, int layer, int flags)
 {
-	if (m_free_cam && layer != 4 && layer != 6) return;
+	if ((m_free_cam || m_regions.replay_presentation) && layer != 4 && layer != 6) return;
 	static const int skip = getenv("M1_TILE_SKIP") ? strtol(getenv("M1_TILE_SKIP"), nullptr, 16) : 0;
 	if (skip & (1 << layer)) return;
 	std::array<float, SCREEN_H> slide_rows;
 	const bool smooth_slide = smooth_tile_slide(layer, slide_rows);
 	const bool slide_motion = m_tile_slide_interpolating && m_tile_slide_layer == layer;
-	if (m_scale == 1 && m_ext == 0 && !smooth_slide && !slide_motion && !(m_free_cam && layer == 4)) {
+	if (m_scale == 1 && m_ext == 0 && !smooth_slide && !slide_motion &&
+		!((m_free_cam || m_replay_camera_active) && layer == 4)) {
 		m_tiles.m_ox = 0;
 		m_tiles.draw(bitmap, cliprect, layer, 0, flags);
 		return;
@@ -1653,10 +1665,13 @@ void model1::draw_tiles(bitmap_rgb32 &bitmap, const rectangle &cliprect, int lay
 	if (layer == 4 && (flags & segas24_tile::DRAW_OPAQUE)) {
 		// the sky layer: note where each pixel came from, for a hi-res replacement (drawn once a game
 		// frame; which panorama and where, every time)
-		if (m_skies.empty()) init_skies();
-		sky = !m_skies.empty() && m_wide_frame;
+		const bool panorama = !m_video->sky_replay_only || m_replay_camera_active;
+		if (panorama && m_skies.empty()) init_skies();
+		sky = panorama && !m_skies.empty() && m_wide_frame;
 		if (m_l4_frame != m_frame || m_l4_ext != m_ext || m_l4_coords != sky || m_l4_wide != m_wide_frame ||
 			m_tile_tmp.width() != SCREEN_W + 2 * m_ext) {
+			if (m_tile_tmp.width() != SCREEN_W + 2 * m_ext || m_tile_tmp.height() != SCREEN_H)
+				m_tile_tmp.allocate(SCREEN_W + 2 * m_ext, SCREEN_H);
 			m_tile_tmp.fill(KEY);
 			m_tiles.m_ox = m_ext;
 			if (sky) {
@@ -1703,11 +1718,19 @@ void model1::draw_tiles(bitmap_rgb32 &bitmap, const rectangle &cliprect, int lay
 	// smooth motion: the sky between two game frames, moved by the blended scroll at full resolution
 	float sdx = 0, sdy = 0;
 	if (layer == 4 && (flags & segas24_tile::DRAW_OPAQUE)) {
-		smooth_sky_shift(sdx, sdy);
-		if (m_free_cam) sdx += m_free_cam_pose.yaw * (2048.0f / 6.283185307179586f);
-		if (m_replay_camera_active) {
-			sdx += m_replay_camera_sky_shift[0];
-			sdy += m_replay_camera_sky_shift[1];
+		if (m_replay_camera_active && m_replay_camera_sky_scroll && sky && m_sky_now) {
+			const auto &scroll = *m_replay_camera_sky_scroll;
+			const float x = -scroll[0] - m_sky_base;
+			sdx = x - 2048 * std::round(x / 2048);
+			const float y = scroll[1] - (m_tiles.tile_r(0x5006) & 0x3ff);
+			sdy = y - 1024 * std::round(y / 1024);
+		} else {
+			smooth_sky_shift(sdx, sdy);
+			if (m_free_cam) sdx += m_free_cam_pose.yaw * (2048.0f / 6.283185307179586f);
+			if (m_replay_camera_active) {
+				sdx += m_replay_camera_sky_shift[0];
+				sdy += m_replay_camera_sky_shift[1];
+			}
 		}
 	}
 	// a hi-res sky draws over every row of this layer: nothing to draw beneath it
@@ -1856,6 +1879,7 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 	};
 	static const bool no_polys = getenv("M1_NO_POLYS") != nullptr;   // debug: the 2D layers alone
 	const bool g3 = gpu3d_on() && !no_polys;   // the 3D on the GPU (gpu3d_end), else the CPU's
+	const bool show_hud = !m_free_cam && !m_regions.replay_presentation;
 	const auto layers_below = [&] {
 		draw_tiles(bitmap, cliprect, 6, segas24_tile::DRAW_OPAQUE);
 		draw_tiles(bitmap, cliprect, 4, segas24_tile::DRAW_OPAQUE);
@@ -1872,7 +1896,7 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 			m_parts->ops.push_back(o);
 		} else if (m_screen_now) draw_screen_sides(bitmap);
 		if (m_parts) {
-			if (!m_free_cam) {
+			if (show_hud) {
 				parts_composite(m_mid, m_mid_key, m_mid_gen, { 2, 0 });
 				m_parts->img[TEX_MID] = { &m_mid.pix(0), m_mid.width(), m_mid.height(), size_t(m_mid.width()), m_mid_gen };
 				gpu_op mid; mid.tex = TEX_MID; mid.sw = float(m_mid.width()); mid.sh = SCREEN_H; mid.dw = float(m_mid.width() * m_scale); mid.dh = float(SCREEN_H * m_scale);
@@ -1901,7 +1925,7 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 			android_frame_trace trace("M1 2D beside the 3D");
 			layers();
 			layers_below();
-			if (!m_free_cam) parts_composite(m_top, m_top_key, m_top_gen, { 7, 5, 3, 1 });   // (taken as made, below)
+			if (show_hud) parts_composite(m_top, m_top_key, m_top_gen, { 7, 5, 3, 1 });   // (taken as made, below)
 		});
 	else { layers(); layers_below(); }
 
@@ -1943,7 +1967,7 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 		if (overlap) m_layers_job.wait("M1 2D wait");
 		// In parts the HUD's image is made here, before the game's next frame may start (below):
 		// the layers are made from the tile RAM it writes. (Its place in the parts' list is the same.)
-		if (m_parts && !m_free_cam) {
+		if (m_parts && show_hud) {
 			parts_composite(m_top, m_top_key, m_top_gen, { 7, 5, 3, 1 });
 			m_parts->img[TEX_TOP] = { &m_top.pix(0), m_top.width(), m_top.height(), size_t(m_top.width()), m_top_gen };
 			gpu_op o; o.tex = TEX_TOP; o.sw = float(m_top.width()); o.sh = SCREEN_H; o.dw = float(m_top.width() * m_scale); o.dh = float(SCREEN_H * m_scale);
