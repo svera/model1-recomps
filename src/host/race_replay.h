@@ -69,6 +69,26 @@ private:
 	int m_speed_index = 2, m_direction = 1;
 };
 
+inline std::string speed_label(double speed)
+{
+	if (speed == 0.25) return "0.25x";
+	if (speed == 0.5) return "0.5x";
+	if (speed == 2) return "2x";
+	if (speed == 4) return "4x";
+	return "1x";
+}
+
+inline std::string notice(bool instant, const playback_clock &clock, bool paused,
+	bool settings_open, const std::string &target)
+{
+	const std::string status = std::string(instant ? "Instant replay" : "Race replay") +
+		" (" + speed_label(clock.speed()) + ")" +
+		(paused ? " paused" : clock.direction() < 0 ? " rewinding" : " playing");
+	const std::string caption = status + (target.empty() ? "" : " - " + target);
+	return settings_open ? caption : caption +
+		" | Controls: Left/Right rewind/forward (again: start/end); Up/Down speed; Space pause; C camera; [ / ] previous/next car; P resume";
+}
+
 struct replay_sound_event
 {
 	int scanline = 0;
@@ -83,6 +103,7 @@ struct replay_frame
 	std::unique_ptr<m1comm::state> link;
 	std::vector<replay_sound_event> sound;
 	uint64_t ram_hash = 0;
+	std::shared_ptr<const model1::render_scene> scene;
 };
 
 class race_recording
@@ -96,6 +117,9 @@ public:
 	static constexpr size_t MAX_BYTES = 128 * 1024 * 1024;
 	static constexpr size_t CHECKPOINT_INTERVAL = 300;
 	static constexpr size_t MAX_CHECKPOINTS = 8;
+	static constexpr size_t MAX_SCENE_BYTES = 512 * 1024 * 1024;
+	size_t scene_bytes = 0;
+	std::shared_ptr<const model1::render_scene> initial_scene;
 	std::vector<replay_frame> frames;
 	std::vector<checkpoint> checkpoints;
 	std::function<bool(model1 &)> restore;
@@ -120,8 +144,8 @@ public:
 class race_recorder
 {
 public:
-	explicit race_recorder(model1 &machine, size_t max_bytes = race_recording::MAX_BYTES)
-		: m_machine(machine), m_max_bytes(std::min(max_bytes, race_recording::MAX_BYTES)) {}
+	explicit race_recorder(model1 &machine, size_t max_bytes = race_recording::MAX_BYTES, bool scenes = false)
+		: m_machine(machine), m_max_bytes(std::min(max_bytes, race_recording::MAX_BYTES)), m_scenes(scenes) {}
 	race_recorder(const race_recorder &) = delete;
 	race_recorder &operator=(const race_recorder &) = delete;
 	~race_recorder() { stop(); }
@@ -136,6 +160,12 @@ public:
 		m_error.clear();
 		try {
 			m_data = std::make_shared<race_recording>();
+			if (m_scenes) {
+				size_t allocated = 0;
+				if (auto error = m_machine.capture_render_scene(m_data->initial_scene, allocated); !error.empty())
+					return error;
+				m_data->scene_bytes = allocated;
+			}
 			return attach_hooks();
 		} catch (const std::bad_alloc &) {
 			return "replay recording allocation failed";
@@ -175,6 +205,24 @@ public:
 		if (m_error.empty() && bool(m_machine.link()) != bool(m_data->frames.back().link))
 			m_error = "replay link event was not captured";
 		if (m_error.empty()) m_data->frames.back().ram_hash = input_replay::ram_hash(m_machine);
+		if (m_error.empty() && m_scenes) {
+			try {
+				auto scene = m_data->frames.size() > 1 ? m_data->frames[m_data->frames.size() - 2].scene
+					: m_data->initial_scene;
+				size_t allocated = 0;
+				m_error = m_machine.capture_render_scene(scene, allocated);
+				if (m_error.empty()) {
+					if (allocated > race_recording::MAX_SCENE_BYTES - m_data->scene_bytes)
+						m_error = "replay scene recording memory limit reached";
+					else {
+						m_data->scene_bytes += allocated;
+						m_data->frames.back().scene = std::move(scene);
+					}
+				}
+			} catch (const std::bad_alloc &) {
+				m_error = "replay scene recording allocation failed";
+			}
+		}
 		return m_error;
 	}
 
@@ -183,6 +231,7 @@ public:
 		if (!m_active) return;
 		m_machine.replay_link_observer = {};
 		m_machine.replay_sound_observer = {};
+		if (m_scenes) m_machine.set_scene_recording(false);
 		m_active = false;
 		m_in_frame = false;
 	}
@@ -206,6 +255,7 @@ private:
 	{
 		try {
 			m_active = true;
+			if (m_scenes) m_machine.set_scene_recording(true);
 			m_machine.replay_link_observer = [this](uint64_t number, const m1comm &link) {
 				if (!current(number)) return;
 				if (m_data->frames.back().link) {
@@ -274,6 +324,7 @@ private:
 	model1 &m_machine;
 	std::shared_ptr<race_recording> m_data;
 	const size_t m_max_bytes;
+	const bool m_scenes;
 	size_t m_bytes = 0;
 	bool m_active = false, m_in_frame = false;
 	std::string m_error;
@@ -319,16 +370,25 @@ inline std::string replay_race_frame(model1 &machine, const replay_frame &frame)
 class race_player
 {
 public:
+	enum class mode { verified_simulation, scenes };
+	race_player(model1 &machine, std::shared_ptr<const race_recording> recording, mode playback)
+		: race_player(machine, std::move(recording), {}, {}, playback) {}
 	race_player(model1 &machine, std::shared_ptr<const race_recording> recording, std::function<std::string()> restore,
-		std::function<void()> reset_runtime = {})
+		std::function<void()> reset_runtime = {}, mode playback = mode::verified_simulation)
 		: m_machine(machine), m_recording(std::move(recording)), m_restore(std::move(restore)),
-		  m_reset_runtime(std::move(reset_runtime)) {}
+		  m_reset_runtime(std::move(reset_runtime)), m_mode(playback) {}
 
 	std::string start(size_t target)
 	{
 		if (!m_recording) return "replay recording is unavailable";
 		if (target > m_recording->frames.size()) return "replay seek is beyond the recording";
 		m_started = false;
+		if (m_mode == mode::scenes) {
+			if (m_recording->frames.empty()) return "replay recording is empty";
+			const auto error = show_scene(target);
+			m_started = error.empty();
+			return error;
+		}
 		if (const auto error = restore_for(target); !error.empty()) return error;
 		m_target = target;
 		m_started = true;
@@ -339,6 +399,7 @@ public:
 	{
 		if (!m_started) return "replay has not started";
 		if (target > m_recording->frames.size()) return "replay seek is beyond the recording";
+		if (m_mode == mode::scenes) return show_scene(target);
 		const auto *checkpoint = checkpoint_for(target);
 		if (target < m_position || (checkpoint && checkpoint->position > m_position)) {
 			if (const auto error = restore_for(target); !error.empty()) {
@@ -368,6 +429,7 @@ public:
 		if (!m_started) return "replay has not started";
 		if (seeking()) return "replay seek is still in progress";
 		if (m_position >= m_recording->frames.size()) return "replay has ended";
+		if (m_mode == mode::scenes) return show_scene(m_position + 1);
 		if (const auto error = replay_race_frame(m_machine, m_recording->frames[m_position]); !error.empty()) {
 			m_started = false;
 			return error;
@@ -382,6 +444,32 @@ public:
 	size_t length() const { return m_recording ? m_recording->frames.size() : 0; }
 
 private:
+	std::string show_scene(size_t position)
+	{
+		const auto &scene = position ? m_recording->frames[position - 1].scene : m_recording->initial_scene;
+		if (!scene) {
+			m_started = false;
+			return "replay scene is unavailable";
+		}
+		try {
+			if (const auto error = m_machine.load_render_scene(*scene); !error.empty()) {
+				m_started = false;
+				return error;
+			}
+		} catch (const std::bad_alloc &) {
+			m_started = false;
+			return "replay scene playback allocation failed";
+		}
+		if (m_machine.frame_number() != (position ? m_recording->frames[position - 1].number + 1
+			: m_recording->frames.front().number) ||
+			(position && input_replay::ram_hash(m_machine) != m_recording->frames[position - 1].ram_hash)) {
+			m_started = false;
+			return "replay scene differs from the recording";
+		}
+		m_position = m_target = position;
+		return {};
+	}
+
 	const race_recording::checkpoint *checkpoint_for(size_t target) const
 	{
 		const race_recording::checkpoint *result = nullptr;
@@ -397,6 +485,7 @@ private:
 	{
 		const auto *point = checkpoint_for(target);
 		if (!point) {
+			if (!m_restore) return "replay checkpoint restoration is unavailable";
 			if (const auto error = m_restore(); !error.empty()) return error;
 			m_position = 0;
 			return {};
@@ -415,6 +504,7 @@ private:
 	std::shared_ptr<const race_recording> m_recording;
 	std::function<std::string()> m_restore;
 	std::function<void()> m_reset_runtime;
+	mode m_mode;
 	size_t m_position = 0, m_target = 0;
 	bool m_started = false;
 };
@@ -466,6 +556,19 @@ inline std::string rewind(race_player &player, model1 &machine, playback_clock &
 	}
 	if (!player.seeking() && player.position() == 0) paused = true;
 	return {};
+}
+
+inline std::string forward(race_player &player, model1 &machine, playback_clock &clock)
+{
+	size_t frames = 0;
+	while (clock.due() && frames < player.length() - player.position()) {
+		clock.advance();
+		++frames;
+	}
+	if (frames) {
+		if (const auto error = player.seek(player.position() + frames); !error.empty()) return error;
+	}
+	return player.seeking() ? advance_seek(player, machine, 300) : std::string();
 }
 
 }

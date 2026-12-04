@@ -2479,6 +2479,441 @@ runs a scripted race with both interpreter and native CPU execution, including t
 the `0x13` transition. `make test-host-gamepads` checks the hold timing and combination suppression.
 These are nonvisual checks; the controller shortcut has not been tested on an Android device.
 
+## VR's scene replay and long-race profiling
+
+Replay presentation now records renderable scenes instead of reconstructing the
+simulation for each seek. Scenes retain display lists, dynamic geometry, materials,
+lights, tiles and interpolation history. Unchanged 4 KiB memory pages and compressed
+archive chunks of up to 16 KiB are shared across the recording. Each frame references its
+own retained data, without a chain of deltas. Inputs, external events, RAM hashes
+and bounded machine checkpoints remain available for separate deterministic
+simulation replay. Scene viewing checks captured frame/RAM integrity; it does not
+re-execute the simulation.
+
+The next check was whether background capture and retained storage could sustain
+a long race. `tests/games/vr/local_host_test.cpp` has a native profiling mode:
+
+```sh
+make build/bin/vr_local_host_test
+build/bin/vr_local_host_test build/vr --profile-replay off 18000 qualifying
+build/bin/vr_local_host_test build/vr --profile-replay inputs 18000 qualifying
+build/bin/vr_local_host_test build/vr --profile-replay scenes 18000 qualifying
+```
+
+Repeat with `off-drawn`, `inputs-drawn` and `scenes-drawn` to include CPU 1x smooth
+rendering, with ray tracing disabled. Run workloads sequentially, not concurrently,
+to avoid CPU contention. The default scenario is `views` in PC mode; `qualifying`
+uses the existing automatic driver with arcade rules. The harness starts at race
+phase `0x14`, applies ordinary scripted inputs and leaves the race timer intact.
+
+These are unpaced processing benchmarks, not desktop FPS, GPU, ray-tracing or
+visual-correctness checks. 18,000 machine frames represent 312.912 seconds at
+`16000000 / (656 * 424)` Hz, with a 17.384 ms frame budget. The harness deliberately
+continues through results, menus and attract mode after the race finishes.
+`racing_frames` and `first_results` distinguish real racing from that continuous
+session stress workload.
+
+JSON Lines output records memory every 600 frames, frame-work mean/p50/p95/p99/
+maximum and budget exceedances, and separate simulation, recording, rendering and
+checkpoint times. A cumulative RAM digest is computed outside measured frame work
+for comparison at matching sample positions. Memory accounting separates retained
+scenes, estimated checkpoint payload and input allocations from process RSS and
+peak RSS. macOS also reports physical footprint and compressed memory; those two
+fields are `null` on Linux. Scene accounting excludes checkpoints, temporary
+compression buffers and allocator overhead, so its limit is not a process-memory
+limit.
+
+### Baseline capture costs and memory limit
+
+The first profiling pass, before the record-sharing changes below, used six
+sequential runs on Apple M5 Max / macOS 27.0.1:
+
+| Mode | Completed frames | Mean work | p95 work | p99 work | Maximum work |
+| --- | --- | --- | --- | --- | --- |
+| Off, headless | 18,000 | 0.809 ms | 1.086 ms | 1.244 ms | 2.139 ms |
+| Inputs, headless | 18,000 | 1.127 ms | 1.418 ms | 1.561 ms | 2.533 ms |
+| Scenes, headless | 11,776 | 4.302 ms | 4.728 ms | 5.006 ms | 13.128 ms |
+| Off, CPU-rendered | 18,000 | 2.603 ms | 3.202 ms | 3.460 ms | 4.698 ms |
+| Inputs, CPU-rendered | 18,000 | 2.919 ms | 3.526 ms | 3.789 ms | 4.935 ms |
+| Scenes, CPU-rendered | 11,762 | 6.213 ms | 6.830 ms | 7.232 ms | 12.372 ms |
+
+No measured frame work exceeded the 17.384 ms budget in these runs. The separately
+timed recording stage averaged 3.330 ms/frame headless and 3.402 ms/frame with
+rendering, versus 0.312/0.314 ms for inputs and hashes alone. Checkpoint capture
+occasionally spiked: its headless scene-run maximum was 7.013 ms, versus 1.470 ms
+in the CPU-rendered scene run. Means cover different completed intervals because
+scene recording stops earlier; subtracting whole-run means is not a
+matched-duration overhead estimate.
+
+The four off/input controls completed 18,000 frames, including 13,307 racing frames
+(about 231 seconds), with first results at frame 13,702 (about 238 seconds).
+**Both scene runs hit the 512 MiB scene cap before that race finished.** Their
+successful prefixes lasted 204.714 and 204.471 seconds, retaining 511.948 and
+511.969 MiB of accounted scene data. Scene growth averaged about 145 MiB per
+simulated minute. Earlier runs reached the cap closer to 210 seconds; compressed
+sharing and storage totals vary slightly between runs, so this is not a guaranteed
+maximum recording duration.
+
+Bounded checkpoints retained an estimated 171.538 MiB, separately from the scene
+cap; input allocations at the cap were 1.750 MiB. Recording-process physical
+footprint was 1321.751 MiB headless and 1327.892 MiB with CPU rendering, about
+1.3 GiB. RSS can drop when macOS compresses pages without reducing retained scene
+data, which is why footprint and compressed-memory counters accompany RSS.
+
+The cap returns `replay scene recording memory limit reached`. The profiling CLI
+returns 3 for this expected limit, 0 on completion, 1 on other failures, and 2 for
+invalid profiling arguments. `completed_frames`, end-sample memory and digest
+describe the successful prefix; `attempted_frames` and timing samples also include
+the failed capture attempt. The game host discards failed recordings rather than
+silently evicting scenes or falling back to reconstruction. The diagnostic harness
+retains the prefix only long enough to benchmark its playback.
+
+### Direct seeking, rewind and verification
+
+Each scene run loaded 129 targets across its retained history, then traversed every
+successful frame in reverse. The presentation machine's simulation CPU callback
+was counted and had to remain unused; the scene player checked captured frame
+numbers and RAM hashes on every load. These timings exclude rendering:
+
+| Recorded prefix | Direct seek mean / p95 / max | Reverse mean / p95 / max | Simulation CPU calls |
+| --- | --- | --- | --- |
+| 11,776 frames | 1.332 / 1.540 / 1.729 ms | 1.243 / 1.458 / 2.566 ms | 0 |
+| 11,762 frames | 1.293 / 1.531 / 1.786 ms | 1.230 / 1.442 / 2.005 ms | 0 |
+
+Opening the diagnostic presentation machine raised process physical footprint to
+1546.205 and 1555.424 MiB, about 1.5 GiB. All six modes had identical cumulative
+RAM digests at 19 common sample positions through frame 11,400; all four complete
+control runs also had identical final digests. This checks that capture and
+rendering did not perturb the scripted simulation, not that scene viewing performs
+deterministic re-execution.
+
+The native ROM-backed replay regressions also passed: complete-race retention,
+direct scene access, camera overrides, unchanged live state, corrupted-hash
+rejection, checkpoint seeking and linked peer retirement. CLI checks covered the
+default scenario, drawn mode, single-frame playback and explicit invalid-argument
+failures. The actual game executable was built and matched `vr-native`.
+
+This established retained scene growth, not reconstruction or seek latency, as the
+immediate bottleneck.
+
+### Sharing stable scene records independently
+
+The initial archive compressed one continuous byte stream at fixed 16 KiB offsets.
+Variable-length visibility and object records shifted later chunk boundaries.
+Unchanged geometry and older display lists could therefore get new compressed
+representations merely because preceding state grew. Raw `render_object` and
+visibility copies also included padding and unused optional storage.
+
+Capture diagnostics now report allocations by semantic section on two adjacent
+frames every 300 machine frames (`M1_LOG_REPLAY_SCENES=1`). Sampling only every
+300th frame had hidden the more expensive new-list phase: adjacent baseline
+captures retained about 16 KiB versus 61-79 KiB. The new-list phase allocated
+substantial list-metadata and slot data, not just changing RAM.
+
+The archive now starts chunks independently at RAM, material, display-list,
+visibility, camera and geometry sections. Each interpolation slot's polygon and
+object descriptors are kept separately from its changing matrix, lighting and
+visibility state. Historical lists and stable slot records can reuse the same
+compressed chunks regardless of their position in the frame archive. Object and
+visibility fields are serialized explicitly; optional values store a presence flag
+and only their active payload. Each chunk records its own uncompressed length.
+The existing CRC-indexed pool still confirms exact compressed-byte equality and
+length before sharing, so hash collisions do not alter retained data.
+
+Frames remain independently accessible. Loading concatenates that frame's direct
+chunk references and restores the same render state, without replaying another
+frame or following deltas. Polygon, texture and character-page sharing, input/hash
+recording, verification checkpoints and the 512 MiB scene cap are unchanged.
+
+The same sequential 18,000-frame qualifying workload was repeated with drawing
+disabled and with CPU 1x smooth rendering / ray tracing off:
+
+| Mode | Completed frames | Retained scenes | Mean / p95 / p99 work | Recording mean |
+| --- | --- | --- | --- | --- |
+| Scenes, headless | 18,000 | 454.959 MiB | 4.313 / 4.864 / 5.268 ms | 3.403 ms |
+| Scenes, CPU-rendered | 18,000 | 456.540 MiB | 6.231 / 7.001 / 7.415 ms | 3.528 ms |
+
+**Both runs now complete the real race and all 312.912 seconds of the continuous
+session without hitting the unchanged cap.** Race duration and first-results
+frame remain identical to the controls. At matching frame 11,400, retained scenes
+fell from 495.956 to 296.011 MiB headless (40.32% less), and from 496.539 to
+297.005 MiB with CPU rendering (40.18% less). Whole-session retained growth averaged
+83.75-84.05 MiB per simulated minute, down from about 145 MiB/min in the baseline.
+These whole-session rates include results/menus and are not a promise for every
+course or longer race.
+
+No frame work exceeded the 17.384 ms budget. Maximum work was 7.708 ms headless
+and 10.557 ms with CPU rendering. More independently compressed records slightly
+increase recording-stage costs compared with the baseline; whole-run means still
+cover different intervals and are not matched-duration overhead estimates.
+Checkpoint payload remained 171.538 MiB, with 3.500 MiB of input allocations at
+18,000 frames. Recording footprint was 1242.361/1251.517 MiB despite retaining
+more history than the capped baseline. Opening the diagnostic presentation machine
+raised footprint to 1447.502/1457.798 MiB. macOS compressed some pages during the
+headless run, so RSS alone would overstate the memory improvement.
+
+Both complete recordings passed all 30 cumulative RAM samples through frame
+18,000 against the original off/input controls, including the identical final
+digest. All 18,000 frames were then traversed in reverse with captured frame/RAM
+checks and zero simulation CPU calls:
+
+| Recording | Direct seek mean / p95 / max | Reverse mean / p95 / max |
+| --- | --- | --- |
+| Headless capture | 1.265 / 1.465 / 1.652 ms | 1.196 / 1.411 / 1.905 ms |
+| CPU-rendered capture | 1.259 / 1.465 / 1.583 ms | 1.197 / 1.416 / 1.939 ms |
+
+Playback timings exclude rendering. The focused nonvisual scene regression also
+changes every slot's transform and grows one geometry record ahead of other stable
+records, requiring less than 16 KiB of new accounted storage. Loading the old and
+new scenes out of order checks polygon/material descriptors, active and absent
+optional transforms/bounds/lights, visibility and independent renderer settings.
+This validates sharing and state restoration, not rendered appearance. The
+memory cap still bounds longer recordings; this change does not add Live Monitor
+cameras, followed-car selection or uncaptured geometry.
+
+An extended 30,000-frame target confirmed that the limit still fails explicitly:
+the optimized recording retained 19,944 frames (346.706 seconds), then stopped on
+attempt 19,945 at 511.969 MiB with exit status 3. The completed race remained within
+that prefix; the diagnostic rewind checked every retained frame with zero CPU
+calls. This is a measured continuous-session limit, not a new guaranteed race
+duration.
+
+Native and interpreter ROM-backed replay regressions passed again, including
+camera overrides, checkpoint seeking, corrupted-hash rejection and linked peer
+retirement. The game executable was rebuilt and matched `vr-native`. Four replay
+camera views and a CPU ray-traced view were manually inspected for car geometry,
+materials and HUD presentation; no automated screenshot or rendered-pixel
+comparisons were used. The temporary inspection pictures were removed.
+
+### Recording timestamped 3D updates separately from machine ticks
+
+The game's 3D display lists generally update on alternating machine ticks, near
+30 Hz, while the emulated board runs at about 57.52 Hz. Previously each tick
+archived all three logical 3D histories again, even when interpolation was still
+using the same source states. Shared compressed chunks avoided much duplicated
+payload, but repeated chunk-reference arrays and compression work remained.
+Intermediate ticks are not simply interpolated pictures: CPU, I/O and audio still
+execute, and RAM, tiles, sky and display-list staging can change independently.
+
+Each tick now retains a presentation packet and direct references to three
+immutable, timestamped 3D-history packets. Unchanged histories reuse the existing
+packets instead of recompressing them or allocating their reference arrays again.
+A bounded cache holds the last three serialized logical states and weak packet
+references. Reuse requires exact serialized-byte equality, not just a matching
+display-list hash, timestamp or fixed every-other-tick schedule. Lighting,
+visibility or geometry changes at the same timestamp therefore still produce a
+new record; empty histories and cuts are retained too. The cache's raw-byte
+high-water capacity is charged to scene accounting.
+
+The per-tick presentation packet deliberately keeps full renderer-callback RAM,
+display-list buffers and staging/metadata, materials, tiles and sky state.
+Polygon, texture and character pages are still checked each tick. This preserves
+arbitrary renderer callbacks, non-smooth display-list compatibility and the
+existing full captured-RAM checks; it is not a HUD-only packet. Inputs, sound/link
+events and RAM hashes remain recorded at every executed machine tick, and
+deterministic replay checkpoints are unchanged. Loading restores the tick packet
+and its three directly referenced histories, without traversing previous ticks.
+Source timestamps remain available to the existing interpolation and camera-cut
+logic, including during reverse playback.
+
+Repeating the same sequential 18,000-frame qualifying workload produced:
+
+| Mode | 3D records / machine ticks | Retained scenes | Mean / p95 / p99 work | Recording mean / p95 |
+| --- | --- | --- | --- | --- |
+| Scenes, headless | 8,841 / 18,000 | 394.434 MiB | 3.362 / 4.030 / 4.263 ms | 2.447 / 2.903 ms |
+| Scenes, CPU-rendered | 8,841 / 18,000 | 396.015 MiB | 5.209 / 6.063 / 6.387 ms | 2.546 / 2.973 ms |
+
+`scene_3d_records` in profiling memory rows counts newly retained immutable
+logical-history packets, including the initial empty state; it does not count
+rendered pictures or tick wrappers. Both runs still retained all 18,000 ticks,
+including 13,307 racing ticks and first results at tick 13,702. The lower
+whole-session 3D-update rate also includes results, menus and attract mode.
+
+Compared with the stable-record-sharing pass above, retained scene storage fell
+another 13.30% headless and 13.26% with CPU rendering. Mean recording-stage work
+fell 28.09% and 27.83% over the same completed interval. Storage did not halve:
+the per-tick presentation dependencies intentionally remain, and compressed
+payload sharing had already removed much duplication. Neither run exceeded the
+17.384 ms work budget; maximum work was 11.119/10.034 ms. Checkpoint payload and
+input allocations stayed at 171.538 and 3.500 MiB respectively.
+
+Recording-process physical footprint was 1185.423/1193.267 MiB, rising to
+1386.548/1394.345 MiB with the diagnostic presentation machine. Headless recording
+RSS was only 640.984 MiB while macOS reported 551.313 MiB compressed, illustrating
+again why RSS alone does not describe retained storage.
+
+All 30 cumulative RAM samples matched all four original off/input controls, with
+the same final digest `c47567e569a31190`. Each recording passed 129 direct seeks
+and all 18,000 reverse loads with captured frame/RAM validation and zero
+simulation CPU calls:
+
+| Recording | Direct seek mean / p95 / max | Reverse mean / p95 / max |
+| --- | --- | --- |
+| Headless capture | 1.243 / 1.461 / 1.528 ms | 1.187 / 1.406 / 1.780 ms |
+| CPU-rendered capture | 1.266 / 1.530 / 1.865 ms | 1.193 / 1.411 / 2.650 ms |
+
+These playback timings exclude rendering. An extended 30,000-tick target stopped
+explicitly with exit status 3 on attempt 23,168, retaining 23,167 ticks
+(402.735 seconds), 11,425 logical records and 511.986 MiB of scenes. That is
+16.16% more continuous-session duration than the preceding sharing pass, with the
+same 512 MiB cap, not a guaranteed maximum race length. The successful prefix
+matched all 30 control samples through tick 18,000; every retained tick passed
+reverse-load checks with zero CPU calls (1.193 ms mean, 1.408 ms p95).
+
+Focused nonvisual tests cover held 3D histories with independently changing
+tick/RAM/tile/sky state, irregular update timing, same-timestamp lighting changes,
+empty histories and out-of-order restoration. Native and interpreter ROM-backed
+replay regressions passed, including camera overrides, unchanged live state,
+corrupted-hash rejection, checkpoint seeking and linked peer retirement. Current
+ray-tracing-setting checks passed, and the actual game executable was rebuilt
+and matched `vr-native`. Four replay camera views and a CPU ray-traced view were
+manually inspected; no automated screenshot or rendered-pixel comparisons were
+used. Temporary inspection pictures were removed. This storage change does not
+add Live Monitor cameras, followed-car selection or uncaptured geometry.
+
+### Sharing the remaining per-tick RAM presentation data
+
+The next pass measured every accounted allocation, rather than extrapolating from
+the two adjacent diagnostic samples. `M1_LOG_REPLAY_SCENES=all` emits section
+allocations for every capture; other values retain the adjacent-frame sampling.
+Diagnostics distinguish presentation and 3D chunks and include packet-reference
+capacity, wrappers, asset pages and raw-cache growth. Summing all section rows
+matched the total scene accounting exactly across the initial capture and all
+18,000 ticks:
+
+```sh
+M1_LOG_REPLAY_SCENES=all build/bin/vr_local_host_test build/vr \
+  --profile-replay scenes 18000 qualifying > profile.jsonl 2> sections.log
+```
+
+Diagnostic runs are for retention attribution, not clean capture timing: logging
+and section-map bookkeeping add work. Separate runs with diagnostics disabled
+provide the performance figures below. All workloads ran sequentially.
+
+RAM was the largest retained section: 128.698 MiB of the 394.434 MiB recording.
+It contributed 101.014 MiB during the 13,701 ticks before first results and
+27.676 MiB during the remaining 4,299 ticks. The pre-results interval also includes
+non-racing transitions; the harness still counted 13,307 actual racing ticks.
+Raw RAM had already been compressed in 16 KiB chunks, but sparse writes could
+require a new compressed representation of the whole chunk.
+
+NV RAM and work RAM now have independent packets of compressed 4 KiB pages.
+Exact comparisons against one cached raw copy per RAM buffer reuse unchanged
+pages without recompressing them; a wholly unchanged buffer reuses its packet.
+Changed pages use the existing CRC-indexed compressed pool with exact byte/length
+confirmation. Each tick's packet references all its pages directly, without a
+delta chain. The two raw caches add 320 KiB to charged cache capacity, not 320 KiB
+per tick. Loading checks the RAM sizes and restores every byte before renderer
+callbacks and captured-RAM verification. This does not omit RAM, skip ticks,
+weaken hashes or change simulation/checkpoint behavior.
+
+A full-run 8 KiB-page alternative retained 372.267 MiB, versus 371.601 MiB with
+4 KiB pages, so the smaller measured option was kept. Finer pages add compressed
+record and reference overhead; the gain is not the size of all unchanged RAM.
+The 4 KiB pass also shortened the remaining presentation packet enough to halve
+its reference-vector capacity:
+
+| Accounted section, complete 18,000-tick recording | Before | After |
+| --- | --- | --- |
+| RAM chunks / independent RAM packets, including their references | 128.698 MiB | 120.592 MiB |
+| Remaining presentation packet references | 35.158 MiB | 17.579 MiB |
+| Presentation display lists | 51.937 MiB | 51.937 MiB |
+| Presentation list geometry | 32.637 MiB | 32.637 MiB |
+| Presentation tiles | 13.339 MiB | 13.339 MiB |
+| Total scenes, including wrappers, caches and other sections | 394.434 MiB | 371.601 MiB |
+
+RAM retention fell to 94.472 MiB before first results and 26.108 MiB afterward,
+excluding the initial capture. The remaining sections were not removed or
+resampled to obtain the saving.
+
+Final runs without allocation diagnostics used the same 312.912-second qualifying
+workload and retained all 18,000 ticks and 8,841 3D records:
+
+| Mode | Scenes | Mean / p95 / p99 work | Recording mean / p95 | Over-budget work samples / maximum |
+| --- | --- | --- | --- | --- |
+| Headless | 371.601 MiB | 2.889 / 3.418 / 3.664 ms | 2.073 / 2.426 ms | 0 / 6.895 ms |
+| CPU 1x smooth, ray tracing off | 373.183 MiB | 4.752 / 5.561 / 6.029 ms | 2.248 / 2.628 ms | 1 / 25.001 ms |
+
+Scene storage fell another 5.79%/5.77% from the timestamped-3D pass. Recording
+footprint was 1155.126/1165.001 MiB, rising to 1359.689/1369.798 MiB during
+diagnostic playback. Checkpoints and input allocations remained 171.538 and
+3.500 MiB. These are separate unpaced processing runs, not guaranteed desktop
+frame times; the CPU-rendered run did have one sample above the 17.384 ms budget.
+
+Both runs matched all 30 cumulative RAM samples against all four original
+off/input controls and the final digest `c47567e569a31190`. Each passed 129 direct
+seeks and all 18,000 reverse loads with frame/RAM checks and zero CPU calls:
+
+| Recording | Direct seek mean / p95 / max | Reverse mean / p95 / max |
+| --- | --- | --- |
+| Headless | 1.213 / 1.292 / 1.350 ms | 1.182 / 1.279 / 2.334 ms |
+| CPU-rendered | 1.238 / 1.320 / 1.360 ms | 1.195 / 1.278 / 3.417 ms |
+
+Playback timings exclude rendering. The extended 30,000-tick target retained
+24,767 ticks (430.550 seconds), then failed explicitly on attempt 24,768 at
+511.999 MiB with exit status 3. This is 6.91% longer than the preceding pass with
+the same 512 MiB cap, not a guaranteed maximum race duration. All common RAM
+samples matched the preceding cap run; all 24,767 retained ticks passed reverse
+checks with zero CPU calls (1.192 ms mean / 1.296 ms p95). This run had one
+over-budget work sample, with a 21.124 ms maximum.
+
+The focused nonvisual regression changes one byte in incompressible RAM and
+requires less than 12 KiB of new storage, then changes bytes across a page boundary
+and at both RAM buffers' endpoints. Loading old and new scenes out of order checks
+the entire NV/work RAM contents. Native and interpreter ROM-backed replay
+regressions and current ray-tracing-setting checks passed; the rebuilt game
+executable matched `vr-native`. Four camera views and a CPU ray-traced view were
+manually inspected for car geometry, materials and HUD state. No automated
+screenshot or rendered-pixel comparisons were used, and all temporary inspection
+pictures were removed.
+
+### Presentation-only spectator replay prototype
+
+Replay now supports Live Monitor-style followed-car selection without starting
+another linked emulated machine. It uses the existing external camera presets,
+not the original monitor's broadcast director, helicopter/trackside camera tables,
+portrait/commentary or monitor HUD. No new scene fields, geometry capture or
+storage-limit increase were needed.
+
+With Full draw distance, the existing scenery callback retains the static track
+and supplements distant cars with models positioned from their saved poses.
+At recorded tick 900, native and interpreter ROM-backed checks found 16 captured
+targets for 16 active cars. This is sampled coverage, not a guarantee for all
+scenes or draw-distance settings. Rival geometry can be a coarse one-piece model;
+the prototype cannot manufacture scenery or cockpit parts that were not captured.
+
+Target discovery excludes screen-space and above-HUD objects and matches each
+active car's body or distant-model descriptor. Camera anchors use the submitted
+body transform or compose a distant extra's transform with its parent, using the
+same composition helper as rendering. Smooth replay interpolates those anchors.
+Car selection is a presentation-only owner override: it does not alter inputs,
+RAM, recorded events or the simulation verification path, and scene playback
+continues to execute zero simulation CPU calls.
+
+Brackets and controller LB/RB cycle available captured cars in car-slot order,
+not race position. The remappable Camera control retains all four views for the
+player; rivals have three external views. Selecting a rival from the player's
+cockpit selects external view 0. Selection persists across seeking and reversal.
+If geometry is missing, the selection remains, the recorded view is used and the
+banner reports the target unavailable. Cycling can recover to the player even
+when it is the only remaining captured car. The recorded player's HUD stays
+visible and the banner explicitly labels this limitation.
+Availability also uses an atomically published renderer result, so a camera cut
+holding an older history without the target reports the recorded-view fallback
+even if the newest captured history already contains that car. Host notices do
+not read the rendering worker's mutable interpolation-selection flags.
+
+Focused nonvisual checks cover body and composed-extra anchors, HUD exclusion,
+missing-target reporting across history cuts and single-target recovery. Native and interpreter
+ROM-backed tests cover cockpit transitions, target wrapping, out-of-order seeks,
+smooth and non-smooth rendering, unchanged RAM/live state, rejected live-machine
+overrides and zero CPU calls. The actual game build matched `vr-native`.
+Player and rival views, CPU ray tracing and narrow/wide replay banners were
+manually inspected; no automated screenshot or rendered-pixel comparisons were
+used. The graphics test executable has a separate manual-only
+`--replay-notice-pictures OUTPUT_DIRECTORY` selector that exports the real menu
+and replay notice without running its automated graphics checks.
+
 ## VR's LAN rooms
 
 The desktop's on-demand VR session also supports an experimental two-to-four-computer

@@ -447,6 +447,19 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		return owner == machine.read32(0x501320) && machine.cpu().pc() == 0xff8500 &&
 			machine.read32(machine.cpu().reg(31)) == 0xfefb46;
 	};
+	callbacks.replay_camera_anchor_model = [&machine](uint32_t owner, uint32_t polygon) {
+		if (owner < 0x400d00 || owner > 0x403280 || (owner - 0x400d00) % 0x280 ||
+			!(machine.read32(owner) & 0x80000000)) return false;
+		for (uint32_t field : {0x18u, 0xa8u}) {
+			const uint32_t descriptor = machine.read32(owner + field);
+			if (descriptor < 0x200000 || descriptor > 0x2ffff8) {
+				fprintf(stderr, "VR replay camera: invalid car model descriptor %08x\n", descriptor);
+				return false;
+			}
+			if (polygon == machine.read32(descriptor)) return true;
+		}
+		return false;
+	};
 	callbacks.replay_camera_model = [&machine](uint32_t owner, uint32_t &texture, uint32_t &polygon, uint32_t &size) {
 		const auto &camera = machine.replay_camera_override();
 		if (!camera || owner < 0x400d00 || owner > 0x403280 || owner != machine.read32(0x501320)) return true;
@@ -561,6 +574,15 @@ gameplay_callbacks create_gameplay(model1 &machine)
 			return uint16_t((material & 0xfc00) | paint);
 		};
 		return effect;
+	};
+	callbacks.save_render_state = [state] {
+		return std::vector<uint8_t>{uint8_t(state->extended_draw_distance), uint8_t(state->standalone_car_color)};
+	};
+	callbacks.load_render_state = [state](const std::vector<uint8_t> &saved) {
+		if (saved.size() != 2 || saved[0] > 1 || saved[1] > 1) return false;
+		state->extended_draw_distance = saved[0];
+		state->standalone_car_color = saved[1];
+		return true;
 	};
 	callbacks.record_visibility = [&machine](uint32_t owner) {
 		std::vector<game::record_visibility> records;
@@ -922,6 +944,26 @@ bool in_course_selection(model1 &machine)
 		machine.work_ram()[0x1138] == 0x10 && machine.camera() == 0x502150;
 }
 
+namespace {
+constexpr std::array<int, 4> next_replay_view{3, 0, 1, 2};
+
+model1::replay_camera replay_view(int view, uint32_t owner)
+{
+	constexpr std::array<std::array<float, 2>, 4> offsets{{
+		{0, 0}, {-0.12f, -4.89f}, {-12.7f, 25.5f}, {-2.5f, 5}
+	}};
+	// The arcade camera table, relative to the submitted car origin (FF15C6, FEF16A).
+	model1::replay_camera selected;
+	selected.view = view;
+	selected.cockpit = view == 1;
+	selected.pose.position[1] = 0.6f - offsets[view][0];
+	selected.pose.position[2] = -offsets[view][1] - 4.4f;
+	selected.pose.pitch = -0.196349540849362f;
+	selected.owner = owner;
+	return selected;
+}
+}
+
 bool cycle_replay_camera(model1 &machine)
 {
 	const auto &camera = machine.replay_camera_override();
@@ -930,19 +972,55 @@ bool cycle_replay_camera(model1 &machine)
 		fprintf(stderr, "VR replay camera: invalid view index %d\n", current);
 		return false;
 	}
-	constexpr std::array<int, 4> next{3, 0, 1, 2};
-	constexpr std::array<std::array<float, 2>, 4> offsets{{
-		{0, 0}, {-0.12f, -4.89f}, {-12.7f, 25.5f}, {-2.5f, 5}
-	}};
-	const int view = next[current];
-	// The arcade camera table, relative to the submitted car origin (FF15C6, FEF16A).
-	model1::replay_camera selected;
-	selected.view = view;
-	selected.cockpit = view == 1;
-	selected.pose.position[1] = 0.6f - offsets[view][0];
-	selected.pose.position[2] = -offsets[view][1] - 4.4f;
-	selected.pose.pitch = -0.196349540849362f;
-	return machine.set_replay_camera(selected);
+	int view = next_replay_view[current];
+	const uint32_t owner = camera ? camera->owner : 0;
+	if (owner && owner != machine.read32(0x501320) && view == 1) view = next_replay_view[view];
+	return machine.set_replay_camera(replay_view(view, owner));
+}
+
+bool cycle_replay_target(model1 &machine, int direction)
+{
+	if (direction != -1 && direction != 1) {
+		fprintf(stderr, "VR replay camera: invalid car selection direction %d\n", direction);
+		return false;
+	}
+	auto targets = machine.replay_camera_targets();
+	targets.erase(std::remove_if(targets.begin(), targets.end(), [](uint32_t owner) {
+		return owner < 0x400d00 || owner > 0x403280 || (owner - 0x400d00) % 0x280;
+	}), targets.end());
+	const auto &camera = machine.replay_camera_override();
+	const uint32_t player = machine.read32(0x501320);
+	const uint32_t current = camera && camera->owner ? camera->owner : player;
+	if (targets.empty() || (targets.size() == 1 && targets.front() == current)) {
+		fprintf(stderr, "VR replay camera: no other captured car is available\n");
+		return false;
+	}
+	const auto it = std::find(targets.begin(), targets.end(), current);
+	const size_t current_index = size_t(it - targets.begin());
+	const size_t index = it == targets.end() ? (direction > 0 ? 0 : targets.size() - 1) :
+		(direction > 0 ? current_index + 1 : current_index + targets.size() - 1) % targets.size();
+	const uint32_t owner = targets[index];
+	const int view = camera ? camera->view : machine.read8(0x501d02) & 3;
+	if (view < 0 || view >= 4) {
+		fprintf(stderr, "VR replay camera: invalid view index %d\n", view);
+		return false;
+	}
+	return machine.set_replay_camera(replay_view(owner != player && view == 1 ? 0 : view,
+		owner == player ? 0 : owner));
+}
+
+std::string replay_target_label(model1 &machine)
+{
+	const auto &camera = machine.replay_camera_override();
+	if (!camera) return "Recorded camera";
+	if (!camera->owner) return machine.replay_camera_available()
+		? "Player car" : "Player car unavailable - recorded view";
+	if (camera->owner < 0x400d00 || camera->owner > 0x403280 || (camera->owner - 0x400d00) % 0x280)
+		return "Selected car unavailable - recorded view";
+	const auto targets = machine.replay_camera_targets();
+	return "Car " + std::to_string((camera->owner - 0x400d00) / 0x280 + 1) +
+		(!machine.replay_camera_available() || std::find(targets.begin(), targets.end(), camera->owner) == targets.end()
+			? " unavailable - recorded view" : " (external; player HUD)");
 }
 
 void camera_cycle::update(model1 &machine, bool pressed)

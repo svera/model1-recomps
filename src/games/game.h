@@ -186,12 +186,15 @@ struct gameplay_callbacks
 	// Identify a world-space matrix write whose origin look-back should orbit (owner).
 	std::function<bool(uint32_t)> rear_view_pivot;
 	std::function<bool(uint32_t)> replay_camera_target;
+	std::function<bool(uint32_t, uint32_t)> replay_camera_anchor_model;
 	// Renderer-only model selection; false omits the object from this view.
 	std::function<bool(uint32_t, uint32_t &, uint32_t &, uint32_t &)> replay_camera_model;
 	// Snapshot active records when a relevant matrix is written, before visibility advances.
 	std::function<std::vector<game::record_visibility>(uint32_t)> record_visibility;
 	std::function<void()> render_begin;
 	std::function<void()> render_end;
+	std::function<std::vector<uint8_t>()> save_render_state;
+	std::function<bool(const std::vector<uint8_t> &)> load_render_state;
 	// Look-back model replacement: owner, mutable texture, polygon and face limit. No display-list writes.
 	std::function<void(uint32_t, uint32_t &, uint32_t &, uint32_t &)> rear_view_model;
 	// Owner is the recorded RAM record, 1 for the static world, or 0 when unknown.

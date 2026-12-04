@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 static int colour_delta = 0;
 static int changed_pixels = 0;
@@ -27,8 +28,11 @@ static SDL_Surface *read_pixels(SDL_Renderer *renderer, const SDL_Rect *rect)
 #undef SDL_RenderReadPixels
 #include "../src/host/cabinet_display.h"
 #include "../src/host/menu.h"
+#include "../src/host/png.h"
+#include "../src/host/race_replay.h"
 #include "../src/host/crt_colours.h"
 #include <RmlUi/Core.h>
+#include <filesystem>
 
 static void crt_checks(SDL_Renderer *renderer)
 {
@@ -400,10 +404,67 @@ static void menu_checks(SDL_Window *window, SDL_Renderer *renderer)
 	assert(!overlay->IsVisible() && notice->GetNumChildren() == 0);
 }
 
-int main()
+static bool replay_notice_pictures(SDL_Window *window, SDL_Renderer *renderer, const char *directory)
 {
+	game_menu menu;
+	if (!menu.init(window, renderer, "assets")) {
+		fprintf(stderr, "Replay notice export: menu initialization failed\n");
+		return false;
+	}
+	race_replay::playback_clock clock(16000000.0 / (656.0 * 424.0));
+	for (const auto &size : {SDL_Point{496, 384}, SDL_Point{1280, 720}})
+		for (int state = 0; state < 3; ++state) {
+			const std::string target = state == 1 ? "Car 16 unavailable - recorded view" :
+				"Car 2 (external; player HUD)";
+			const auto path = std::filesystem::path(directory) /
+				("replay-notice-" + std::to_string(size.x) + "-" + std::to_string(state) + ".png");
+			if (std::filesystem::exists(path) || !SDL_SetWindowSize(window, size.x, size.y) ||
+				!SDL_SetRenderDrawColor(renderer, 40, 40, 40, 255) || !SDL_RenderClear(renderer) ||
+				!menu.set_notice(race_replay::notice(false, clock, true, state == 2, target), true)) {
+				fprintf(stderr, "Replay notice export: could not prepare %s\n", path.string().c_str());
+				return false;
+			}
+			if (state == 2) menu.open({"Settings", "", {{"Resume", "", {}, {}, [&] { menu.close(); }}}});
+			else menu.close();
+			menu.render();
+			auto surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>(
+				SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
+			auto rgb = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>(
+				surface ? SDL_ConvertSurface(surface.get(), SDL_PIXELFORMAT_XRGB8888) : nullptr, SDL_DestroySurface);
+			if (!rgb) {
+				fprintf(stderr, "Replay notice export: readback failed: %s\n", SDL_GetError());
+				return false;
+			}
+			std::vector<uint32_t> pixels(size_t(rgb->w) * rgb->h);
+			for (int row = 0; row < rgb->h; ++row)
+				std::memcpy(pixels.data() + size_t(row) * rgb->w,
+					static_cast<const uint8_t *>(rgb->pixels) + row * rgb->pitch, size_t(rgb->w) * sizeof(uint32_t));
+			if (!write_png(path.string().c_str(), pixels.data(), rgb->w, rgb->h)) {
+				fprintf(stderr, "Replay notice export: could not write %s\n", path.string().c_str());
+				return false;
+			}
+		}
+	return true;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc > 1 && (argc != 3 || std::strcmp(argv[1], "--replay-notice-pictures"))) {
+		fprintf(stderr, "usage: host_graphics_test [--replay-notice-pictures output-directory]\n");
+		return 2;
+	}
 	SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
 	assert(SDL_Init(SDL_INIT_VIDEO));
+	if (argc == 3) {
+		auto *window = SDL_CreateWindow("Replay notice manual inspection", 1280, 720, SDL_WINDOW_HIDDEN);
+		auto *renderer = window ? SDL_CreateRenderer(window, "software") : nullptr;
+		const bool saved = renderer && replay_notice_pictures(window, renderer, argv[2]);
+		if (!renderer) fprintf(stderr, "Replay notice export: %s\n", SDL_GetError());
+		SDL_DestroyRenderer(renderer);
+		SDL_DestroyWindow(window);
+		SDL_Quit();
+		return saved ? 0 : 1;
+	}
 	split_screen_checks();
 	auto *window = SDL_CreateWindow("Graphics regression tests", 1280, 720, SDL_WINDOW_HIDDEN);
 	assert(window);

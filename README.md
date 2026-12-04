@@ -129,6 +129,7 @@ the on-screen **Start** button or press **Start** on a controller.
 | Play replay backward / forward | Left / Right | D-pad Left / Right |
 | Replay speed (0.25x to 4x) | Down / Up | D-pad Down / Up |
 | Pause replay | Space | A / Cross |
+| Follow previous / next captured car in replay | [ / ] | LB / RB |
 | Restart current solo race | Shift+F3 | Hold View / Select for 1 second |
 
 To see or change your actual controller bindings, open **Esc > Controls > Player 1 >
@@ -142,15 +143,7 @@ again to jump to the beginning / end. **Down / Up** changes speed through
 **0.25x, 0.5x, 1x, 2x and 4x**. **Space** or controller **A / Cross** pauses
 or resumes playback. **Esc** while viewing opens the separate settings menu;
 its **Resume** returns to live play. Replay has no on-screen control buttons.
-The current picture stays still while a replay
-or seek is prepared in the background, rather than showing fast-forwarded frames.
-During recording, replay also saves bounded periodic checkpoints so opening the
-viewer and seeking usually require reconstructing fewer frames. Older checkpoints
-are thinned to limit memory use, so some older seeks may take longer.
-Restored checkpoints are checked against the recorded RAM hash; every frame run
-after a restore is verified as usual. Frames skipped by a checkpoint are not rerun
-or individually verified during that seek. Rewind may skip pictures while
-reconstructing, particularly at higher speeds.
+
 Before a recording exists, **P** remains a normal pause.
 Local/LAN multiplayer and free-camera pause behavior are unchanged.
 During a solo race, **F8** or **Replay** starts the instant replay. After a race,
@@ -162,18 +155,22 @@ Playback starts at normal **1x** speed; reopening replay restores normal speed.
 Replay playback is silent and does not
 pause other players in a local or LAN multiplayer session.
 A replay banner stays visible throughout playback, including while paused or in settings,
-showing the playback state and speed. Replay controls and keyboard hints stay outside
+showing the playback state, speed and selected car. Replay controls and keyboard hints stay outside
 the settings menu. The banner disappears when replay closes.
 Replays pause at the end instead of returning to the race automatically. Seek
 backward to watch again, or use **P / F8**, **Share / Replay**, or Android
 **MENU > Resume** to return to the live race.
 During playback, the remappable **Camera** control (**C**, **Y / Triangle**, or Android
-**VIEW**) cycles the four replay views, including while paused. The selected view
-survives seeking; reopening replay restores the recorded camera. These are
-renderer-only car-following presets, with the nose and tires retained in cockpit views:
-recorded inputs, race simulation, and full-RAM integrity checks are unchanged.
-Geometry is limited to the recorded scene. Replay uses the current ray-tracing
-quality and 3D renderer settings, including changes made while paused.
+**VIEW**) cycles the four player-car replay views, including while paused.
+**[ / ]** or controller **LB / RB** selects the previous / next captured car;
+shoulders retain their display shortcuts while **View / Select** is held.
+Other cars have three external views, without a cockpit view. Switching from
+the player's cockpit to another car selects an external view. The selected car and view
+survive seeking; reopening replay restores the recorded camera. The HUD remains
+the recorded player's HUD, not the followed car's. If the selected car becomes
+unavailable, the banner reports it and shows the recorded view until that car returns
+or you select another target. Other cars may appear less detailed.
+Replay uses your current graphics settings, including changes made while paused.
 External rear views swing around the car so it stays visible; the onboard view turns in place.
 Release the look-back control to return to the selected camera. The keyboard binding can
 be changed in Controls; the right stick's look-back axis is not remappable.

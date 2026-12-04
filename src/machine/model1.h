@@ -8,6 +8,7 @@
 #include <cmath>
 #include <unordered_map>
 #include <array>
+#include <atomic>
 #include <future>
 #include <functional>
 #include <memory>
@@ -152,6 +153,12 @@ public:
 	// and sound-board state are not captured; callers must isolate or reproduce those separately.
 	bool save_simulation_state(simulation_state &saved, bool include_link = false) const;
 	bool load_simulation_state(const simulation_state &saved, bool include_link = false);
+	struct render_scene;
+	// In-memory presentation only: no CPU/device state and no simulation verification.
+	std::string capture_render_scene(std::shared_ptr<const render_scene> &previous, size_t &allocated);
+	std::string load_render_scene(const render_scene &scene);
+	static size_t render_scene_3d_records(const render_scene &scene);
+	void set_scene_recording(bool on) { m_scene_recording = on; }
 	// One video frame: CPU time, the vblank IRQ, the display-list scan and the render.
 	void run_frame();
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
@@ -259,9 +266,12 @@ public:
 		free_cam_pose pose;
 		int view = 0;
 		bool cockpit = false;
+		uint32_t owner = 0;
 	};
 	bool set_replay_camera(std::optional<replay_camera> camera);
 	const std::optional<replay_camera> &replay_camera_override() const { return m_replay_camera; }
+	bool replay_camera_available() const { return m_replay_camera_available.load(std::memory_order_relaxed); }
+	std::vector<uint32_t> replay_camera_targets() const;
 	void set_rear_view(bool on) { m_rear_view = on; }
 	bool rear_view() const { return m_rear_view && !m_free_cam; }
 	// Antialiasing's Low: the 3D's edges smoothed after it's drawn (edge_aa.cpp), at the render
@@ -513,6 +523,8 @@ private:
 	std::optional<uint32_t> m_list_replay_camera_target[2];
 	std::optional<replay_camera> m_replay_camera;
 	bool m_replay_camera_active = false;
+	// Host notices must not read the render worker's interpolation flags.
+	std::atomic<bool> m_replay_camera_available{false};
 	std::array<float, 12> m_replay_camera_matrix{};
 	std::array<float, 2> m_replay_camera_sky_shift{};
 	free_cam_pose m_free_cam_pose;
@@ -655,7 +667,8 @@ private:
 	int m_cam_move_next = 0;
 	void index_objects(logic_frame &lf);
 	void retain_culled_records(logic_frame &frame, const logic_frame &previous);
-	void record_frame();
+	void record_frame(bool capture_empty = true);
+	template <typename Archive> void archive_render_scene(Archive &archive);
 	void draw_capture();
 	bool smooth_matrix(uint32_t poly_adr, float *out);
 	void smooth_extra(size_t n, const std::array<float, 12> &local, float *out) const;
@@ -719,6 +732,7 @@ private:
 	void scale_sky(const sky_art &a);
 	void draw_sky(bitmap_rgb32 &bitmap, float dx, float dy);   // dx, dy: smooth motion's shift
 	bool m_draw = true;
+	bool m_scene_recording = false;
 	void capture_arcade_frame();
 	void draw_arcade_frame();
 	int list_objects();
@@ -1307,6 +1321,7 @@ private:
 	void    push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner = 0, const game::model_bounds *bounds = nullptr, bool rear = false, bool world = true);
 	void free_cam_point(point_t *point, bool rear, bool world = true) const;
 	void update_replay_camera();
+	bool replay_camera_anchor(uint32_t owner, std::array<float, 12> &anchor);
 	void update_rear_view_origin();
 	void    draw_objects(bitmap_rgb32 &bitmap, const rectangle &cliprect);
 

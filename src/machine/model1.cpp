@@ -401,10 +401,10 @@ void model1::run_scanline()
 	std::copy(m_frame_inputs.begin(), m_frame_inputs.end(), m_inputs);
 	// MAME draws the screen when vblank ends (VIDEO_UPDATE_AFTER_VBLANK): the 2D layers are
 	// as the vblank handler left them
-	if (m_draw) {
+	if (m_draw || m_scene_recording) {
 		android_frame_trace trace("M1 simulation frame capture");
-		if (m_smooth) record_frame();     // drawn later, for the moment shown (render_smooth)
-		else capture_arcade_frame();
+		if (m_smooth || m_scene_recording) record_frame(m_draw && m_smooth);
+		if (m_draw && !m_smooth) capture_arcade_frame();
 	}
 	m_frame++;
 }
@@ -855,6 +855,7 @@ bool model1::set_replay_camera(std::optional<replay_camera> camera)
 	}
 	m_replay_camera = std::move(camera);
 	m_replay_camera_active = false;
+	m_replay_camera_available.store(false, std::memory_order_relaxed);
 	m_replay_camera_sky_shift = {};
 	return true;
 }

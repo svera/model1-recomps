@@ -2875,9 +2875,81 @@ void model1::update_rear_view_origin()
 	}
 }
 
+namespace {
+void compose_transform(const float *parent, const float *pose, float *out)
+{
+	for (int c = 0; c < 3; c++)
+		for (int r = 0; r < 3; r++)
+			out[c * 3 + r] = parent[r] * pose[c * 3] +
+				parent[3 + r] * pose[c * 3 + 1] + parent[6 + r] * pose[c * 3 + 2];
+	for (int r = 0; r < 3; r++)
+		out[9 + r] = parent[9 + r] + parent[r] * pose[9] +
+			parent[3 + r] * pose[10] + parent[6 + r] * pose[11];
+}
+}
+
+std::vector<uint32_t> model1::replay_camera_targets() const
+{
+	std::vector<uint32_t> owners;
+	const auto &slots = m_logic[1].slots;
+	for (const auto &part : slots) {
+		if (part.screen_space || part.above_hud) continue;
+		if (part.replay_camera_target || (m_gameplay.replay_camera_anchor_model &&
+			std::any_of(part.polys.begin(), part.polys.end(), [&](uint32_t polygon) {
+				return m_gameplay.replay_camera_anchor_model(part.owner, polygon);
+			}))) owners.push_back(part.owner);
+		if (m_gameplay.replay_camera_anchor_model)
+			for (const auto &object : part.extra)
+				if (object.transform && m_gameplay.replay_camera_anchor_model(object.owner, object.polygon))
+					owners.push_back(object.owner);
+	}
+	std::sort(owners.begin(), owners.end());
+	owners.erase(std::unique(owners.begin(), owners.end()), owners.end());
+	return owners;
+}
+
+bool model1::replay_camera_anchor(uint32_t owner, std::array<float, 12> &anchor)
+{
+	const auto &slots = m_logic[m_replaying && m_replay_older ? 0 : 1].slots;
+	const int saved_slot = m_replay_slot;
+	for (size_t i = 0; i < slots.size(); ++i) {
+		const auto &part = slots[i];
+		if (part.screen_space || part.above_hud) continue;
+		const auto model = std::find_if(part.polys.begin(), part.polys.end(), [&](uint32_t polygon) {
+			return part.owner == owner && m_gameplay.replay_camera_anchor_model &&
+				m_gameplay.replay_camera_anchor_model(part.owner, polygon);
+		});
+		m_replay_slot = int(i);
+		if (part.owner == owner && (part.replay_camera_target || model != part.polys.end())) {
+			if (!m_replaying || !smooth_matrix(model == part.polys.end() ? 0 : *model, anchor.data()))
+				std::copy_n(part.mat, 12, anchor.begin());
+			m_replay_slot = saved_slot;
+			m_shade_from = m_shade_to = m_shade_light = nullptr;
+			return true;
+		}
+		for (size_t n = 0; n < part.extra.size(); ++n) {
+			const auto &object = part.extra[n];
+			if (object.owner != owner || !object.transform || !m_gameplay.replay_camera_anchor_model ||
+				!m_gameplay.replay_camera_anchor_model(owner, object.polygon)) continue;
+			float parent[12], local[12];
+			if (!m_replaying || !smooth_matrix(object.polygon, parent)) std::copy_n(part.mat, 12, parent);
+			if (m_replaying) smooth_extra(n, *object.transform, local);
+			else std::copy_n(object.transform->data(), 12, local);
+			compose_transform(parent, local, anchor.data());
+			m_replay_slot = saved_slot;
+			m_shade_from = m_shade_to = m_shade_light = nullptr;
+			return true;
+		}
+	}
+	m_replay_slot = saved_slot;
+	m_shade_from = m_shade_to = m_shade_light = nullptr;
+	return false;
+}
+
 void model1::update_replay_camera()
 {
 	m_replay_camera_active = false;
+	m_replay_camera_available.store(false, std::memory_order_relaxed);
 	m_replay_camera_sky_shift = {};
 	if (!m_regions.replay_presentation || !m_replay_camera || m_free_cam) return;
 	if (m_replaying) m_display_list_current = m_logic[m_replay_older ? 0 : 1].list.data();
@@ -2887,7 +2959,8 @@ void model1::update_replay_camera()
 	}
 	std::array<float, 12> anchor{};
 	bool found = false;
-	if (m_replaying) {
+	if (m_replay_camera->owner) found = replay_camera_anchor(m_replay_camera->owner, anchor);
+	else if (m_replaying) {
 		const auto &slots = m_logic[m_replay_older ? 0 : 1].slots;
 		for (size_t i = 0; i < slots.size(); i++) {
 			const auto &part = slots[i];
@@ -2931,6 +3004,7 @@ void model1::update_replay_camera()
 		-256.0f * turn[2][1]
 	};
 	m_replay_camera_active = true;
+	m_replay_camera_available.store(true, std::memory_order_relaxed);
 }
 
 void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_pass pass)
@@ -3179,23 +3253,14 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 							if (object.transform) {
 								float local[12];
 								smooth_extra(n, *object.transform, local);
-								auto compose = [](const float *parent, const float *pose, float *out) {
-									for (int c = 0; c < 3; c++)
-										for (int r = 0; r < 3; r++)
-											out[c * 3 + r] = parent[r] * pose[c * 3] +
-												parent[3 + r] * pose[c * 3 + 1] + parent[6 + r] * pose[c * 3 + 2];
-									for (int r = 0; r < 3; r++)
-										out[9 + r] = parent[9 + r] + parent[r] * pose[9] +
-											parent[3 + r] * pose[10] + parent[6 + r] * pose[11];
-								};
-								compose(m_view->translation, local, blended);
+								compose_transform(m_view->translation, local, blended);
 								if (m_shade_from && m_shade_to) {
 									const float *previous = object.transform->data();
 									if (size_t(m_replay_slot) < m_extra_pair.size() && n < m_extra_pair[m_replay_slot].size() &&
 										m_extra_pair[m_replay_slot][n] >= 0)
 										previous = (*m_extra_from[m_replay_slot])[m_extra_pair[m_replay_slot][n]].transform->data();
-									compose(m_shade_from, previous, shade_from);
-									compose(m_shade_to, object.transform->data(), shade_to);
+									compose_transform(m_shade_from, previous, shade_from);
+									compose_transform(m_shade_to, object.transform->data(), shade_to);
 									m_shade_from = shade_from;
 									m_shade_to = shade_to;
 								}

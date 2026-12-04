@@ -306,3 +306,14 @@ inline bool replay_camera_down(const control_profile &profile, const player_cont
 	}
 	return false;
 }
+
+inline int replay_target_direction(SDL_Gamepad *pad)
+{
+	const bool *keys = SDL_GetKeyboardState(nullptr);
+	const bool shoulders = !player_controls::pad_down(pad, SDL_GAMEPAD_BUTTON_BACK);
+	const bool previous = keys[SDL_SCANCODE_LEFTBRACKET] ||
+		(shoulders && player_controls::pad_down(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER));
+	const bool next = keys[SDL_SCANCODE_RIGHTBRACKET] ||
+		(shoulders && player_controls::pad_down(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER));
+	return previous == next ? 0 : next ? 1 : -1;
+}

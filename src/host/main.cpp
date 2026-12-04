@@ -349,24 +349,6 @@ game::id host_game() { return the_game().romset().title; }
 
 constexpr double FRAME_HZ = 16000000.0 / (656.0 * 424.0);
 
-std::string replay_speed_label(double speed)
-{
-	if (speed == 0.25) return "0.25x";
-	if (speed == 0.5) return "0.5x";
-	if (speed == 2) return "2x";
-	if (speed == 4) return "4x";
-	return "1x";
-}
-
-std::string race_replay_notice(bool instant, const race_replay::playback_clock &clock, bool paused, bool settings_open)
-{
-	const std::string status = std::string(instant ? "Instant replay" : "Race replay") +
-		" (" + replay_speed_label(clock.speed()) + ")" +
-		(paused ? " paused" : clock.direction() < 0 ? " rewinding" : " playing");
-	return settings_open ? status : status +
-		": Left/Right rewind/forward (again: start/end); Up/Down speed; Space pause; C camera; P resume";
-}
-
 bool race_replay_available(model1 &machine, game_host &game)
 {
 	auto recording = game.race_recording(machine.work_ram()[0x1138] != 0x14);
@@ -1134,10 +1116,8 @@ struct local_cabinet
 	explicit local_cabinet(model1::regions regions) : machine(std::move(regions)), game(make_game_host()) {}
 	~local_cabinet()
 	{
-		if (replay_machine) replay_machine->run_cpu = {};
 		replay_player.reset();
 		replay_data.reset();
-		replay_runtime.reset();
 		replay_machine.reset();
 		if (texture) SDL_DestroyTexture(texture);
 		compose.set_3d_targets(gpu_textures.data(), 0);
@@ -1156,7 +1136,6 @@ struct local_cabinet
 	rec::context runtime;
 	std::unique_ptr<game_host> game;
 	std::unique_ptr<model1> replay_machine;
-	std::unique_ptr<rec::context> replay_runtime;
 	std::unique_ptr<race_replay::race_player> replay_player;
 	std::shared_ptr<const race_replay::race_recording> replay_data;
 	settings config;
@@ -1176,6 +1155,7 @@ struct local_cabinet
 	bool gpu_crashed = false, gpu_retry_pending = false, gpu_marker_owned = false;
 	bool replay_active = false, replay_paused = false, replay_instant = false;
 	bool replay_camera_was = false;
+	int replay_target_was = 0;
 	race_replay::playback_clock replay_clock{FRAME_HZ};
 #ifdef __ANDROID__
 	bool arcade_picture_pending = false;
@@ -3251,8 +3231,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			if (!was_active && !c.replay_machine && !c.replay_player && !c.replay_data) continue;
 			c.replay_player.reset();
 			c.replay_data.reset();
-			if (c.replay_machine) c.replay_machine->run_cpu = {};
-			c.replay_runtime.reset();
 			c.replay_machine.reset();
 			c.replay_active = c.replay_paused = c.replay_instant = false;
 			if (was_instant) c.game->resume_race_recording();
@@ -3301,7 +3279,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		try {
 			for (int p = 0; p < cabinet_count; p++) {
 				auto &c = *cabinets[p];
-				local_cabinet *const cabinet = cabinets[p].get();
 				auto recording = instant ? c.game->race_recording(false) : c.game->race_recording(true);
 				if (!recording || recording->frames.empty()) {
 					const auto &recording_error = c.game->race_recording_error();
@@ -3319,30 +3296,16 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				c.replay_machine->set_edge_aa(c.config.aa == 0);
 				c.replay_machine->sync_replay_render_settings(c.machine);
 				c.replay_machine->set_drawing(true);
-				if (!interp) {
-					c.replay_runtime = std::make_unique<rec::context>();
-					c.replay_runtime->attach(c.replay_machine->cpu(), host_game().name);
-					if (!rec::build_native(c.replay_machine->maincpu_rom(), map))
-						throw std::runtime_error("could not compile the replay machine");
-					c.replay_machine->run_cpu = [cabinet](int cycles) { cabinet->replay_runtime->run(cycles); };
-				}
 				c.replay_data = std::move(recording);
 				c.replay_player = std::make_unique<race_replay::race_player>(
-					*c.replay_machine, c.replay_data, [cabinet] {
-						if (!cabinet->replay_data->restore ||
-							!cabinet->replay_data->restore(*cabinet->replay_machine))
-							return std::string("could not restore the race replay checkpoint");
-						if (cabinet->replay_runtime) cabinet->replay_runtime->reset_run_state();
-						return std::string();
-					}, [cabinet] {
-						if (cabinet->replay_runtime) cabinet->replay_runtime->reset_run_state();
-					});
+					*c.replay_machine, c.replay_data, race_replay::race_player::mode::scenes);
 				const size_t tail = instant && c.replay_data->frames.size() > size_t(FRAME_HZ * 30)
 					? c.replay_data->frames.size() - size_t(FRAME_HZ * 30) : 0;
 				if (const auto start_error = c.replay_player->start(paused_view ? c.replay_data->frames.size() : tail); !start_error.empty())
 					throw std::runtime_error(start_error);
 				c.replay_active = true;
 				c.replay_camera_was = replay_camera_down(c.game->controls(), bindings[p], pads[p], touch_pad_id);
+				c.replay_target_was = replay_target_direction(pads[p]);
 				c.replay_paused = paused_view;
 				c.replay_instant = instant;
 				c.replay_clock.start(SDL_GetTicksNS());
@@ -3398,7 +3361,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				else cabinets[p]->replay_clock.toggle_speed(now);
 				speed = cabinets[p]->replay_clock.speed();
 			}
-		const std::string notice = "Replay speed: " + replay_speed_label(speed);
+		const std::string notice = "Replay speed: " + race_replay::speed_label(speed);
 		if (join_overlay.ready()) join_overlay.toast(notice);
 		else fprintf(stderr, "two cabinets: %s\n", notice.c_str());
 	};
@@ -4404,6 +4367,17 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					}
 				}
 				c.replay_camera_was = camera_down;
+				const int target_direction = replay_target_direction(pads[p]);
+				if (target_direction && target_direction != c.replay_target_was && !camera_down && !join_overlay.is_open()) {
+					if (!c.game->cycle_replay_target(*c.replay_machine, target_direction)) {
+						if (join_overlay.ready()) join_overlay.toast("No other captured car is available");
+						else fprintf(stderr, "two cabinets: no other captured replay car is available\n");
+					} else {
+						if (!c.replay_machine->smooth()) c.replay_machine->redraw();
+						next_picture[p] = 0;
+					}
+				}
+				c.replay_target_was = target_direction;
 				if (c.replay_clock.direction() < 0 && !c.replay_paused) {
 					c.replay_clock.update(replay_now, false);
 					replay_error = race_replay::rewind(*c.replay_player, *c.replay_machine,
@@ -4415,14 +4389,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					next_picture[p] = 0;
 				} else {
 					c.replay_clock.update(replay_now, c.replay_paused);
-					int budget = 30;
-					while (c.replay_clock.due() && budget-- && c.replay_player->position() < c.replay_player->length()) {
-						c.replay_machine->set_drawing(c.replay_machine->smooth() || !c.replay_clock.defer_picture() || !budget);
-						replay_error = c.replay_player->step();
-						c.replay_machine->set_drawing(true);
-						if (!replay_error.empty()) break;
-						c.replay_clock.advance();
-					}
+					replay_error = race_replay::forward(*c.replay_player, *c.replay_machine, c.replay_clock);
 				}
 				if (!replay_error.empty()) break;
 				if (!c.replay_paused && c.replay_clock.direction() > 0 &&
@@ -4570,7 +4537,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			if (replay_active) {
 				if (c.replay_machine->smooth())
 					c.replay_machine->render_smooth(double(c.replay_machine->frame_number() - 1) +
-						c.replay_clock.fraction(), false);
+						c.replay_clock.direction() * c.replay_clock.fraction(), false);
 			} else if (c.machine.smooth() && c.compose_enabled) {
 				display_trace.log("GPU targets/parts begin", c.display->window);
 				prepare_gpu_targets(c);
@@ -4730,9 +4697,9 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				for (int player = 0; player < cabinet_count; player++)
 					if (cabinets[player]->replay_active) {
 						replay_notice_active = true;
-						notice = race_replay_notice(cabinets[player]->replay_instant,
+						notice = race_replay::notice(cabinets[player]->replay_instant,
 							cabinets[player]->replay_clock, cabinets[player]->replay_paused,
-							join_overlay.is_open());
+							join_overlay.is_open(), cabinets[player]->game->replay_target_label(*cabinets[player]->replay_machine));
 						break;
 					}
 				if (!replay_notice_active && paused && host_game().name == "vr" &&
@@ -6839,12 +6806,10 @@ int main(int argc, char **argv)
 	std::unique_ptr<race_replay::race_player> race_replay_player;
 	std::shared_ptr<const race_replay::race_recording> race_replay_data;
 	uint64_t race_replay_gpu_failed = 0;
-#ifdef M1_NATIVE
-	std::unique_ptr<rec::context> race_replay_runtime;
-#endif
 	bool race_replay_paused = false, race_replay_was_paused = false;
 	bool race_replay_instant = false;
 	bool race_replay_camera_was = false;
+	int race_replay_target_was = 0;
 	race_replay::playback_clock race_replay_clock{FRAME_HZ};
 	auto restart_solo_race = [&](bool controller) {
 		gt.wait();
@@ -6864,10 +6829,6 @@ int main(int argc, char **argv)
 		gt.wait();
 		race_replay_player.reset();
 		race_replay_data.reset();
-#ifdef M1_NATIVE
-		if (race_replay_machine) race_replay_machine->run_cpu = {};
-		race_replay_runtime.reset();
-#endif
 		race_replay_machine.reset();
 		race_replay_active = false;
 		if (race_replay_instant) game_part.resume_race_recording();
@@ -6924,34 +6885,10 @@ int main(int argc, char **argv)
 				race_replay_machine->set_edge_aa(cfg.aa == 0);
 				race_replay_machine->sync_replay_render_settings(m);
 				race_replay_machine->set_drawing(true);
-#ifdef M1_NATIVE
-				if (!interp) {
-					rec::hints map;
-					const std::string path = find_assets() + "/" +
-						std::string(game::get(host_game()).recompiler_map);
-					if (!map.read(path)) throw std::runtime_error("could not load replay recompiler map");
-					race_replay_runtime = std::make_unique<rec::context>();
-					race_replay_runtime->attach(race_replay_machine->cpu(), host_game().name);
-					if (!rec::build_native(race_replay_machine->maincpu_rom(), map))
-						throw std::runtime_error("could not compile the replay machine");
-					race_replay_machine->run_cpu = [&](int cycles) { race_replay_runtime->run(cycles); };
-				}
-#endif
 			}
 			race_replay_data = std::move(recording);
 			race_replay_player = std::make_unique<race_replay::race_player>(
-				*race_replay_machine, race_replay_data, [&] {
-					if (!race_replay_data->restore || !race_replay_data->restore(*race_replay_machine))
-						return std::string("could not restore the race replay checkpoint");
-#ifdef M1_NATIVE
-					if (race_replay_runtime) race_replay_runtime->reset_run_state();
-#endif
-					return std::string();
-				}, [&] {
-#ifdef M1_NATIVE
-					if (race_replay_runtime) race_replay_runtime->reset_run_state();
-#endif
-				});
+				*race_replay_machine, race_replay_data, race_replay::race_player::mode::scenes);
 			const size_t tail = instant && race_replay_data->frames.size() > size_t(FRAME_HZ * 30)
 				? race_replay_data->frames.size() - size_t(FRAME_HZ * 30) : 0;
 			if (const auto error = race_replay_player->start(paused_view ? race_replay_data->frames.size() : tail); !error.empty())
@@ -6960,6 +6897,7 @@ int main(int argc, char **argv)
 			race_replay_instant = instant;
 			race_replay_active = true;
 			race_replay_camera_was = replay_camera_down(game_part.controls(), cfg.ctl[0], pads[0], touch_pad_id);
+			race_replay_target_was = replay_target_direction(pads[0]);
 			race_replay_paused = paused_view;
 			race_replay_was_paused = paused_view ? false : paused;
 			paused = true;
@@ -6972,28 +6910,14 @@ int main(int argc, char **argv)
 		} catch (const std::bad_alloc &) {
 			race_replay_player.reset();
 			race_replay_data.reset();
-#ifdef M1_NATIVE
-			if (race_replay_machine) race_replay_machine->run_cpu = {};
-			race_replay_runtime.reset();
-#endif
 			race_replay_machine.reset();
 			race_replay_instant = false;
-#ifdef M1_NATIVE
-			race_replay_runtime.reset();
-#endif
 			menu.toast("Could not allocate the race replay machine");
 		} catch (const std::exception &error) {
 			race_replay_player.reset();
 			race_replay_data.reset();
-#ifdef M1_NATIVE
-			if (race_replay_machine) race_replay_machine->run_cpu = {};
-			race_replay_runtime.reset();
-#endif
 			race_replay_machine.reset();
 			race_replay_instant = false;
-#ifdef M1_NATIVE
-			race_replay_runtime.reset();
-#endif
 			menu.toast(std::string("Race replay failed: ") + error.what());
 		}
 	};
@@ -7012,7 +6936,7 @@ int main(int argc, char **argv)
 	auto change_replay_speed = [&](int delta) {
 		if (delta) race_replay_clock.change_speed(delta, SDL_GetTicksNS());
 		else race_replay_clock.toggle_speed(SDL_GetTicksNS());
-		menu.toast("Replay speed: " + replay_speed_label(race_replay_clock.speed()));
+		menu.toast("Replay speed: " + race_replay::speed_label(race_replay_clock.speed()));
 	};
 	auto change_replay_direction = [&](int direction) {
 		race_replay_machine->sync_replay_render_settings(m);
@@ -7692,6 +7616,13 @@ int main(int argc, char **argv)
 				else if (!race_replay_machine->smooth()) race_replay_machine->redraw();
 			}
 			race_replay_camera_was = camera_down;
+			const int target_direction = replay_target_direction(pads[0]);
+			if (target_direction && target_direction != race_replay_target_was && !camera_down && !menu.is_open()) {
+				if (!game_part.cycle_replay_target(*race_replay_machine, target_direction))
+					menu.toast("No other captured car is available");
+				else if (!race_replay_machine->smooth()) race_replay_machine->redraw();
+			}
+			race_replay_target_was = target_direction;
 			std::string replay_error;
 			if (race_replay_clock.direction() < 0 && !race_replay_paused) {
 				race_replay_clock.update(SDL_GetTicksNS(), false);
@@ -7702,14 +7633,7 @@ int main(int argc, char **argv)
 				race_replay_clock.reset(SDL_GetTicksNS());
 			} else {
 				race_replay_clock.update(SDL_GetTicksNS(), race_replay_paused);
-				int budget = 30;
-				while (race_replay_clock.due() && budget-- && race_replay_player->position() < race_replay_player->length()) {
-					race_replay_machine->set_drawing(race_replay_machine->smooth() || !race_replay_clock.defer_picture() || !budget);
-					replay_error = race_replay_player->step();
-					race_replay_machine->set_drawing(true);
-					if (!replay_error.empty()) break;
-					race_replay_clock.advance();
-				}
+				replay_error = race_replay::forward(*race_replay_player, *race_replay_machine, race_replay_clock);
 				if (!race_replay_paused && race_replay_clock.direction() > 0 &&
 					race_replay_player->position() >= race_replay_player->length()) {
 					race_replay_paused = true;
@@ -7728,7 +7652,7 @@ int main(int argc, char **argv)
 			} else if (!race_replay_player->seeking()) {
 				if (race_replay_machine->smooth())
 					race_replay_machine->render_smooth(double(race_replay_machine->frame_number() - 1) +
-						race_replay_clock.fraction(), false);
+						race_replay_clock.direction() * race_replay_clock.fraction(), false);
 				if (!m.copy_picture_from(*race_replay_machine)) {
 					stop_race_replay();
 					menu.toast("Replay picture size differs from the live display");
@@ -8209,7 +8133,8 @@ int main(int argc, char **argv)
 		draw_filter();
 		display_trace.log("picture/filter draw returned; menu render begin", win);
 		if (menu.ready() && !menu.set_notice(race_replay_active
-			? race_replay_notice(race_replay_instant, race_replay_clock, race_replay_paused, menu.is_open())
+			? race_replay::notice(race_replay_instant, race_replay_clock, race_replay_paused, menu.is_open(),
+				game_part.replay_target_label(*race_replay_machine))
 			: paused && game_ctx.race_replay_enabled
 				? "Paused: P resumes; Esc opens settings; F8 views replay when a recording is available" : "",
 			race_replay_active)) {

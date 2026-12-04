@@ -508,7 +508,8 @@ private:
 					fail_recording("Could not capture the race replay checkpoint.");
 					return;
 				}
-				recorder = std::make_unique<race_replay::race_recorder>(ctx->machine);
+				recorder = std::make_unique<race_replay::race_recorder>(
+					ctx->machine, race_replay::race_recording::MAX_BYTES, true);
 				recording_error = recorder->start();
 				if (recording_error.empty()) recorder->set_restore(std::move(restore));
 			} catch (const std::bad_alloc &) {
@@ -594,6 +595,8 @@ private:
 
 	const std::string &race_recording_error() const override { return recording_error; }
 	bool cycle_replay_camera(model1 &machine) const override { return game::vr::cycle_replay_camera(machine); }
+	bool cycle_replay_target(model1 &machine, int direction) const override { return game::vr::cycle_replay_target(machine, direction); }
+	std::string replay_target_label(model1 &machine) const override { return game::vr::replay_target_label(machine); }
 
 	menu_steering menu_wheel;
 	std::optional<uint64_t> steering_frame;
