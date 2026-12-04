@@ -3322,7 +3322,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			c.machine.rear_view() ? "Look-back" :
 			!c.game->motion_blur_scene() ? "Active solo races only" : nullptr;
 #endif
-		c.machine.set_motion_blur(quality, !reason,
+		c.machine.set_motion_blur(quality, !reason, reason ? 0 : c.game->motion_blur_speed(),
 			c.machine.camera() ^ (uint32_t(c.config.fps) << 24));
 		if (reason) c.machine.motion_blur_status = reason;
 		c.blur_arcade_parts = !reason;

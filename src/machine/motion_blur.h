@@ -13,10 +13,10 @@ inline glm::mat4 camera(const float *m)
 		glm::vec4(m[6], m[7], m[8], 0), glm::vec4(m[9], m[10], m[11], 1));
 }
 
-inline float exposure(int strength, double seconds)
+inline float radial_strength(int strength, float speed_kmh)
 {
-	if (strength < 1 || strength > 2 || !std::isfinite(seconds) || seconds <= 0 || seconds > 0.1) return 0;
-	return float(std::min(seconds * (strength == 1 ? 0.25 : 0.5), 1.0 / 60) / seconds);
+	if (strength < 1 || strength > 2 || !std::isfinite(speed_kmh)) return 0;
+	return std::clamp(speed_kmh / 320.0f, 0.0f, 1.0f) * (strength == 1 ? 0.025f : 0.05f);
 }
 
 struct history

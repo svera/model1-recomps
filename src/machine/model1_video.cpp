@@ -44,13 +44,14 @@ bool model1::rt_shadows_enabled() const
 	return m_rt_shadows_setting.value_or(enabled) && m_video->raytrace;
 }
 
-void model1::set_motion_blur(int strength, bool eligible, uint32_t view)
+void model1::set_motion_blur(int strength, bool eligible, float speed_kmh, uint32_t view)
 {
 	const bool active = strength > 0 && eligible && m_video->motion_world && m_gpu3d && m_gpu3d_on &&
 		m_g3_target && m_gpu3d->supports_motion_blur();
 	if (!active || !m_motion_enabled || strength != motion_blur_strength || view != m_motion_view)
 		m_motion_history.reset();
 	motion_blur_strength = strength;
+	m_motion_speed = speed_kmh;
 	m_motion_enabled = active;
 	m_motion_view = view;
 	if (!strength) motion_blur_status.clear();
@@ -3544,16 +3545,11 @@ void model1::record_quads(view_t *view, int count)
 					m_motion_projection = projection;
 				}
 				motion.enabled = m_motion_camera_valid;
-				const glm::mat4 back = m_motion_history.previous * glm::affineInverse(m_motion_camera);
 				for (int k = 0; k < 4; k++) {
 					const auto &p = *q.p[k];
-					const glm::vec3 previous(back * glm::vec4(p.x, p.y, p.z, 1));
 					motion.screen[k][0] = p.fx; motion.screen[k][1] = p.fy;
-					if (p.z <= 0 || previous.z <= 0 || !std::isfinite(previous.z)) motion.enabled = 0;
+					if (p.z <= 0 || !std::isfinite(p.z)) motion.enabled = 0;
 					motion.inverse_z[k] = p.z > 0 ? 1 / p.z : 0;
-					motion.previous[k][0] = previous.x * projection.x + projection.z * previous.z;
-					motion.previous[k][1] = previous.y * projection.y + projection.w * previous.z;
-					motion.previous[k][2] = previous.z;
 				}
 			}
 			m_motion_polys.push_back(motion);
@@ -3656,11 +3652,14 @@ void model1::gpu3d_end(bitmap_rgb32 &bitmap)
 			const bool valid = m_motion_camera_valid && m_motion_history.advance(m_motion_camera, time,
 				bitmap.width(), bitmap.height(), m_motion_view, m_video->camera_cut_distance);
 			if (!m_motion_camera_valid) m_motion_history.reset();
-			if (valid) {
+			const float strength = motion_blur::radial_strength(motion_blur_strength, m_motion_speed);
+			if (valid && strength > 0) {
 				motion = {m_motion_polys.data(), m_motion_polys.size(),
-					motion_blur::exposure(motion_blur_strength, elapsed), float(bitmap.width()) * 0.0125f};
+					strength,
+					float(bitmap.width()) * (motion_blur_strength == 2 ? 0.025f : 0.0125f),
+					{m_motion_projection.z, m_motion_projection.w}};
 			}
-			m_gpu3d->set_motion_blur(valid ? &motion : nullptr);
+			m_gpu3d->set_motion_blur(valid && strength > 0 ? &motion : nullptr);
 		}
 		const bool drawn = made && (m_rec_rt
 			? m_gpu3d->draw_raytrace_target(m_rec_polys.data(), m_rec_polys.size(), m_rec_spans.data(), m_rec_spans.size(), size_t(m_rec_rows) * 2,

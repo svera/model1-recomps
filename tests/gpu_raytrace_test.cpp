@@ -358,11 +358,8 @@ int main()
 			for (int v = 0; v < 4; v++) {
 				std::copy_n(screen[v], 2, geometry.screen[v]);
 				geometry.inverse_z[v] = 0.1f;
-				geometry.previous[v][0] = (screen[v][0] + .1f) * 10;
-				geometry.previous[v][1] = screen[v][1] * 10;
-				geometry.previous[v][2] = 10;
 			}
-			const gpu3d_motion motion{&geometry, 1, .5f, 1};
+			const gpu3d_motion motion{&geometry, 1, .05f, 1, {1, 1}};
 			renderer->set_motion_blur(&motion);
 			require(renderer->supports_motion_blur(), "production motion-blur shaders");
 			require(renderer->draw_target(&poly, 1, spans, 2, 0, 2, 2, 0, 1, 1), "motion-blurred target submission");

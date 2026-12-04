@@ -147,6 +147,10 @@ int main(int argc, char **argv)
 	assert(!host->motion_blur_scene());
 	machine.write8(0x40dc8c, 0);
 	assert(host->motion_blur_scene());
+	machine.write32(0x400d14, 240);
+	assert(host->motion_blur_speed() == 240);
+	machine.write32(0x400d14, 0);
+	assert(host->motion_blur_speed() == 0);
 	machine.work_ram()[0x1138] = 0x12;
 	assert(!host->motion_blur_scene());
 	machine.work_ram()[0x1138] = 0x14;

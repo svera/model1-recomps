@@ -830,7 +830,7 @@ public:
 	// recording. Off: the CPU's way, untouched.
 	void set_gpu3d(gpu3d *g) { if (m_gpu3d != g) m_motion_history.reset(); m_gpu3d = g; }
 	void set_gpu3d_on(bool on) { m_gpu3d_on = on; }
-	void set_motion_blur(int strength, bool eligible, uint32_t view = 0);
+	void set_motion_blur(int strength, bool eligible, float speed_kmh = 0, uint32_t view = 0);
 	int motion_blur_strength = 0;
 	std::string motion_blur_status = "Solo SDL GPU rendering only";
 	void set_raytrace_shadows(bool on) { m_rt_shadows_setting = on; }
@@ -866,6 +866,7 @@ public:
 	int m_gpu3d_check = 0;     // tests (M1_GPU3D_CHECK=n): every n-th GPU picture drawn by the CPU too and compared
 private:
 	bool m_motion_enabled = false, m_motion_camera_valid = false, m_motion_world_pass = false;
+	float m_motion_speed = 0;
 	uint32_t m_motion_view = 0;
 	uint64_t m_motion_handoff_ns = 0;
 	glm::mat4 m_motion_camera{1};

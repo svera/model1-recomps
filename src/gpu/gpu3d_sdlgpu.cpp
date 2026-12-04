@@ -23,8 +23,8 @@ namespace {
 constexpr uint32_t KEY = 0xff000000u, SHADOW_KEY = 0xfd000000u, MOIRE_MARK = 0x01000000u;
 static_assert(sizeof(gpu3d_rt_face) == 76 && sizeof(gpu3d_rt_receiver) == 176 &&
 	sizeof(gpu3d_rt_node) == 40 && sizeof(gpu3d_rt_triangle) == 44 && sizeof(gpu3d_rt_batch) == 1308);
-static_assert(sizeof(gpu3d_motion_poly) == 100 && offsetof(gpu3d_motion_poly, inverse_z) == 32 &&
-	offsetof(gpu3d_motion_poly, previous) == 48 && offsetof(gpu3d_motion_poly, enabled) == 96);
+static_assert(sizeof(gpu3d_motion_poly) == 52 && offsetof(gpu3d_motion_poly, inverse_z) == 32 &&
+	offsetof(gpu3d_motion_poly, enabled) == 48);
 static_assert(offsetof(gpu3d_rt_face, screen) == 36 && offsetof(gpu3d_rt_face, normal) == 60 &&
 	offsetof(gpu3d_rt_face, inverse_area) == 72 && offsetof(gpu3d_rt_receiver, source) == 152 &&
 	offsetof(gpu3d_rt_receiver, batch) == 156 && offsetof(gpu3d_rt_receiver, flags) == 160 &&
@@ -233,7 +233,7 @@ private:
 		const uint32_t resb = len * 4, kindb = rows_n * words * 4;
 		const bool tracing = !none && rt && rt->receiver_count;
 		bool motion = to_target && !none && m_motion.polys && m_motion.count == count &&
-			m_motion.exposure > 0 && !m_motion_failed;
+			m_motion.strength > 0 && !m_motion_failed;
 		const size_t motion_bytes = motion ? count * sizeof(gpu3d_motion_poly) : 0;
 		const uint32_t half_mode = tracing ? (rt->reflections_half ? 1u : 0u) | (rt->shadows_half ? 2u : 0u) : 0u;
 		size_t rt_sizes[5] = {}, rt_offsets[5] = {};
@@ -421,8 +421,9 @@ private:
 				SDL_BindGPUComputePipeline(c, m_motion_blur);
 				SDL_GPUBuffer *buffers[3] = {m_motion_colour, m_owner, m_motion_data};
 				SDL_BindGPUComputeStorageBuffers(c, 0, buffers, 3);
-				struct { uint32_t w, h; float exposure, radius; } blur{
-					uint32_t(w), uint32_t(h), m_motion.exposure, m_motion.radius};
+				struct { uint32_t w, h; float strength, radius, focus[2], padding[2]; } blur{
+					uint32_t(w), uint32_t(h), m_motion.strength, m_motion.radius,
+					{m_motion.focus[0], m_motion.focus[1]}, {}};
 				SDL_PushGPUComputeUniformData(cb, 0, &blur, sizeof blur);
 				SDL_DispatchGPUCompute(c, (uint32_t(w) + 7) / 8, (uint32_t(h) + 7) / 8, 1);
 				SDL_EndGPUComputePass(c);

@@ -48,14 +48,14 @@ struct gpu3d_motion_poly
 {
 	float screen[4][2]{};
 	float inverse_z[4]{};
-	float previous[4][3]{};
 	uint32_t enabled = 0;
 };
 struct gpu3d_motion
 {
 	const gpu3d_motion_poly *polys = nullptr;
 	size_t count = 0;
-	float exposure = 0, radius = 0;
+	float strength = 0, radius = 0;
+	float focus[2]{};
 };
 
 struct gpu3d_rt_face

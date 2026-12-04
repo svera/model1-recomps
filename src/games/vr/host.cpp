@@ -231,7 +231,7 @@ public:
 				apply_raytrace(ctx->machine);
 				ctx->settings_changed();
 			} },
-			{ "Motion blur", "Experimental camera-motion blur for active solo races on the SDL GPU renderer. Cars, sky and HUD stay sharp. Not in LAN, split-screen, Live Monitor, replays, look-back or free camera.",
+			{ "Motion blur", "Experimental radial speed blur for active solo races on the SDL GPU renderer. Car speed controls the strength; the road centre and distant scenery stay clearer. Cars, sky and HUD stay sharp. Not in LAN, split-screen, Live Monitor, replays, look-back or free camera.",
 			[this] {
 				const std::string choice = motion_blur == 1 ? "Low" : motion_blur == 2 ? "Medium" : "Off";
 				return motion_blur && ctx && !ctx->machine.motion_blur_status.empty()
@@ -244,6 +244,10 @@ public:
 	}
 
 	int motion_blur_quality() const override { return motion_blur; }
+	float motion_blur_speed() const override
+	{
+		return ctx ? float(ctx->machine.read32(0x400d14)) : 0;
+	}
 	bool motion_blur_scene() const override
 	{
 		return ctx && !ctx->replay && ctx->machine.work_ram()[0x1138] == 0x14 &&

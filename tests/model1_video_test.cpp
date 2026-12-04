@@ -53,14 +53,13 @@ struct model1_video_test
 
 	static void motion_blur_contract()
 	{
-		for (int hz : {30, 60, 120}) {
-			const double dt = 1.0 / hz;
-			assert(std::abs(motion_blur::exposure(1, dt) - .25f) < 1e-6f);
-			assert(std::abs(motion_blur::exposure(2, dt) - .5f) < 1e-6f);
-		}
-		assert(motion_blur::exposure(2, .08) * .08 <= 1.0 / 60 + 1e-8);
-		for (double dt : {0.0, -1.0, .101, std::numeric_limits<double>::quiet_NaN()})
-			assert(motion_blur::exposure(1, dt) == 0);
+		assert(motion_blur::radial_strength(2, 0) == 0);
+		for (float speed : {-1.0f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()})
+			assert(motion_blur::radial_strength(2, speed) == 0);
+		assert(motion_blur::radial_strength(0, 320) == 0);
+		assert(motion_blur::radial_strength(3, 320) == 0);
+		assert(std::abs(motion_blur::radial_strength(2, 160) * 2 - motion_blur::radial_strength(2, 320)) < 1e-6f);
+		assert(motion_blur::radial_strength(2, 640) == motion_blur::radial_strength(2, 320));
 		motion_blur::history history;
 		const glm::mat4 identity(1);
 		assert(!history.advance(identity, 1, 100, 100, 0, 8));
@@ -92,17 +91,17 @@ struct model1_video_test
 		model1::quad_t world(0x123456, 10, &points[0], &points[1], &points[2], &points[3]);
 		world.motion_world = true;
 		model1::quad_t car = world; car.motion_world = false;
-		auto picture = [&](double time, float camera_x) {
+		auto picture = [&](double time, float camera_x, float camera_z = 0) {
 			m.gpu3d_begin(bitmap);
-			m.m_motion_camera = glm::mat4(1); m.m_motion_camera[3].x = camera_x;
+			m.m_motion_camera = glm::mat4(1);
+			m.m_motion_camera[3] = glm::vec4(camera_x, 0, camera_z, 1);
 			m.m_motion_camera_valid = true;
 			m.m_replaying = true; m.m_draw_time = time * 57.5;
 			for (int k = 0; k < 4; k++) {
 				auto &p = points[k];
 				p.x = ((k == 1 || k == 2) ? 2 : -2) + camera_x;
-				p.y = k >= 2 ? -2 : 2; p.z = k >= 2 ? 20 : 10;
-				p.s.x = int(p.fx = 50 + p.x / p.z * 100);
-				p.s.y = int(p.fy = 50 - p.y / p.z * 100);
+				p.y = k >= 2 ? -2 : 2; p.z = (k >= 2 ? 20 : 10) + camera_z;
+				view.project_point(&p);
 			}
 			m.m_quadind[0] = &world; m.m_quadind[1] = &car;
 			m.record_quads(&view, 2);
@@ -111,33 +110,54 @@ struct model1_video_test
 		m.set_motion_blur(0, true);
 		picture(1, 0);
 		assert(gpu.metadata.empty() && m.m_motion_polys.empty());
-		m.set_motion_blur(1, true);
+		m.set_motion_blur(1, true, 320);
 		picture(1.02, 0);
 		assert(gpu.metadata.empty());
 		picture(1.04, -1);
 		assert(gpu.metadata.size() == 2 && gpu.metadata[0].enabled && !gpu.metadata[1].enabled);
-		assert(std::abs(gpu.parameters.exposure - .25f) < 1e-6f);
+		assert(std::abs(gpu.parameters.strength - .025f) < 1e-6f);
 		assert(std::abs(gpu.parameters.radius - 1.25f) < 1e-6f);
 		for (int k = 0; k < 4; k++) {
-			const auto &p = gpu.metadata[0];
-			const float dx = p.previous[k][0] / p.previous[k][2] - p.screen[k][0];
-			assert(std::abs(dx - (k >= 2 ? 5 : 10)) < 1e-5f);
-			assert(std::abs(p.previous[k][1] / p.previous[k][2] - p.screen[k][1]) < 1e-5f);
+			assert(std::abs(gpu.metadata[0].inverse_z[k] - 1.0f / (k >= 2 ? 20 : 10)) < 1e-6f);
 		}
-		picture(1.04, -1);
+		m.set_motion_blur(1, true, 0);
+		picture(1.045, -1, -1);
+		assert(gpu.metadata.empty());
+		m.set_motion_blur(1, true, 160);
+		picture(1.05, -1, -1);
+		assert(gpu.metadata.size() == 2);
+		assert(std::abs(gpu.parameters.strength - .0125f) < 1e-6f);
+		m.set_motion_blur(2, true, 320);
+		picture(1.05, -1);
+		assert(gpu.metadata.empty());
+		double time = 1.05;
+		for (int hz : {30, 60, 120}) {
+			time += 1.0 / hz;
+			picture(time, -1);
+			assert(gpu.metadata.size() == 2);
+			assert(std::abs(gpu.parameters.strength - .05f) < 1e-6f);
+			assert(std::abs(gpu.parameters.radius - 2.5f) < 1e-6f);
+		}
+		view.viewx = 7; view.viewy = -3; view.ext = 11;
+		picture(1.12, -1.2f);
+		assert(gpu.metadata.empty());
+		picture(1.13, -1.3f);
+		assert(gpu.metadata.size() == 2);
+		assert(gpu.parameters.focus[0] == 68 && gpu.parameters.focus[1] == 53);
+		picture(1.13, -1.3f);
 		assert(gpu.metadata.empty());
 		m.set_motion_blur(1, false);
 		assert(!m.m_motion_enabled && m.motion_blur_strength == 1);
-		m.set_motion_blur(1, true);
-		picture(1.06, -2);
+		m.set_motion_blur(1, true, 320);
+		picture(1.14, -2);
 		assert(gpu.metadata.empty());
 		gpu.target_result = false;
-		picture(1.08, -3);
+		picture(1.16, -3);
 		assert(m.m_motion_history.time < 0 && gpu.metadata.empty());
 		m.set_gpu3d_target(true); gpu.supported = false;
-		m.set_motion_blur(1, true);
+		m.set_motion_blur(1, true, 320);
 		assert(!m.m_motion_enabled && !m.motion_blur_status.empty());
-		puts("Motion blur: exposure, reprojection, protected geometry, Off, cuts and fallback passed");
+		puts("Motion blur: car-speed strength, frame-rate independence, depth metadata, protected geometry, Off, cuts and fallback passed");
 	}
 
 	static void motion_blur_rom(const char *dir, bool smooth)
@@ -158,7 +178,7 @@ struct model1_video_test
 			for (size_t c = 0; c < in.analog.size(); c++)
 				if (in.analog[c] >= 0) assert(m.set_analog_input(c, uint8_t(in.analog[c])));
 			for (size_t p = 0; p < in.pressed.size(); p++) m.m_inputs[p] = uint8_t(~in.pressed[p]);
-			m.set_motion_blur(1, m.work_ram()[0x1138] == 0x14);
+			m.set_motion_blur(1, m.work_ram()[0x1138] == 0x14, float(m.read32(0x400d14)));
 			m.set_drawing(frame >= 3800);
 			m.run_frame();
 			if (smooth && frame >= 3800) {

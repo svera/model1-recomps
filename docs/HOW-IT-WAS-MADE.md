@@ -44,7 +44,7 @@ The three release variants were also built locally and their signatures and
 16 KB alignment checked using the local release key; this does not verify the
 values of the GitHub secrets or a published-release workflow run.
 
-## Virtua Racing camera-motion blur
+## Virtua Racing radial speed blur
 
 The experimental **Display > Quality > Motion blur** setting is VR-only and
 defaults to Off (`motion_blur = off|low|medium` in settings.ini). It requires the
@@ -52,23 +52,46 @@ desktop solo cabinet host, shared SDL GPU targets and GPU composition. Countdown
 attract, replays, free camera, look-back, LAN, split-screen and Live Monitor bypass it while
 retaining the selection. The menu reports the bypass reason.
 
+Blur strength comes directly from the player car's integer km/h telemetry at
+`0x400d14`, not camera displacement or elapsed render time. Speed ramps linearly
+from zero to full strength at 320 km/h and is clamped above that. Low gathers over
+2.5% of the pixel's distance to the projection centre at full speed; Medium uses
+5%. Stopping produces no blur, and 30/60/120 FPS use the same spatial strength.
+Camera turns and sideways movement do not change the radial direction.
+
 The painter-order owner buffer identifies the final visible polygon; the existing
 shadow-order buffer is not geometric depth. An optional parallel polygon buffer
-instead carries projected vertices, reciprocal camera-space depth and the previous
-camera's homogeneous screen coordinates. Static-world and trackside owners opt in
+instead carries projected vertices, reciprocal camera-space depth and an
+eligibility flag (52 bytes per polygon). Static-world and trackside owners opt in
 through VR's video traits. Cars and pit crew, HUD viewports, foreground objects,
-direct overlays and moire faces do not. Interpolated pictures use the raw camera
-that actually transforms the world, not the filtered camera turn used for cars.
-The noninterpolated path captures the list's own camera too.
+direct overlays and moire faces do not. The raw interpolated or noninterpolated
+camera is retained only for continuity checks, not blur strength or direction.
 
 The SDL GPU target pass can write current 3D colour into a float4 storage buffer.
-A separate compute pass reconstructs perspective-correct camera motion at each
-covered world pixel and gathers up to eight trailing taps from that same picture.
-No previous-frame colours are accumulated. Protected/uncovered pixels are copied
-unchanged; taps stop at protected coverage or a 10% geometric-depth discontinuity.
-Motion under half a pixel is left alone. Large/invalid projections are rejected,
-and the gather radius is capped at 1.25% of render width. Low exposes a quarter of
-the rendered-picture interval, Medium a half, both capped at 1/60 second.
+A separate compute pass reconstructs geometric depth at each covered world pixel
+and gathers up to sixteen taps toward the projection centre from that same picture.
+No previous-frame colours are accumulated. Protected/uncovered destination pixels
+are copied unchanged. Taps stop at protected coverage or geometry more than 10%
+nearer than the destination, but may sample farther scenery. Uncovered taps reduce
+the 3D silhouette's opacity to reveal the unchanged sky underneath; RGB is kept
+unpremultiplied for the compositor's inverse-alpha blend. Rejecting all depth
+discontinuities and uncovered taps would leave flat-coloured scenery silhouettes
+sharp even though the road markings blur.
+Trails under half a pixel are left alone. The gather radius is capped at 1.25% of
+render width for Low and 2.5% for Medium.
+
+An intentional centre falloff keeps the vanishing region clearer even during
+camera turns. The focus is the main world's projected optical centre, including
+viewport offsets and render scale. The shader measures elliptical screen-space
+distance from that focus, with zero blur inside 10% of the half-screen extent
+and full strength from 90%, smoothly interpolated between. This weight is applied
+after the radius cap so saturated motion still has a centre-to-edge gradient.
+It changes strength only, retaining the radial directions.
+
+Geometric depth adds a separate distance falloff after the radius cap: full
+strength through 64 camera-space units, smoothly reducing to 20% at 512 units
+and beyond. Near roadside objects retain their stronger trails, while distant
+scenery receives less blur even if its raw motion would saturate the radius.
 
 The result occupies the usual 3D target, before sky/HUD composition, edge AA,
 supersampling resolve and display colour/filter processing. No compositor shader
@@ -81,13 +104,16 @@ pause and eligibility changes reset history; failed GPU handoffs also reset it.
 Optional buffers are released on bypass and target resize; pipelines are created
 lazily. Shader/allocation failures log an error and disable blur for that renderer,
 preserving unblurred rendering. Off records no motion metadata and submits no blur
-passes. Early simulation handoff is disabled while the preference is selected,
-so eligibility and camera identity are never read from concurrently advancing RAM.
+passes; zero speed submits no blur pass and releases its optional buffers.
+Early simulation handoff is disabled while the preference is selected, so
+eligibility, speed and camera identity are never read from concurrently advancing RAM.
 
-This is camera-only blur, not object-velocity blur: animated scenery's own motion
-is ignored, and protected silhouettes can shorten a gather. It adds GPU bandwidth
+This is stylized radial speed blur, not physical camera/object-velocity blur:
+animated scenery's own motion is ignored, and protected silhouettes can shorten a
+gather. It adds GPU bandwidth
 and sampling work and is not supported by the CPU or legacy Metal backend.
-Nonvisual motion tests cover timing, reprojection, ownership, reset and fallback;
+Nonvisual motion tests cover speed scaling, frame-rate independence, depth
+metadata, ownership, reset and fallback;
 real-ROM tests exercise both arcade and smooth metadata, and GPU tests submit both
 ordinary and ray-traced motion passes. Appearance is checked manually, not through
 automated screenshot comparisons.

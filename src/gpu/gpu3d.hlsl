@@ -678,14 +678,16 @@ ByteAddressBuffer colours : register(t0, space0);
 ByteAddressBuffer owners : register(t1, space0);
 ByteAddressBuffer motion : register(t2, space0);
 [[vk::image_format("rgba8")]] RWTexture2D<unorm float4> target : register(u0, space1);
-cbuffer k : register(b0, space2) { uint width; uint height; float exposure; float radius; };
+cbuffer k : register(b0, space2) {
+	uint width; uint height; float strength; float radius; float2 focus;
+};
 
-bool motion_at(uint index, float2 pixel, out float2 previous, out float depth)
+bool motion_depth(uint index, float2 pixel, out float depth)
 {
-	previous = pixel; depth = 0;
+	depth = 0;
 	if (!index) return false;
-	const uint base = (index - 1u) * 100u;
-	if (!motion.Load(base + 96u)) return false;
+	const uint base = (index - 1u) * 52u;
+	if (!motion.Load(base + 48u)) return false;
 	[unroll] for (uint face = 0; face < 2; face++) {
 		const uint a = 0, b = face + 1u, c = face + 2u;
 		const float2 sa = asfloat(motion.Load2(base + a * 8u));
@@ -703,13 +705,9 @@ bool motion_at(uint index, float2 pixel, out float2 previous, out float depth)
 			asfloat(motion.Load(base + 32u + b * 4u)),
 			asfloat(motion.Load(base + 32u + c * 4u)));
 		const float inverse_z = weights.x + weights.y + weights.z;
-		const float3 old = weights.x * asfloat(motion.Load3(base + 48u + a * 12u)) +
-			weights.y * asfloat(motion.Load3(base + 48u + b * 12u)) +
-			weights.z * asfloat(motion.Load3(base + 48u + c * 12u));
-		if (inverse_z <= 0 || old.z <= 1e-6f || !all(isfinite(old))) return false;
-		previous = old.xy / old.z;
+		if (inverse_z <= 0 || !isfinite(inverse_z)) return false;
 		depth = 1.0f / inverse_z;
-		return all(isfinite(previous));
+		return isfinite(depth);
 	}
 	return false;
 }
@@ -721,28 +719,38 @@ void main(uint3 g : SV_DispatchThreadID)
 	const uint at = g.y * width + g.x;
 	const float4 original = asfloat(colours.Load4(at * 16u));
 	const float2 pixel = float2(g.xy) + 0.5f;
-	float2 previous; float depth;
-	if (original.a != 0 || !motion_at(LD(owners, at), pixel, previous, depth)) {
+	float depth;
+	if (original.a != 0 || !motion_depth(LD(owners, at), pixel, depth)) {
 		target[g.xy] = original;
 		return;
 	}
-	float2 velocity = (previous - pixel) * exposure;
+	float2 velocity = (focus - pixel) * strength;
 	const float distance = length(velocity);
-	if (!isfinite(distance) || distance > float(width) * 0.25f) { target[g.xy] = original; return; }
+	if (!isfinite(distance)) { target[g.xy] = original; return; }
 	velocity *= min(1.0f, radius / max(distance, 1e-6f));
+	// Apply after clamping so saturation cannot flatten the centre-to-edge gradient.
+	velocity *= smoothstep(0.1f, 0.9f, length(2.0f * (pixel - focus) / float2(width, height)));
+	velocity *= lerp(1.0f, 0.2f, smoothstep(64.0f, 512.0f, depth));
 	if (length(velocity) < 0.5f) { target[g.xy] = original; return; }
 	float4 sum = original;
 	float count = 1;
-	[unroll] for (uint sample = 1; sample <= 8; sample++) {
-		const int2 p = int2(floor(pixel + velocity * (float(sample) / 8.0f)));
+	[unroll] for (uint sample = 1; sample <= 16; sample++) {
+		const int2 p = int2(floor(pixel + velocity * (float(sample) / 16.0f)));
 		if (any(p < 0) || p.x >= int(width) || p.y >= int(height)) break;
 		const uint offset = uint(p.y) * width + uint(p.x);
 		const float4 colour = asfloat(colours.Load4(offset * 16u));
-		float2 ignored; float sample_depth;
-		if (colour.a != 0 || !motion_at(LD(owners, offset), float2(p) + 0.5f, ignored, sample_depth) ||
-			abs(sample_depth - depth) > 0.1f * depth) break;
+		const uint owner = LD(owners, offset);
+		// Uncovered taps reveal the unchanged sky through the composited 3D silhouette.
+		if (!owner && colour.a == 1.0f) {
+			sum.a += 1.0f; count++;
+			continue;
+		}
+		float sample_depth;
+		if (colour.a != 0 || !motion_depth(owner, float2(p) + 0.5f, sample_depth) ||
+			sample_depth < 0.9f * depth) break;
 		sum += colour; count++;
 	}
-	target[g.xy] = sum / count;
+	// The compositor expects straight RGB with inverse alpha, not premultiplied colour.
+	target[g.xy] = float4(sum.rgb / (count - sum.a), sum.a / count);
 }
 #endif
