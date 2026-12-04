@@ -124,6 +124,10 @@ public:
 			if (it->second == "on" || it->second == "off") lod = it->second == "on";
 			else fprintf(stderr, "VR: invalid lod '%s'; expected on or off\n", it->second.c_str());
 		}
+		if (const auto it = settings.find("rival_cars"); it != settings.end()) {
+			if (it->second == "arcade" || it->second == "player") rival_player_model = it->second == "player";
+			else fprintf(stderr, "VR: invalid rival_cars '%s'; expected arcade or player\n", it->second.c_str());
+		}
 		if (const auto it = settings.find("raytracing"); it != settings.end()) {
 			if (it->second == "off" || it->second == "half" || it->second == "full") {
 				raytrace = it->second != "off";
@@ -170,6 +174,7 @@ public:
 		if (ctx) {
 			set_extended_draw_distance(ctx->machine, extended);
 			set_lod(ctx->machine, lod);
+			set_player_model_rivals(ctx->machine, rival_player_model);
 			apply_raytrace(ctx->machine);
 		}
 	}
@@ -177,6 +182,7 @@ public:
 	settings_map shared_display_settings() const override
 	{
 		return {{"draw_distance", extended ? "extended" : "arcade"}, {"lod", lod ? "on" : "off"},
+			{"rival_cars", rival_player_model ? "player" : "arcade"},
 			{"raytracing", !raytrace.value_or(false) ? "off" : raytrace_half ? "half" : "full"}};
 	}
 
@@ -184,6 +190,7 @@ public:
 	{
 		fprintf(f, "draw_distance = %s\n", extended ? "extended" : "arcade");
 		fprintf(f, "lod = %s\n", lod ? "on" : "off");
+		fprintf(f, "rival_cars = %s\n", rival_player_model ? "player" : "arcade");
 		fprintf(f, "raytracing = %s\n", !raytrace.value_or(false) ? "off" : raytrace_half ? "half" : "full");
 		if (arcade_coin >= 0) fprintf(f, "arcade_coins = %d\n", arcade_coin);
 	}
@@ -199,6 +206,7 @@ public:
 		}
 		set_extended_draw_distance(context.machine, extended);
 		set_lod(context.machine, lod);
+		set_player_model_rivals(context.machine, rival_player_model);
 		if (!raytrace) raytrace = context.machine.rt_shadows_enabled() || context.machine.rt_reflections_enabled();
 		apply_raytrace(context.machine);
 	}
@@ -217,6 +225,13 @@ public:
 			[this](int d) {
 				lod = (int(lod) + d + 2) % 2;
 				set_lod(ctx->machine, lod);
+				ctx->settings_changed();
+			} },
+			{ "Rival cars", "Arcade uses the arcade's simpler rival car models. Player maps each rival's paint onto the player car's more detailed models by matching nearby body surfaces. Colour boundaries may differ. Player can lower performance.",
+			[this] { return rival_player_model ? "Player" : "Arcade"; },
+			[this](int d) {
+				rival_player_model = (int(rival_player_model) + d + 2) % 2;
+				set_player_model_rivals(ctx->machine, rival_player_model);
 				ctx->settings_changed();
 			} },
 			{ "Ray tracing", "Experimental shadows, reflections and local lighting. Half traces fewer rays with less detail. Uses the GPU when supported; the CPU fallback can be very slow.",
@@ -401,10 +416,12 @@ public:
 		clear_recording();
 		const bool current_extended = state->extended_draw_distance;
 		const bool current_lod = state->lod;
+		const bool current_rivals = state->player_model_rivals;
 		const bool current_standalone_color = state->standalone_car_color;
 		*state = *race_gameplay;
 		state->extended_draw_distance = current_extended;
 		state->lod = current_lod;
+		state->player_model_rivals = current_rivals;
 		state->standalone_car_color = current_standalone_color;
 		menu_wheel = {};
 		steering_frame.reset();
@@ -641,6 +658,7 @@ private:
 	host_context *ctx = nullptr;
 	bool extended = true;
 	bool lod = false;
+	bool rival_player_model = false;
 	std::optional<bool> raytrace;
 	bool raytrace_half = false;
 	bool default_blue_pending = false;

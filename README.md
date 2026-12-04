@@ -29,6 +29,9 @@ Every game includes:
 - **Display > Screen filter and colours > CRT colours / Brightness / Gamma:** adjust the picture's colours and tones without changing the menus. These require SDL's GPU renderer (Metal on macOS, Vulkan or Direct3D 12 elsewhere); unsupported renderers show “not with this renderer”. Defaults leave the original picture unchanged.
 - **Display > Quality > LOD:** Off (default) keeps the most detailed models at every distance; On restores
   the arcade's simpler distant models.
+- **Display > Quality > Rival cars (Virtua Racing):** Arcade (default) uses the arcade's simpler rival car
+  models; Player draws rivals with the player car's more detailed models, transferring rival paint
+  by matching nearby body surfaces. Colour boundaries may differ. Player can lower performance.
 - **Display > Quality > Draw distance:** Full (default) draws beyond the arcade's original limits; Arcade
   restores the original draw distance and pop-in.
 - **Display > Picture > Frame rate:** 30 FPS shows the arcade's original motion; 60 and 120 FPS use

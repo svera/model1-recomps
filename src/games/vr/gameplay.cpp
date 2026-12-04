@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <limits>
+#include <map>
 #include <utility>
 #include <glm/glm.hpp>
 
@@ -22,6 +24,118 @@ constexpr uint32_t SCENERY_READY_PC = 0xff7dc5;
 // later medium-course race starts from that. SEGA AGES Virtua Racing shows that race from the start.
 constexpr uint32_t CAR0_RANK = 0xe23;
 constexpr uint8_t CAR0_ATTRACT_RANK = 15;
+
+struct livery_face {
+	std::array<glm::vec3, 4> vertices;
+	glm::vec3 normal;
+	uint32_t texture;
+	bool painted;
+};
+
+std::vector<livery_face> livery_faces(model1 &machine, uint32_t descriptor)
+{
+	const auto &rom = machine.polygon_rom();
+	const size_t words = rom.size() / 4;
+	size_t at = machine.read32(descriptor);
+	uint32_t texture = machine.read32(descriptor + 4);
+	const auto invalid = [] {
+		fprintf(stderr, "VR rival paint: invalid or unterminated body geometry\n");
+		std::abort();
+	};
+	if (at > words || words - at < 6) invalid();
+	const auto point = [&](size_t offset) {
+		std::array<float, 3> value;
+		std::memcpy(value.data(), rom.data() + offset * 4, sizeof value);
+		if (!std::all_of(value.begin(), value.end(), [](float v) { return std::isfinite(v); })) invalid();
+		return glm::vec3(value[0], value[1], value[2]);
+	};
+	glm::vec3 old0 = point(at), old1 = point(at + 3);
+	std::vector<livery_face> faces;
+	for (at += 6; ; at += 10) {
+		if (at >= words) invalid();
+		uint32_t flags;
+		std::memcpy(&flags, rom.data() + at * 4, sizeof flags);
+		if (!(flags & 3)) break;
+		if (words - at < 10) invalid();
+		if (flags & 0x1000) texture++;
+		if (texture < 0x40000 || texture >= 0x100000) invalid();
+		const glm::vec3 p0 = point(at + 4), p1 = (flags & 3) == 2 ? p0 : point(at + 7);
+		const int link = (flags >> 8) & 3;
+		const uint16_t pen = machine.texture_word(texture - 0x40000) & 0x3ff;
+		glm::vec3 normal = point(at + 1);
+		const float length = glm::length(normal);
+		if (length > 0) normal /= length;
+		faces.push_back({{old1, old0, p0, p1}, normal, texture - 0x40000,
+			link != 0 && !(flags & 0x2000) && (car_paint(pen, 0xffff, true) || pen == 0x1e6)});
+		if (link == 0 || link == 2) old0 = p0, old1 = p1;
+		else if (link == 1) old1 = p0;
+		else old0 = p1;
+	}
+	return faces;
+}
+
+float surface_distance_squared(glm::vec3 point, glm::vec3 a, glm::vec3 b, glm::vec3 c)
+{
+	const glm::vec3 normal = glm::cross(b - a, c - a);
+	const float area = glm::dot(normal, normal);
+	const glm::vec3 projected = area > 0 ? point - normal * (glm::dot(point - a, normal) / area) : point;
+	if (area > 0 && glm::dot(glm::cross(b - a, projected - a), normal) >= 0 &&
+		glm::dot(glm::cross(c - b, projected - b), normal) >= 0 &&
+		glm::dot(glm::cross(a - c, projected - c), normal) >= 0) {
+		const glm::vec3 delta = point - projected;
+		return glm::dot(delta, delta);
+	}
+	float nearest = std::numeric_limits<float>::max();
+	for (const auto &[start, end] : std::array<std::pair<glm::vec3, glm::vec3>, 3>{{{a, b}, {b, c}, {c, a}}}) {
+		const glm::vec3 edge = end - start;
+		const float length = glm::dot(edge, edge);
+		const float t = length > 0 ? std::clamp(glm::dot(point - start, edge) / length, 0.0f, 1.0f) : 0;
+		const glm::vec3 delta = point - (start + t * edge);
+		nearest = std::min(nearest, glm::dot(delta, delta));
+	}
+	return nearest;
+}
+
+std::vector<uint32_t> map_rival_paint(model1 &machine, uint32_t source, uint32_t target)
+{
+	const auto original = livery_faces(machine, source), detailed = livery_faces(machine, target);
+	std::vector<uint32_t> mapping(detailed.size(), UINT32_MAX);
+	for (size_t i = 0; i < detailed.size(); i++) {
+		const auto &face = detailed[i];
+		const uint16_t pen = machine.texture_word(face.texture) & 0x3ff;
+		if (!face.painted || (pen != 0x1e6 && pen != 0x13 && pen != 0x1f)) continue;
+		const auto &vertices = face.vertices;
+		const glm::vec3 center = vertices[2] == vertices[3]
+			? (vertices[0] + vertices[1] + vertices[2]) / 3.0f
+			: (vertices[0] + vertices[1] + vertices[2] + vertices[3]) * 0.25f;
+		// Prefer a matching side of the body; fall back only when that orientation is absent.
+		for (bool oriented : {true, false}) {
+			float nearest = std::numeric_limits<float>::max();
+			for (const auto &candidate : original) {
+				if (!candidate.painted || (oriented && glm::dot(face.normal, candidate.normal) < 0.25f)) continue;
+				const auto &v = candidate.vertices;
+				const float distance = std::min(surface_distance_squared(center, v[0], v[1], v[2]),
+					surface_distance_squared(center, v[0], v[2], v[3]));
+				if (distance < nearest) {
+					nearest = distance;
+					mapping[i] = candidate.texture;
+				}
+			}
+			if (mapping[i] != UINT32_MAX) break;
+		}
+		if (mapping[i] == UINT32_MAX) {
+			fprintf(stderr, "VR rival paint: no painted surface for player face %zu\n", i);
+			std::abort();
+		}
+	}
+	return mapping;
+}
+
+struct rival_paint_mapping {
+	uint32_t owner = 0, polygon = 0;
+	std::shared_ptr<const std::vector<uint32_t>> faces;
+	std::map<std::pair<uint32_t, uint32_t>, std::shared_ptr<const std::vector<uint32_t>>> cache;
+};
 
 std::array<float, 12> record_pose(model1 &machine, uint32_t record, const std::array<int, 3> &angles,
 	float height, float local_height)
@@ -348,6 +462,8 @@ gameplay_callbacks create_gameplay(model1 &machine)
 {
 	gameplay_callbacks callbacks;
 	auto state = std::make_shared<gameplay_state>();
+	// object_model and object run consecutively for each submitted model.
+	auto rival_paint = std::make_shared<rival_paint_mapping>();
 	callbacks.state = state;
 	callbacks.tile_cache = [](int, bool) { return tile_cache_policy::revision; };
 	callbacks.reset = [&machine, state] {
@@ -493,6 +609,41 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		texture = machine.read32(body + 4);
 		size = 0;
 	};
+	callbacks.object_model = [&machine, state, rival_paint](uint32_t owner, uint32_t &texture, uint32_t &polygon, uint32_t &size) {
+		rival_paint->owner = 0;
+		if (!state->player_model_rivals || owner < 0x400d00 || owner > 0x403280 ||
+			(owner - 0x400d00) % 0x280 || owner == machine.read32(0x501320)) return;
+		const auto descriptor_at = [&](uint32_t slot) {
+			const uint32_t descriptor = machine.read32(slot);
+			return descriptor >= 0x200000 && descriptor <= 0x2ffff8 ? descriptor : 0u;
+		};
+		// Livery 5 keeps its paint pens distinct from the chassis.
+		for (int row = 1; row < 16; row++)
+			for (const auto &[rival, player] : std::array<std::pair<uint32_t, uint32_t>, 3>{ {
+				{ 0, 4 }, { 4, 4 }, { 12, 12 }
+			} }) {
+				const uint32_t from = descriptor_at(0xfcd395 + row * 32 + rival);
+				if (!from || machine.read32(from) != polygon) continue;
+				const uint32_t to = descriptor_at(0xfcd195 + 5 * 32 + player);
+				const uint32_t body = descriptor_at(0xfcd395 + row * 32 + 4);
+				if (!to || !body) {
+					fprintf(stderr, "VR rival paint: invalid body descriptor in row %d\n", row);
+					std::abort();
+				}
+				const auto key = std::pair{body, to};
+				auto found = rival_paint->cache.find(key);
+				if (found == rival_paint->cache.end())
+					found = rival_paint->cache.emplace(key,
+						std::make_shared<const std::vector<uint32_t>>(map_rival_paint(machine, body, to))).first;
+				polygon = machine.read32(to);
+				texture = machine.read32(to + 4);
+				size = 0;
+				rival_paint->owner = owner;
+				rival_paint->polygon = polygon;
+				rival_paint->faces = found->second;
+				return;
+			}
+	};
 	callbacks.copro_result = [state](uint32_t pc, uint32_t value) {
 		return std::bit_cast<uint32_t>(lod_distance(state->lod, pc, std::bit_cast<float>(value)));
 	};
@@ -537,8 +688,17 @@ gameplay_callbacks create_gameplay(model1 &machine)
 			return value ^ 0x8000;
 		return value;
 	};
-	callbacks.object = [&machine, state](uint32_t owner, uint32_t, uint32_t polygon, uint32_t size, const float *data) {
+	callbacks.object = [&machine, state, rival_paint](uint32_t owner, uint32_t, uint32_t polygon, uint32_t size, const float *data) {
 		object_effects effect = video_effects(machine, owner, polygon, data);
+		if (state->player_model_rivals && owner && owner == rival_paint->owner && polygon == rival_paint->polygon) {
+			effect.surface = [&machine, mapping = rival_paint->faces, surface = std::move(effect.surface)](
+				int face, uint32_t flags, const std::array<float, 3> &normal, bool collect, surface_effects &result) {
+				if (face >= 0 && size_t(face) < mapping->size() && (*mapping)[face] != UINT32_MAX)
+					result.material = uint16_t((result.material & 0xfc00) |
+						(machine.texture_word((*mapping)[face]) & 0x3ff));
+				if (surface) surface(face, flags, normal, collect, result);
+			};
+		}
 		// Full draws collidable props from saved poses throughout, not just outside the mask.
 		// Arcade calls have a nonzero face limit; renderer-only copies walk to the terminator.
 		if (state->extended_draw_distance && size && owner >= 0x407900 && owner < 0x410000) {
@@ -657,6 +817,11 @@ void set_lod(model1 &machine, bool enabled)
 	std::static_pointer_cast<gameplay_state>(machine.game_state())->lod = enabled;
 }
 
+void set_player_model_rivals(model1 &machine, bool enabled)
+{
+	std::static_pointer_cast<gameplay_state>(machine.game_state())->player_model_rivals = enabled;
+}
+
 float lod_distance(bool enabled, uint32_t caller, float distance)
 {
 	// Only the two render-only car detail tests, never collision/proximity queries.
@@ -761,6 +926,7 @@ std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t recor
 		m.rotate_z(angle(0x2e));
 		m.scale(2);
 		draw(m, machine.read32(record + 0x18), 0);
+		objects.back().light = std::array<float, 3>{0, 0, 1};
 		break;
 	}
 	case 0xffd76b: {   // ride (FFD7D7): its arm swings from a table, stepped before the draw

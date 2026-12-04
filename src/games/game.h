@@ -197,6 +197,8 @@ struct gameplay_callbacks
 	std::function<bool(const std::vector<uint8_t> &)> load_render_state;
 	// Look-back model replacement: owner, mutable texture, polygon and face limit. No display-list writes.
 	std::function<void(uint32_t, uint32_t &, uint32_t &, uint32_t &)> rear_view_model;
+	// Renderer-only model replacement: owner, mutable texture, polygon and face limit.
+	std::function<void(uint32_t, uint32_t &, uint32_t &, uint32_t &)> object_model;
 	// Owner is the recorded RAM record, 1 for the static world, or 0 when unknown.
 	std::function<object_effects(uint32_t, uint32_t, uint32_t, uint32_t, const float *)> object;
 	// Diagnostic outlines instead of filled polygons; nullopt omits an object.
