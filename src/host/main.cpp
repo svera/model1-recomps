@@ -4289,6 +4289,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				return 1;
 			}
 			if (!complete_ahead()) return 1;
+			wait_for_gpu_when_unseen(renderer, window);
 			display_trace.log("SDL_RenderPresent returned", window);
 			if (p == 0) display_trace.presented();
 			if (p == 0) ++fps_presents;
@@ -7431,6 +7432,7 @@ int main(int argc, char **argv)
 		}
 		if (!presented)
 			fprintf(stderr, "display: SDL_RenderPresent failed: %s\n", SDL_GetError());
+		wait_for_gpu_when_unseen(ren, win);
 		display_trace.log("SDL_RenderPresent returned", win);
 		display_trace.presented();
 		{   // (VF3's pace log: a pass over 1.5 refreshes, by what it ran)
