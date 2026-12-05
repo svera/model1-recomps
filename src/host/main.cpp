@@ -3027,6 +3027,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		cabinets[joined_player]->game->sync_shared_settings(cabinets[0]->machine);
 		cabinets[joined_player]->config.ctl[0] = bindings[joined_player];
 		cabinets[joined_player]->display = cabinets[0]->display;
+		// The compositor on the shared renderer, as the Live Monitor on a shared display has it. Without it the joined
+		// cabinet's 3D took a GPU device of its own, and the GPU renderer crashed in the driver when that device was
+		// destroyed (player 2 removed, or the program closed).
+		if (!setup_composition(*cabinets[joined_player])) return false;
 		if (!configure_3d(*cabinets[joined_player], cabinets[joined_player]->config.renderer3d)) return false;
 		if (cabinet_count == 4 && cabinets[0]->config.live_monitor) {
 			cabinets[0]->config.live_monitor = 0;
