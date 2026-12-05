@@ -6770,6 +6770,25 @@ struct model1_video_test
 		assert(pixels.pix(100, 400 + 2 * ext) == 0x00ff0000);
 		assert(pixels.pix(100, ext + 400) == KEY);
 
+		// Two groups on one row: the first moves right onto the second's place. The second clears its place before
+		// it moves, and that must not erase the first group's moved pixels.
+		{
+			bitmap_rgb32 pair;
+			pair.allocate(model1::SCREEN_W + 2 * ext, model1::SCREEN_H);
+			pair.fill(KEY);
+			const int second = 376, first = (second - ext) / 8 * 8;
+			assert(first > model1::SCREEN_W / 2 && second - first >= 24 && first + ext + 7 >= second);
+			for (int x = 0; x < 8; x++) {
+				pair.pix(100, ext + first + x) = 0x000000ff;
+				pair.pix(100, ext + second + x) = 0x0000ff00;
+			}
+			m.pin_hud_tiles(pair, 1);
+			for (int x = 0; x < 8; x++) {
+				assert(pair.pix(100, 2 * ext + first + x) == 0x000000ff);
+				assert(pair.pix(100, 2 * ext + second + x) == 0x0000ff00);
+			}
+		}
+
 		bitmap_rgb32 untouched;
 		untouched.allocate(model1::SCREEN_W + 2 * ext, model1::SCREEN_H);
 		untouched.fill(KEY);
