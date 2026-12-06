@@ -3017,6 +3017,14 @@ as a presentation-only image in the top layer's place (the recorded HUD stays
 hidden), pinned to the left edge in widescreen like the monitor's HUD. Nothing is
 written to tile RAM. The replay label then names only the view (Helicopter or
 Trackside).
+Replay overlay groups use the output screen's edge offsets independently of the
+recorded game's HUD phase and narrow/wide state. Previously the live HUD's
+phase-dependent pinning gate could move both the caption and car panel back into
+the central 4:3 area during replay. Live HUD gating remains unchanged. The
+nonvisual replay-scene regression requires the overlay layout cache to remain
+stable across those recorded-state changes at 4:3, 16:9 and 21:9.
+A 21:9 Car 9 fixture in a phase where live HUD pinning is disabled was manually
+inspected with the caption at the left edge and the car panel at the right.
 The monitor's car panel is added the same way. FF54C0 redraws it every frame
 from its followed car's record (5E of the camera at 501378). The color name is
 FD49A1[B6], a ROM tile image at row 31, column 44, over a blank 12×3 field. FF8F88
@@ -3229,6 +3237,16 @@ spin at +B4, suspension tilt at +E5/+E9, and detached-wheel flags. It uses the
 original front/rear left/right wheel descriptors, applies steering only to the
 front pair and the arcade's 1.2x rear-wheel width on the undamaged path, and skips
 a wheel already present in the selected render history, including extra objects.
+For this followed rival only, the original combined wheel model selected from
+FF13B9 is suppressed during rendering; retaining it alongside the four detailed
+assemblies drew a second, displaced set. This applies equally to arcade-listed
+and supplemented cars. Other rivals, Arcade-model replay and the recorded
+player's captured wheels retain their existing behavior. ROM-backed native and
+interpreter tests count exactly one wheel set for every followed rival in chase,
+cockpit and trackside views at three fractions with smooth motion on and off,
+and require unselected rivals' wheel sets to remain intact.
+A Car 9 first-corner trackside fixture was also manually inspected: it shows one
+four-wheel set, with no displaced duplicate assemblies.
 The detailed replacement body does not include rear wheels; these must be added
 alongside the front pair. No simulation calls, RAM writes or additional recorded
 scene fields are involved.

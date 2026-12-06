@@ -823,9 +823,18 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		}
 		return false;
 	};
-	callbacks.replay_camera_model = [&machine](uint32_t owner, uint32_t &texture, uint32_t &polygon, uint32_t &size) {
+	callbacks.replay_camera_model = [&machine, state](uint32_t owner, uint32_t &texture, uint32_t &polygon, uint32_t &size) {
 		const auto &camera = machine.replay_camera_override();
-		if (!camera || owner < 0x400d00 || owner > 0x403280 || owner != machine.read32(0x501320)) return true;
+		if (!camera || owner < 0x400d00 || owner > 0x403280) return true;
+		if (owner != machine.read32(0x501320)) {
+			if (!state->player_model_rivals || camera->owner != owner || !machine.replay_camera_available()) return true;
+			// The followed Player-model rival uses separate detailed wheels, not FF13B9's combined set.
+			for (uint32_t i = 0; i < 8; ++i) {
+				const uint32_t descriptor = rom_word(machine, 0xff13b9 + i * 4, 4);
+				if (polygon == rom_word(machine, descriptor, 8)) return false;
+			}
+			return true;
+		}
 		const uint32_t nose = machine.read32(owner + 0xa2), body = machine.read32(owner + 0x18);
 		if (nose < 0x200000 || nose > 0x2ffff8 || body < 0x200000 || body > 0x2ffff8) {
 			fprintf(stderr, "VR replay camera: invalid player model descriptors\n");

@@ -1491,12 +1491,16 @@ bool model1::rebuild_hud_bands(layer_cache &c, uint64_t bands)
 }
 #endif
 
-float model1::hud_edge_offset(float left, float right) const
+float model1::screen_edge_offset(float left, float right) const
 {
-	if (!hud_edge_pinning_active()) return 0;
 	if (right < SCREEN_W / 2.0f - 32) return -float(m_ext);
 	if (left > SCREEN_W / 2.0f + 32) return float(m_ext);
 	return 0;
+}
+
+float model1::hud_edge_offset(float left, float right) const
+{
+	return hud_edge_pinning_active() ? screen_edge_offset(left, right) : 0;
 }
 
 float model1::hud_view_offset(float x, float y, bool viewport) const
@@ -1652,7 +1656,7 @@ bool model1::replay_overlay_image(bitmap_rgb32 &out, uint64_t &key, uint64_t &ge
 	// (left) and car panel (right).
 	std::vector<int> offsets;
 	for (const auto &t : tiles)
-		offsets.push_back(int(hud_edge_offset(float(t.col * 8), float((t.col + t.w) * 8 - 1))));
+		offsets.push_back(int(screen_edge_offset(float(t.col * 8), float((t.col + t.w) * 8 - 1))));
 	const int tw = SCREEN_W + 2 * m_ext;
 	uint64_t k = 0x7265706c61790000ull;   // (apart from parts_composite's keys for the same image)
 	auto mix = [&](uint64_t v) { k = (k ^ v) * 1099511628211ull; };

@@ -861,6 +861,7 @@ private:
 	hud_plan m_hud_plan;
 	bool rebuild_hud_bands(layer_cache &c, uint64_t bands);
 #endif
+	float screen_edge_offset(float left, float right) const;
 	float hud_edge_offset(float left, float right) const;
 	float hud_view_offset(float x, float y, bool viewport = false) const;
 	void pin_hud_point(point_t *point, float offset) const;

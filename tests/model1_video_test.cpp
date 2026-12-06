@@ -507,6 +507,40 @@ struct model1_video_test
 		}
 	}
 
+	static void replay_overlay_layout()
+	{
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		regions.replay_presentation = true;
+		model1 replay(std::move(regions));
+		replay.m_gameplay.replay_overlay = [] {
+			return std::vector<game::replay_tiles>{
+				{7, 9, 4, 1, {0x8046, 0x8052, 0x804f, 0x804d}},
+				{4, 11, 13, 2, std::vector<uint16_t>(26, 0x8048)},
+				{44, 31, 12, 3, std::vector<uint16_t>(36, 0x8039)}
+			};
+		};
+		bitmap_rgb32 overlay;
+		uint64_t key = 0, gen = 0;
+		for (float aspect : {4.0f / 3, 16.0f / 9, 21.0f / 9}) {
+			replay.set_aspect(aspect);
+			replay.m_wide_frame = true;
+			replay.write8(0x501138, 0x14);
+			assert(replay.replay_overlay_image(overlay, key, gen));
+			const auto pinned_key = key, pinned_gen = gen;
+			for (bool wide : {false, true})
+				for (uint8_t phase : {0x10, 0x13, 0x14, 0x18, 0x1c}) {
+					replay.m_wide_frame = wide;
+					replay.write8(0x501138, phase);
+					const auto hash = input_replay::ram_hash(replay);
+					assert(replay.replay_overlay_image(overlay, key, gen));
+					assert(key == pinned_key && gen == pinned_gen);
+					assert(input_replay::ram_hash(replay) == hash);
+				}
+		}
+		puts("Replay overlay: caption and car-panel layout independent of recorded HUD phase, immutable RAM");
+	}
+
 	static void replay_camera_world_rotation()
 	{
 		model1::regions regions{};
@@ -8589,6 +8623,7 @@ struct model1_video_test
 int main(int argc, char **argv)
 {
 	if (argc == 2 && std::string(argv[1]) == "--replay-scenes") {
+		model1_video_test::replay_overlay_layout();
 		model1_video_test::replay_camera_world_rotation();
 		model1_video_test::replay_scenes();
 		puts("Replay scenes: immutable geometry, textures, tiles, palettes and lights; shared storage and independent render settings passed");
