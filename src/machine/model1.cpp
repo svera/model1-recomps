@@ -1385,6 +1385,7 @@ void model1::pin_hud_tiles(bitmap_rgb32 &pixels, int layer, hud_plan *plan) cons
 				occupied[cy * COLS + cx] = check_occupied(cx, cy);
 	std::vector<uint32_t> source;
 	std::vector<int> reusable_group;
+	std::vector<std::pair<int, int>> moved;   // (cell, offset) of each part of a moved group
 	const int first_y = first_row * 8;
 	for (int cell = first_row * COLS; cell < COLS * ROWS; cell++) {
 		if (!occupied[cell]) continue;
@@ -1410,10 +1411,8 @@ void model1::pin_hud_tiles(bitmap_rgb32 &pixels, int layer, hud_plan *plan) cons
 		}
 		const int offset = int(hud_edge_offset(left, right));
 		if (!offset) continue;
-		if (plan) {
+		if (plan)
 			for (int part : group) plan->moves[part / COLS].push_back({(part % COLS) * 8, offset, true});
-			for (int part : group) plan->moves[part / COLS].push_back({(part % COLS) * 8, offset, false});
-		}
 		// Freeze the source before the first move; later groups can overlap moved pixels.
 		if (source.empty()) {
 			source.reserve(size_t(SCREEN_H - first_y) * SCREEN_W);
@@ -1428,13 +1427,18 @@ void model1::pin_hud_tiles(bitmap_rgb32 &pixels, int layer, hud_plan *plan) cons
 					const uint32_t value = source[size_t(y - first_y) * SCREEN_W + x];
 					if (value != KEY) pixels.pix(y, m_ext + x) = KEY;
 				}
-		for (int part : group)
-			for (int y = (part / COLS) * 8; y < (part / COLS + 1) * 8; y++)
-				for (int x = (part % COLS) * 8; x < (part % COLS + 1) * 8; x++) {
-					const uint32_t value = source[size_t(y - first_y) * SCREEN_W + x];
-					if (value != KEY) pixels.pix(y, m_ext + x + offset) = value;
-				}
+		for (int part : group) moved.push_back({ part, offset });
 	}
+	// Draw the moved groups only after every group cleared its place: a group that clears its place after an earlier
+	// group moved onto it would erase that group's pixels.
+	if (plan)
+		for (const auto &[part, offset] : moved) plan->moves[part / COLS].push_back({(part % COLS) * 8, offset, false});
+	for (const auto &[part, offset] : moved)
+		for (int y = (part / COLS) * 8; y < (part / COLS + 1) * 8; y++)
+			for (int x = (part % COLS) * 8; x < (part % COLS + 1) * 8; x++) {
+				const uint32_t value = source[size_t(y - first_y) * SCREEN_W + x];
+				if (value != KEY) pixels.pix(y, m_ext + x + offset) = value;
+			}
 }
 
 #if defined(__ANDROID__) || defined(__APPLE__)
