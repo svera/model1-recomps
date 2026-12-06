@@ -1097,6 +1097,9 @@ struct local_display
 	crt::Colours crt_paint;
 	bool icon_set = false;
 	bool renderer_vulkan = false;
+	// A cabinet set up its compositor on this renderer. Then the textures and GPU handles of that cabinet (and the
+	// glass and CRT textures above) belong to the renderer, so a cabinet that joins the display must keep it.
+	bool compositor_set_up = false;
 	int vsync = 0;
 	std::array<SDL_Texture *, 5> glass{};
 	std::array<int, 5> glass_w{}, glass_h{}, glass_kind{};
@@ -1137,6 +1140,7 @@ struct local_cabinet
 	input_service_state service;
 	bool settings_dirty = false;
 	bool gpu_enabled = false, gpu_shared = false, compose_enabled = false, composed = false;
+	bool display_guest = false;  // set up on a display that another cabinet set up first
 	bool gpu_crashed = false, gpu_retry_pending = false, gpu_marker_owned = false;
 #ifdef __ANDROID__
 	bool arcade_picture_pending = false;
@@ -1541,7 +1545,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		else fprintf(stderr, "two cabinets: cabinet %d vsync %d\n", p + 1, vsync);
 	}
 	auto setup_composition = [&](local_cabinet &c) {
+		c.display_guest = c.display->compositor_set_up;
 		auto check = [&] {
+			// testing: M1_TEST_FAIL_COMPOSE, the compositor of a cabinet that joins a display fails
+			if (c.display_guest && getenv("M1_TEST_FAIL_COMPOSE")) return false;
 			if (getenv("M1_CPU_2D") || !c.compose.init(c.display->renderer)) return false;
 			std::string why;
 			if (c.compose.self_check(why)) return true;
@@ -1551,8 +1558,15 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			return false;
 		};
 		c.compose_enabled = check();
+		if (!c.compose_enabled && c.display_guest) {
+			// Never replace a renderer that another cabinet uses: its resources would go with it.
+			c.compose.release();
+			if (!getenv("M1_CPU_2D"))
+				fprintf(stderr, "two cabinets: the compositor failed on a shared display; the joining cabinet keeps "
+					"its renderer and draws on the CPU\n");
+		}
 #if M1_GPU3D_SDL
-		if (!c.compose_enabled && c.display->renderer_vulkan &&
+		if (!c.compose_enabled && !c.display_guest && c.display->renderer_vulkan &&
 			!getenv("SDL_GPU_DRIVER") && !getenv("M1_CPU_2D")) {
 			c.compose.release();
 			SDL_DestroyRenderer(c.display->renderer);
@@ -1564,7 +1578,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			if (c.display->renderer) SDL_SetRenderVSync(c.display->renderer, c.display->vsync);
 			c.compose_enabled = c.display->renderer && check();
 		}
-		if (!c.compose_enabled && c.display->renderer && SDL_GetRendererName(c.display->renderer) &&
+		if (!c.compose_enabled && !c.display_guest && c.display->renderer && SDL_GetRendererName(c.display->renderer) &&
 			!strcmp(SDL_GetRendererName(c.display->renderer), "gpu") && !getenv("M1_CPU_2D")) {
 			c.compose.release();
 			SDL_DestroyRenderer(c.display->renderer);
@@ -1584,6 +1598,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		} else if (getenv("M1_CPU_2D"))
 			fprintf(stderr, "two cabinets: pictures drawn on the CPU (M1_CPU_2D)\n");
 		else fprintf(stderr, "two cabinets: pictures drawn on the CPU (renderer can't compose them)\n");
+		if (c.display->renderer) c.display->compositor_set_up = true;
 		return c.display->renderer != nullptr;
 	};
 	for (int p = 0; p < cabinet_count; p++)
@@ -1606,6 +1621,13 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		c.gpu_enabled = false;
 		c.gpu_shared = false;
 		if (!requested) { c.gpu_notice.clear(); return true; }
+		if (c.display_guest && !c.compose_enabled) {
+			// Without the compositor the 3D needs a GPU device of its own, and the GPU renderer crashed in the
+			// driver when that device was destroyed. On a shared display the 3D stays on the CPU.
+			c.gpu_notice.clear();
+			fprintf(stderr, "two cabinets: cabinet %s 3D renderer: CPU (shared display, no compositor)\n", c.dir.c_str());
+			return true;
+		}
 		if (c.gpu_retry_pending) return true;
 		if (!prepare_gpu(c)) return false;
 		if (c.gpu_crashed) return true;
@@ -3027,6 +3049,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		cabinets[joined_player]->game->sync_shared_settings(cabinets[0]->machine);
 		cabinets[joined_player]->config.ctl[0] = bindings[joined_player];
 		cabinets[joined_player]->display = cabinets[0]->display;
+		// The compositor on the shared renderer, as the Live Monitor on a shared display has it. Without it the joined
+		// cabinet's 3D took a GPU device of its own, and the GPU renderer crashed in the driver when that device was
+		// destroyed (player 2 removed, or the program closed).
+		if (!setup_composition(*cabinets[joined_player])) return false;
 		if (!configure_3d(*cabinets[joined_player], cabinets[joined_player]->config.renderer3d)) return false;
 		if (cabinet_count == 4 && cabinets[0]->config.live_monitor) {
 			cabinets[0]->config.live_monitor = 0;
