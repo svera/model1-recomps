@@ -109,11 +109,11 @@
 		}
 		#replay-elapsed {
 			left: 0dp;
-			text-align: left;
+			text-align: right;
 		}
 		#replay-duration {
 			right: 0dp;
-			text-align: right;
+			text-align: left;
 		}
 	</style>
 </head>
