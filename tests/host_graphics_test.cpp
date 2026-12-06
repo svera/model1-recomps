@@ -404,6 +404,76 @@ static void menu_checks(SDL_Window *window, SDL_Renderer *renderer)
 	assert(!overlay->IsVisible() && notice->GetNumChildren() == 0);
 }
 
+static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
+{
+	game_menu menu;
+	if (!menu.init(window, renderer, "assets")) {
+		fprintf(stderr, "Replay notice test: menu initialization failed\n");
+		return false;
+	}
+	auto *ctx = Rml::GetContext("menu");
+	assert(ctx);
+	auto *overlay = ctx->GetDocument(1);
+	auto *notice = overlay->GetElementById("notice");
+	auto *toast = overlay->GetElementById("toast");
+	assert(notice && toast);
+	assert(menu.set_notice("Paused", false, game_menu::notice_style::notification));
+	menu.render();
+	assert(notice->IsVisible() && notice->IsClassSet("notification"));
+	assert(notice->GetFirstChild()->GetInnerRML() == "Paused");
+	menu.open({"Settings", "", {}});
+	menu.render();
+	assert(!notice->IsVisible());
+	menu.close();
+	menu.render();
+	assert(notice->IsVisible());
+	race_replay::playback_clock clock(60);
+	const auto set_status = [&](const std::string &car) {
+		assert(menu.set_notice(race_replay::notice(clock, car), true, game_menu::notice_style::notification));
+		menu.render();
+		assert(overlay->IsVisible() && notice->IsVisible() && notice->IsClassSet("notification"));
+		assert(notice->GetNumChildren() == 1);
+		assert(notice->GetFirstChild()->GetInnerRML() == race_replay::notice(clock, car));
+	};
+	set_status("Player car");
+	SDL_Delay(4100);
+	menu.render();
+	assert(overlay->IsVisible() && notice->GetFirstChild()->GetInnerRML() == "Replay - Player car - 1x");
+	clock.change_speed(1, SDL_GetTicksNS());
+	set_status("Car 9");
+	menu.toast("Replay seek failed", 0.001);
+	menu.render();
+	SDL_Delay(5);
+	menu.render();
+	assert(toast->GetNumChildren() == 0 && notice->GetFirstChild()->GetInnerRML() == "Replay - Car 9 - 2x");
+	for (const char *message : {"Replay reached the beginning", "Replay reached the end"}) {
+		menu.toast(message, 0.05, game_menu::toast_side::left);
+		menu.render();
+		assert(toast->IsClassSet("left"));
+		assert(toast->GetNumChildren() == 1 && toast->GetFirstChild()->GetInnerRML() == message);
+		assert(notice->GetFirstChild()->GetInnerRML() == "Replay - Car 9 - 2x");
+		SDL_Delay(60);
+		menu.render();
+		assert(toast->GetNumChildren() == 0 && notice->IsVisible());
+		assert(!toast->IsClassSet("left"));
+	}
+	menu.toast("Replay seek failed", 0.05);
+	menu.render();
+	assert(!toast->IsClassSet("left"));
+	SDL_Delay(60);
+	menu.render();
+	menu.open({"Settings", "", {}});
+	menu.render();
+	assert(overlay->IsVisible() && notice->IsVisible());
+	menu.close();
+	menu.render();
+	assert(overlay->IsVisible() && notice->IsVisible());
+	assert(menu.set_notice(""));
+	menu.render();
+	assert(!overlay->IsVisible() && !notice->IsClassSet("notification"));
+	return true;
+}
+
 static bool replay_notice_pictures(SDL_Window *window, SDL_Renderer *renderer, const char *directory)
 {
 	game_menu menu;
@@ -413,19 +483,24 @@ static bool replay_notice_pictures(SDL_Window *window, SDL_Renderer *renderer, c
 	}
 	race_replay::playback_clock clock(16000000.0 / (656.0 * 424.0));
 	for (const auto &size : {SDL_Point{496, 384}, SDL_Point{1280, 720}})
-		for (int state = 0; state < 3; ++state) {
-			const std::string target = state == 1 ? "Car 16 unavailable - recorded view" :
-				"Car 2 (external)";
+		for (int state = 0; state < 5; ++state) {
+			clock.start(SDL_GetTicksNS());
+			if (state == 2) clock.change_speed(1, SDL_GetTicksNS());
+			const std::string target = state == 1 ? "Car 16 unavailable" : "Car 2";
+			const bool paused = state == 4;
 			const auto path = std::filesystem::path(directory) /
 				("replay-notice-" + std::to_string(size.x) + "-" + std::to_string(state) + ".png");
 			if (std::filesystem::exists(path) || !SDL_SetWindowSize(window, size.x, size.y) ||
 				!SDL_SetRenderDrawColor(renderer, 40, 40, 40, 255) || !SDL_RenderClear(renderer) ||
-				!menu.set_notice(race_replay::notice(false, clock, true, state == 2, target), true)) {
+				!menu.set_notice(paused ? "Paused" : race_replay::notice(clock, target), !paused,
+					game_menu::notice_style::notification)) {
 				fprintf(stderr, "Replay notice export: could not prepare %s\n", path.string().c_str());
 				return false;
 			}
 			if (state == 2) menu.open({"Settings", "", {{"Resume", "", {}, {}, [&] { menu.close(); }}}});
 			else menu.close();
+			menu.toast(state == 1 ? "Replay reached the beginning" : state >= 2 && !paused ? "Replay reached the end" : "",
+				4, game_menu::toast_side::left);
 			menu.render();
 			auto surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>(
 				SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
@@ -449,20 +524,23 @@ static bool replay_notice_pictures(SDL_Window *window, SDL_Renderer *renderer, c
 
 int main(int argc, char **argv)
 {
-	if (argc > 1 && (argc != 3 || std::strcmp(argv[1], "--replay-notice-pictures"))) {
-		fprintf(stderr, "usage: host_graphics_test [--replay-notice-pictures output-directory]\n");
+	const bool notice_test = argc == 2 && !std::strcmp(argv[1], "--replay-notice-test");
+	if (argc > 1 && !notice_test && (argc != 3 || std::strcmp(argv[1], "--replay-notice-pictures"))) {
+		fprintf(stderr, "usage: host_graphics_test [--replay-notice-test | --replay-notice-pictures output-directory]\n");
 		return 2;
 	}
 	SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
 	assert(SDL_Init(SDL_INIT_VIDEO));
-	if (argc == 3) {
+	if (argc == 3 || notice_test) {
 		auto *window = SDL_CreateWindow("Replay notice manual inspection", 1280, 720, SDL_WINDOW_HIDDEN);
 		auto *renderer = window ? SDL_CreateRenderer(window, "software") : nullptr;
-		const bool saved = renderer && replay_notice_pictures(window, renderer, argv[2]);
+		const bool saved = renderer && (notice_test ? replay_notice_checks(window, renderer)
+			: replay_notice_pictures(window, renderer, argv[2]));
 		if (!renderer) fprintf(stderr, "Replay notice export: %s\n", SDL_GetError());
 		SDL_DestroyRenderer(renderer);
 		SDL_DestroyWindow(window);
 		SDL_Quit();
+		if (saved && notice_test) puts("Replay notification: persistent mode/car/speed text, menu visibility and transient-toast coexistence passed");
 		return saved ? 0 : 1;
 	}
 	split_screen_checks();

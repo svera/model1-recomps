@@ -21,13 +21,13 @@
 			font-effect: outline(3dp #0b1430);
 		}
 		/* a notice that comes and goes, at the bottom right (out of the menu's way and the HUD's) */
-		#toast {
+		#toast, #notice.notification {
 			position: absolute;
 			right: 24dp;
 			bottom: 40dp;
 			max-width: 560dp;
 		}
-		#toast span {
+		#toast span, #notice.notification span {
 			display: block;
 			padding: 8dp 20dp;
 			font-size: 22dp;
@@ -36,6 +36,8 @@
 			text-align: right;
 			color: #0b1430;
 			decorator: horizontal-gradient(#ffd23f #ff8f1f);
+			background-color: transparent;
+			border-top: 0dp;
 		}
 		#notice {
 			position: absolute;
@@ -52,6 +54,15 @@
 			color: #ffd23f;
 			background-color: #0b1430e6;
 			border-top: 2dp #ffd23f;
+		}
+		#notice.notification, #toast.left {
+			left: 24dp;
+			right: auto;
+			width: auto;
+			text-align: left;
+		}
+		#notice.notification span, #toast.left span {
+			text-align: left;
 		}
 	</style>
 </head>

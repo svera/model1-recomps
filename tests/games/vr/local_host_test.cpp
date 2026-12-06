@@ -895,15 +895,15 @@ static void replay_pad_layout()
 	// Nintendo labels: A is the east button.
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LABEL_A, false) == action::pause);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_LABEL_B, false) == action::end);
-	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_LABEL_X, false) == action::toggle_controls);
+	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_LABEL_X, false) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_LABEL_Y, false) == action::restart);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_LABEL_CROSS, false) == action::pause);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LABEL_CIRCLE, false) == action::end);
-	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_LABEL_SQUARE, false) == action::toggle_controls);
+	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_LABEL_SQUARE, false) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE, false) == action::restart);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::pause);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::end);
-	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::toggle_controls);
+	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::restart);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::slower);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::faster);
@@ -913,16 +913,40 @@ static void replay_pad_layout()
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::forward);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::previous_car);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::next_car);
-	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::pause_controls);
+	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::pause);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, true) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_MISC1, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::none);
 	race_replay::playback_clock clock(60);
-	const auto hidden = race_replay::notice(false, clock, false, false, "car", "");
-	assert(hidden.find("Controls") == std::string::npos);
-	assert(race_replay::notice(false, clock, false, false, "car", race_replay::CONTROLLER_CONTROLS).find("ZR") !=
-		std::string::npos);
+	assert(race_replay::notice(clock, "Player car") == "Replay - Player car - 1x");
+	clock.change_speed(1, 0);
+	clock.set_direction(-1, 0);
+	assert(race_replay::notice(clock, "Car 9") == "Replay - Car 9 - 2x");
 	puts("VR replay controller layout passed");
+}
+
+static void replay_boundary_notices()
+{
+	race_replay::boundary_notice boundary;
+	boundary.reset(0);
+	assert(!boundary.update(0, 100));
+	assert(!boundary.update(99, 100));
+	assert(std::string(boundary.update(100, 100)) == "Replay reached the end");
+	assert(!boundary.update(100, 100));
+	assert(!boundary.update(50, 100));
+	assert(std::string(boundary.update(0, 100)) == "Replay reached the beginning");
+	assert(!boundary.update(0, 100));
+	assert(!boundary.update(50, 100));
+	assert(std::string(boundary.update(0, 100)) == "Replay reached the beginning");
+	boundary.reset(100);
+	assert(!boundary.update(100, 100));
+	assert(!boundary.update(99, 100));
+	assert(std::string(boundary.update(100, 100)) == "Replay reached the end");
+	boundary.reset(0);
+	assert(!boundary.update(0, 0));
+	assert(std::string(boundary.update(1, 1)) == "Replay reached the end");
+	assert(std::string(boundary.update(0, 1)) == "Replay reached the beginning");
+	puts("VR replay boundary notifications: seek/restart/step transitions, no repeated or entry notices passed");
 }
 
 static void replay_checkpoint_retention()
@@ -1442,8 +1466,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 			const auto *rig = replay.replay_camera_rig(replay.read32(0x501320));
 			assert(rig);
 			const std::string caption = game::vr::broadcast_caption(replay, view == 5 ? rig->cut[5] : 0);
-			assert(!caption.empty() && game::vr::replay_target_label(replay) ==
-				std::string("Player car - ") + (view == 4 ? "Helicopter" : "Trackside"));
+			assert(!caption.empty() && game::vr::replay_target_label(replay) == "Player car");
 			const auto hash = input_replay::ram_hash(replay);
 			const auto tiles = game::vr::replay_caption_tiles(replay);
 			assert(cpu_calls == 0 && input_replay::ram_hash(replay) == hash);
@@ -2601,6 +2624,7 @@ int main(int argc, char **argv)
 	}
 	replay_playback_timing();
 	replay_pad_layout();
+	replay_boundary_notices();
 	if (argc == 2 && std::string(argv[1]) == "--replay-controls") return 0;
 	replay_checkpoint_retention();
 	if (argc == 2 || ((argc == 3 || (argc == 4 && std::string(argv[3]) == "--camera-pictures")) &&

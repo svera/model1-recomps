@@ -125,22 +125,29 @@ inline std::string speed_label(double speed)
 	return "1x";
 }
 
-inline constexpr const char *KEYBOARD_CONTROLS =
-	"Space pause (paused: Right next frame); Left/Right rewind/forward; Up/Down speed; [ / ] car; "
-	"L game screen/LIVE; C V.R. view; Home restart; P end; X controls; Enter pause/show controls";
-inline constexpr const char *CONTROLLER_CONTROLS =
-	"A pause (paused: Right next frame); Left/Right rewind/forward; L/R speed; Up/Down car; "
-	"ZR (RT) game screen/LIVE camera; ZL (LT) V.R. view; Y restart; B end; X hide controls";
-
-inline std::string notice(bool instant, const playback_clock &clock, bool paused,
-	bool settings_open, const std::string &target, const char *controls = KEYBOARD_CONTROLS)
+inline std::string notice(const playback_clock &clock, const std::string &target)
 {
-	const std::string status = std::string(instant ? "Instant replay" : "Race replay") +
-		" (" + speed_label(clock.speed()) + ")" +
-		(paused ? " paused" : clock.direction() < 0 ? " rewinding" : " playing");
-	const std::string caption = status + (target.empty() ? "" : " - " + target);
-	return settings_open || !controls || !*controls ? caption : caption + " | Controls: " + controls;
+	return "Replay" + (target.empty() ? "" : " - " + target) + " - " + speed_label(clock.speed());
 }
+
+class boundary_notice
+{
+public:
+	void reset(size_t position) { m_position = position; }
+
+	const char *update(size_t position, size_t length)
+	{
+		const size_t previous = m_position;
+		m_position = position;
+		if (!length || position == previous) return nullptr;
+		if (!position) return "Replay reached the beginning";
+		if (position == length) return "Replay reached the end";
+		return nullptr;
+	}
+
+private:
+	size_t m_position = 0;
+};
 
 struct replay_sound_event
 {

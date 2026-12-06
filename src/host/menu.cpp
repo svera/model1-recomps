@@ -96,23 +96,28 @@ void game_menu::show_overlay()
 	else m->overlay->Show();
 }
 
-bool game_menu::set_notice(const std::string &text, bool over_menu)
+bool game_menu::set_notice(const std::string &text, bool over_menu, notice_style style)
 {
 	if (!m->overlay) return false;
 	auto *element = m->overlay->GetElementById("notice");
 	if (!element) return false;
-	if (text == m_notice && over_menu == m_notice_over_menu) return true;
+	if (text == m_notice && over_menu == m_notice_over_menu && style == m_notice_style) return true;
 	m_notice = text;
 	m_notice_over_menu = over_menu;
+	m_notice_style = style;
+	element->SetClass("notification", style == notice_style::notification);
 	element->SetInnerRML(text.empty() ? "" : "<span>" + escape(text) + "</span>");
 	show_overlay();
 	return true;
 }
 
-void game_menu::toast(const std::string &text, double seconds)
+void game_menu::toast(const std::string &text, double seconds, toast_side side)
 {
 	if (!m->overlay) return;
-	if (Rml::Element *e = m->overlay->GetElementById("toast")) e->SetInnerRML(text.empty() ? "" : "<span>" + escape(text) + "</span>");
+	if (Rml::Element *e = m->overlay->GetElementById("toast")) {
+		e->SetClass("left", side == toast_side::left);
+		e->SetInnerRML(text.empty() ? "" : "<span>" + escape(text) + "</span>");
+	}
 	m_toast_until = 0;
 	m_toast_wait = text.empty() ? 0 : seconds;   // (counted from when it can be seen: render)
 	show_overlay();
@@ -486,6 +491,14 @@ void game_menu::render()
 	m->ctx->SetDimensions(size);
 	m->ctx->SetDensityIndependentPixelRatio(dp_ratio);
 	m->ctx->Update();
+	if (!m_open && m_toast_until)
+		if (auto *toast = m->overlay->GetElementById("toast")) {
+			auto *notice = m->overlay->GetElementById("notice");
+			const float bottom = notice && !m_notice.empty() && m_notice_style == notice_style::notification
+				? float(h) - notice->GetAbsoluteOffset().y + 8 * dp_ratio : 40 * dp_ratio;
+			toast->SetProperty(Rml::PropertyId::Bottom, Rml::Property(bottom, Rml::Unit::PX));
+			m->ctx->Update();
+		}
 	if (m_open)
 		if (auto *panel = m->doc->GetElementById("panel")) {
 			auto *notice = m->overlay ? m->overlay->GetElementById("notice") : nullptr;

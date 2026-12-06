@@ -1158,6 +1158,7 @@ struct local_cabinet
 	bool replay_live_was = false, replay_vr_was = false;
 	int replay_target_was = 0;
 	race_replay::playback_clock replay_clock{FRAME_HZ};
+	race_replay::boundary_notice replay_boundary;
 #ifdef __ANDROID__
 	bool arcade_picture_pending = false;
 	int next_arcade_frame = 0;
@@ -3321,6 +3322,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				const auto shown = paused_view ? c.machine.shown_time() : std::nullopt;
 				c.replay_clock.start(SDL_GetTicksNS(),
 					shown ? *shown - (double(c.replay_machine->frame_number()) - 1) : 0);
+				c.replay_boundary.reset(c.replay_player->position());
 				if (instant) c.game->freeze_race_recording();
 				++started;
 			}
@@ -3346,6 +3348,13 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		}
 		next_picture = {};
 	};
+	auto notify_replay_boundary = [&](auto &c) {
+		if (c.replay_player->seeking()) return;
+		if (const char *notice = c.replay_boundary.update(c.replay_player->position(), c.replay_player->length())) {
+			if (join_overlay.ready()) join_overlay.toast(notice, 4, game_menu::toast_side::left);
+			else fprintf(stderr, "two cabinets: %s\n", notice);
+		}
+	};
 	auto pause_race_replays = [&] {
 		const uint64_t now = SDL_GetTicksNS();
 		for (int p = 0; p < cabinet_count; p++)
@@ -3355,21 +3364,16 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				if (!error.empty()) {
 					if (join_overlay.ready()) join_overlay.toast("Replay seek failed: " + error);
 					else fprintf(stderr, "two cabinets: replay seek failed: %s\n", error.c_str());
-				}
+				} else notify_replay_boundary(c);
 			}
 	};
 	auto change_replay_speed = [&](int delta) {
 		const uint64_t now = SDL_GetTicksNS();
-		double speed = 1;
 		for (int p = 0; p < cabinet_count; p++)
 			if (cabinets[p]->replay_active) {
 				if (delta) cabinets[p]->replay_clock.change_speed(delta, now);
 				else cabinets[p]->replay_clock.toggle_speed(now);
-				speed = cabinets[p]->replay_clock.speed();
 			}
-		const std::string notice = "Replay speed: " + race_replay::speed_label(speed);
-		if (join_overlay.ready()) join_overlay.toast(notice);
-		else fprintf(stderr, "two cabinets: %s\n", notice.c_str());
 	};
 	auto change_replay_direction = [&](int direction) {
 		for (int p = 0; p < cabinet_count; p++) {
@@ -3402,7 +3406,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			} else c.replay_paused = true;
 		}
 	};
-	bool replay_controls_hidden = false;
 	auto restart_race_replays = [&] {
 		for (int p = 0; p < cabinet_count; p++) {
 			auto &c = *cabinets[p];
@@ -3412,7 +3415,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				SDL_GetTicksNS()); !error.empty()) {
 				if (join_overlay.ready()) join_overlay.toast("Replay seek failed: " + error);
 				else fprintf(stderr, "two cabinets: replay seek failed: %s\n", error.c_str());
-			} else if (!c.replay_player->seeking()) c.replay_machine->redraw();
+			} else if (!c.replay_player->seeking()) {
+				c.replay_machine->redraw();
+				notify_replay_boundary(c);
+			}
 			next_picture[p] = 0;
 		}
 	};
@@ -3703,10 +3709,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 								p + 1, cabinets[p]->machine.aspect(), cabinets[p]->config.aspect);
 							if (cabinets[p]->replay_active) {
 								const auto &camera = cabinets[p]->replay_machine->replay_camera_override();
-								fprintf(stderr, "two cabinets: replay player=%d position=%zu speed=%.2f paused=%d elapsed_ms=%llu length=%zu controls=%d direction=%d view=%d\n",
+								fprintf(stderr, "two cabinets: replay player=%d position=%zu speed=%.2f paused=%d elapsed_ms=%llu length=%zu direction=%d view=%d\n",
 									p + 1, cabinets[p]->replay_player->position(),
 									cabinets[p]->replay_clock.speed(), cabinets[p]->replay_paused,
-									(unsigned long long)event_ms, cabinets[p]->replay_player->length(), !replay_controls_hidden,
+									(unsigned long long)event_ms, cabinets[p]->replay_player->length(),
 									cabinets[p]->replay_clock.direction(), camera ? camera->view : -1);
 								const auto &picture = *cabinets[p]->replay_machine;
 								fprintf(stderr, "two cabinets: replay raytracing shadows=%d reflections=%d shadow_half=%d reflection_half=%d gpu=%d\n",
@@ -3758,7 +3764,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 							return 1;
 						}
 						SDL_UpdateJoysticks();
-					} else if (!strcmp(name, "replayhide") || !strcmp(name, "replayrestart") ||
+					} else if (!strcmp(name, "replayx") || !strcmp(name, "replayrestart") ||
 						!strcmp(name, "replaypause") || !strcmp(name, "replayend") ||
 						!strcmp(name, "replayslower") || !strcmp(name, "replayfaster") ||
 						!strcmp(name, "dpadleft") || !strcmp(name, "dpadright") ||
@@ -3770,7 +3776,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 						event.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
 						event.gbutton.which = SDL_GetGamepadID(pads[0]);
 						event.gbutton.down = true;
-						event.gbutton.button = !strcmp(name, "replayhide") ? SDL_GAMEPAD_BUTTON_WEST :
+						event.gbutton.button = !strcmp(name, "replayx") ? SDL_GAMEPAD_BUTTON_WEST :
 							!strcmp(name, "replayrestart") ? SDL_GAMEPAD_BUTTON_NORTH :
 							!strcmp(name, "replaypause") ? SDL_GAMEPAD_BUTTON_SOUTH :
 							!strcmp(name, "replayend") ? SDL_GAMEPAD_BUTTON_EAST :
@@ -4052,16 +4058,11 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 							player_controls::pad_down(*replay_pad, SDL_GAMEPAD_BUTTON_BACK))) {
 						case replay_pad_action::none: break;
 						case replay_pad_action::pause: pause_race_replays(); continue;
-						case replay_pad_action::pause_controls:
-							replay_controls_hidden = false;
-							pause_race_replays();
-							continue;
 						case replay_pad_action::end:
 							stop_race_replays();
 							if (join_overlay.ready()) join_overlay.toast("Replay closed; live race restored");
 							continue;
 						case replay_pad_action::restart: restart_race_replays(); continue;
-						case replay_pad_action::toggle_controls: replay_controls_hidden = !replay_controls_hidden; continue;
 						case replay_pad_action::slower: change_replay_speed(-1); continue;
 						case replay_pad_action::faster: change_replay_speed(1); continue;
 						case replay_pad_action::rewind: change_replay_direction(-1); continue;
@@ -4094,7 +4095,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					!replay_binding_pad(pads[0], touch_pad_id) &&
 					!player_controls::pad_down(pads[0], SDL_GAMEPAD_BUTTON_BACK) &&
 					race_replay_available(cabinets[0]->machine, *cabinets[0]->game)) {
-					replay_controls_hidden = false;
 					start_race_replays(true);
 					continue;
 				}
@@ -4116,11 +4116,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			}
 			else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
 				if (event.key.scancode == SDL_SCANCODE_ESCAPE && !join_overlay.is_open()) {
-					const bool solo = cabinet_count == 1 && !network_cabinet.active();
-					const bool replay_active = std::any_of(cabinets.begin(), cabinets.begin() + cabinet_count,
-						[](const auto &c) { return c->replay_active; });
-					if (!solo && replay_active) stop_race_replays();
-					else open_menu();
+					open_menu(false);
 					continue;
 				}
 				if (event.key.scancode == SDL_SCANCODE_F8) {
@@ -4151,12 +4147,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 						restart_race_replays();
 						continue;
 					}
-					if (event.key.scancode == SDL_SCANCODE_X) {
-						replay_controls_hidden = !replay_controls_hidden;
-						continue;
-					}
 					if (event.key.scancode == SDL_SCANCODE_RETURN && !(event.key.mod & SDL_KMOD_ALT)) {
-						replay_controls_hidden = false;
 						pause_race_replays();
 						continue;
 					}
@@ -4211,7 +4202,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					} else if (!paused && host_game().name == "vr" && cabinet_count == 1 &&
 						!cabinets[0]->machine.free_cam() &&
 						race_replay_available(cabinets[0]->machine, *cabinets[0]->game)) {
-						replay_controls_hidden = false;
 						start_race_replays(true);
 						paused = true;
 					} else paused = !paused;
@@ -4526,7 +4516,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		}
 		if (!lan_booting) {
 			std::string replay_error;
-			bool replay_ended = false;
 			const uint64_t replay_now = SDL_GetTicksNS();
 			if (replay_now - replay_screen_hz_checked > 1000000000ull) {
 				replay_screen_hz_checked = replay_now;
@@ -4601,18 +4590,14 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					c.replay_player->position() >= c.replay_player->length()) {
 					c.replay_paused = true;
 					c.replay_clock.reset(SDL_GetTicksNS());
-					replay_ended = true;
 				}
+				notify_replay_boundary(c);
 			}
 			if (!replay_error.empty()) {
 				stop_race_replays();
 				const std::string notice = std::string("Replay stopped: ") + replay_error;
 				if (join_overlay.ready()) join_overlay.toast(notice);
 				else fprintf(stderr, "two cabinets: %s\n", notice.c_str());
-			} else if (replay_ended) {
-				const char *notice = "Replay ended; Left rewinds, Space restarts; P returns to the race";
-				if (join_overlay.ready()) join_overlay.toast(notice);
-				else fprintf(stderr, "two cabinets: %s\n", notice);
 			}
 		}
 		std::array<bool, 5> updated{};
@@ -4819,6 +4804,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				unwrap_gpu_targets(c);
 				c.gpu_notice = "The GPU failed a game picture check. Drawing on the CPU; the next launch tries again.";
 				fprintf(stderr, "two cabinets: %s\n", c.gpu_notice.c_str());
+				if (replay_active) join_overlay.toast(c.gpu_notice);
 			}
 			c.composed = composed;
 			const model1 &picture_machine = replay_active ? *c.replay_machine : c.machine;
@@ -4904,22 +4890,20 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				for (int player = 0; player < cabinet_count; player++)
 					if (cabinets[player]->replay_active) {
 						replay_notice_active = true;
-						notice = race_replay::notice(cabinets[player]->replay_instant,
-							cabinets[player]->replay_clock, cabinets[player]->replay_paused,
-							join_overlay.is_open(), cabinets[player]->game->replay_target_label(*cabinets[player]->replay_machine),
-							replay_controls_hidden ? "" : replay_layout_pad(pads[0], touch_pad_id)
-								? race_replay::CONTROLLER_CONTROLS : race_replay::KEYBOARD_CONTROLS);
+						notice = race_replay::notice(cabinets[player]->replay_clock,
+							cabinets[player]->game->replay_target_label(*cabinets[player]->replay_machine));
 						break;
 					}
-				if (!replay_notice_active && paused && host_game().name == "vr" &&
-					cabinet_count == 1 && !network_cabinet.active())
-					notice = "Paused: P resumes; Esc opens settings; F8 views replay when a recording is available";
+				const bool paused_notice_active = !replay_notice_active && paused && host_game().name == "vr" &&
+					cabinet_count == 1 && !network_cabinet.active();
+				if (paused_notice_active) notice = "Paused";
 				for (int view = 0; view < instance_count(); view++)
-					if (cabinets[view] && !cabinets[view]->gpu_notice.empty())
+					if (!replay_notice_active && cabinets[view] && !cabinets[view]->gpu_notice.empty())
 						notice += (notice.empty() ? "" : "\n") +
 							(view == monitor_slot ? std::string("Live Monitor: ") : cabinet_count == 1 ? "" : player_name(view) + ": ") +
 							cabinets[view]->gpu_notice;
-				if (!join_overlay.set_notice(notice, replay_notice_active)) {
+				if (!join_overlay.set_notice(notice, replay_notice_active, replay_notice_active || paused_notice_active
+					? game_menu::notice_style::notification : game_menu::notice_style::banner)) {
 					fprintf(stderr, "two cabinets: session status notice unavailable\n");
 					return 1;
 				}
@@ -7019,9 +7003,10 @@ int main(int argc, char **argv)
 	bool race_replay_paused = false, race_replay_was_paused = false;
 	bool race_replay_instant = false;
 	bool race_replay_camera_was = false;
-	bool race_replay_live_was = false, race_replay_vr_was = false, race_replay_controls_hidden = false;
+	bool race_replay_live_was = false, race_replay_vr_was = false;
 	int race_replay_target_was = 0;
 	race_replay::playback_clock race_replay_clock{FRAME_HZ};
+	race_replay::boundary_notice race_replay_boundary;
 	auto restart_solo_race = [&](bool controller) {
 		gt.wait();
 		if (game_part.quick_restart_race()) {
@@ -7120,6 +7105,7 @@ int main(int argc, char **argv)
 			const auto shown = paused_view ? m.shown_time() : std::nullopt;
 			race_replay_clock.start(SDL_GetTicksNS(),
 				shown ? *shown - (double(race_replay_machine->frame_number()) - 1) : 0);
+			race_replay_boundary.reset(race_replay_player->position());
 			show_frame = true;
 			if (audio) {
 				SDL_ClearAudioStream(audio.get());
@@ -7139,15 +7125,20 @@ int main(int argc, char **argv)
 			menu.toast(std::string("Race replay failed: ") + error.what());
 		}
 	};
+	auto notify_replay_boundary = [&] {
+		if (race_replay_player->seeking()) return;
+		if (const char *notice = race_replay_boundary.update(race_replay_player->position(), race_replay_player->length()))
+			menu.toast(notice, 4, game_menu::toast_side::left);
+	};
 	auto pause_race_replay = [&] {
 		const auto error = race_replay::toggle_pause(*race_replay_player, race_replay_clock,
 			race_replay_paused, SDL_GetTicksNS());
 		if (!error.empty()) menu.toast("Replay seek failed: " + error);
+		else notify_replay_boundary();
 	};
 	auto change_replay_speed = [&](int delta) {
 		if (delta) race_replay_clock.change_speed(delta, SDL_GetTicksNS());
 		else race_replay_clock.toggle_speed(SDL_GetTicksNS());
-		menu.toast("Replay speed: " + race_replay::speed_label(race_replay_clock.speed()));
 	};
 	auto change_replay_direction = [&](int direction) {
 		race_replay_machine->sync_replay_render_settings(m);
@@ -7172,7 +7163,10 @@ int main(int argc, char **argv)
 		if (const auto error = race_replay::restart(*race_replay_player, race_replay_clock, race_replay_paused,
 			SDL_GetTicksNS()); !error.empty())
 			menu.toast("Replay seek failed: " + error);
-		else if (!race_replay_player->seeking()) race_replay_machine->redraw();
+		else if (!race_replay_player->seeking()) {
+			race_replay_machine->redraw();
+			notify_replay_boundary();
+		}
 		show_frame = true;
 	};
 	auto step_race_replay = [&] {
@@ -7628,7 +7622,6 @@ int main(int argc, char **argv)
 					!replay_binding_pad(pads[0], touch_pad_id) &&
 					!player_controls::pad_down(pads[0], SDL_GAMEPAD_BUTTON_BACK) &&
 					race_replay_available(m, game_part)) {
-					race_replay_controls_hidden = false;
 					start_race_replay(true);
 					continue;
 				}
@@ -7653,13 +7646,8 @@ int main(int argc, char **argv)
 						player_controls::pad_down(pads[0], SDL_GAMEPAD_BUTTON_BACK))) {
 					case replay_pad_action::none: break;
 					case replay_pad_action::pause: pause_race_replay(); continue;
-					case replay_pad_action::pause_controls:
-						race_replay_controls_hidden = false;
-						pause_race_replay();
-						continue;
 					case replay_pad_action::end: stop_race_replay(); continue;
 					case replay_pad_action::restart: restart_race_replay(); continue;
-					case replay_pad_action::toggle_controls: race_replay_controls_hidden = !race_replay_controls_hidden; continue;
 					case replay_pad_action::slower: change_replay_speed(-1); continue;
 					case replay_pad_action::faster: change_replay_speed(1); continue;
 					case replay_pad_action::rewind: change_replay_direction(-1); continue;
@@ -7749,7 +7737,7 @@ int main(int argc, char **argv)
 				if (SDL_GetKeyboardFocus() != win) SDL_RaiseWindow(win);   // (the move to a new Space can lose it)
 			}
 			else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
-				if (e.key.scancode == SDL_SCANCODE_ESCAPE) open_menu();
+				if (e.key.scancode == SDL_SCANCODE_ESCAPE) open_menu(false);
 				else if (e.key.scancode == SDL_SCANCODE_F8 && game_ctx.race_replay_enabled)
 					start_race_replay();
 				else if (race_replay_active && !menu.is_open() &&
@@ -7762,11 +7750,8 @@ int main(int argc, char **argv)
 					change_race_replay_camera(&game_host::toggle_replay_live_camera);
 				else if (race_replay_active && !menu.is_open() && e.key.scancode == SDL_SCANCODE_HOME)
 					restart_race_replay();
-				else if (race_replay_active && !menu.is_open() && e.key.scancode == SDL_SCANCODE_X)
-					race_replay_controls_hidden = !race_replay_controls_hidden;
 				else if (race_replay_active && !menu.is_open() && e.key.scancode == SDL_SCANCODE_RETURN &&
 					!(e.key.mod & SDL_KMOD_ALT)) {
-					race_replay_controls_hidden = false;
 					pause_race_replay();
 				}
 				else if (race_replay_active && e.key.scancode == SDL_SCANCODE_SPACE) {
@@ -7801,7 +7786,6 @@ int main(int argc, char **argv)
 					gt.wait();
 					if (!paused && game_ctx.race_replay_enabled && !link_player && !m.free_cam() &&
 						race_replay_available(m, game_part)) {
-						race_replay_controls_hidden = false;
 						start_race_replay(true);
 						paused = true;
 					} else paused = !paused;
@@ -7961,20 +7945,17 @@ int main(int argc, char **argv)
 					race_replay_player->position() >= race_replay_player->length()) {
 					race_replay_paused = true;
 					race_replay_clock.reset(SDL_GetTicksNS());
-					menu.toast(replay_layout_pad(pads[0], touch_pad_id)
-						? "Replay ended; Left rewinds, A or Y restarts; B returns to the race"
-						: "Replay ended; Left rewinds, Space restarts; P returns to the race");
 				}
 			}
 			if (replay_error == "replay has ended") {
 				race_replay_paused = true;
-				menu.toast("Replay ended; P/F8 returns to the live game");
 				replay_error.clear();
 			}
 			if (!replay_error.empty()) {
 				stop_race_replay();
 				menu.toast(std::string("Replay stopped: ") + replay_error);
 			} else if (!race_replay_player->seeking()) {
+				notify_replay_boundary();
 				const bool rear = !menu.is_open() &&
 					replay_action_down(game_part.controls(), cfg.ctl[0], pads[0], touch_pad_id, "look_back");
 				const bool rear_changed = race_replay_machine->rear_view() != rear;
@@ -8463,13 +8444,11 @@ int main(int argc, char **argv)
 		draw_filter();
 		display_trace.log("picture/filter draw returned; menu render begin", win);
 		if (menu.ready() && !menu.set_notice(race_replay_active
-			? race_replay::notice(race_replay_instant, race_replay_clock, race_replay_paused, menu.is_open(),
-				game_part.replay_target_label(*race_replay_machine),
-				race_replay_controls_hidden ? "" : replay_layout_pad(pads[0], touch_pad_id)
-					? race_replay::CONTROLLER_CONTROLS : race_replay::KEYBOARD_CONTROLS)
+			? race_replay::notice(race_replay_clock, game_part.replay_target_label(*race_replay_machine))
 			: paused && game_ctx.race_replay_enabled
-				? "Paused: P resumes; Esc opens settings; F8 views replay when a recording is available" : "",
-			race_replay_active)) {
+				? "Paused" : "",
+			race_replay_active, race_replay_active || (paused && game_ctx.race_replay_enabled)
+				? game_menu::notice_style::notification : game_menu::notice_style::banner)) {
 			fprintf(stderr, "replay: session status notice unavailable\n");
 			return 1;
 		}

@@ -346,13 +346,13 @@ inline SDL_Gamepad *replay_layout_pad(SDL_Gamepad *pad, SDL_JoystickID touch_pad
 // buttons follow their printed labels (Nintendo's A is on the right, PlayStation's Cross is A), or
 // their position (south A, east B, west X, north Y) on controllers without labels.
 enum class replay_pad_action {
-	none, pause, pause_controls, end, restart, toggle_controls, slower, faster, rewind, forward, previous_car, next_car
+	none, pause, end, restart, slower, faster, rewind, forward, previous_car, next_car
 };
 
 inline replay_pad_action replay_pad_action_for(int button, SDL_GamepadButtonLabel label, bool view_held)
 {
 	switch (button) {
-	case SDL_GAMEPAD_BUTTON_START: return view_held ? replay_pad_action::none : replay_pad_action::pause_controls;
+	case SDL_GAMEPAD_BUTTON_START: return view_held ? replay_pad_action::none : replay_pad_action::pause;
 	case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return replay_pad_action::rewind;
 	case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return replay_pad_action::forward;
 	case SDL_GAMEPAD_BUTTON_DPAD_UP: return replay_pad_action::previous_car;
@@ -367,14 +367,14 @@ inline replay_pad_action replay_pad_action_for(int button, SDL_GamepadButtonLabe
 	switch (label) {
 	case SDL_GAMEPAD_BUTTON_LABEL_A: case SDL_GAMEPAD_BUTTON_LABEL_CROSS: return replay_pad_action::pause;
 	case SDL_GAMEPAD_BUTTON_LABEL_B: case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: return replay_pad_action::end;
-	case SDL_GAMEPAD_BUTTON_LABEL_X: case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: return replay_pad_action::toggle_controls;
+	case SDL_GAMEPAD_BUTTON_LABEL_X: case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: return replay_pad_action::none;
 	case SDL_GAMEPAD_BUTTON_LABEL_Y: case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: return replay_pad_action::restart;
 	default: break;
 	}
 	switch (button) {
 	case SDL_GAMEPAD_BUTTON_SOUTH: return replay_pad_action::pause;
 	case SDL_GAMEPAD_BUTTON_EAST: return replay_pad_action::end;
-	case SDL_GAMEPAD_BUTTON_WEST: return replay_pad_action::toggle_controls;
+	case SDL_GAMEPAD_BUTTON_WEST: return replay_pad_action::none;
 	default: return replay_pad_action::restart;
 	}
 }

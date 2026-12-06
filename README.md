@@ -132,11 +132,10 @@ the on-screen **Start** button or press **Start** on a controller.
 | Play replay backward / forward | Left / Right | D-pad Left / Right |
 | Replay speed (0.25x to 4x) | Down / Up | L / R (LB / RB) |
 | Pause replay | Space | A (Cross) |
-| Pause / resume replay and show controls | Enter | Start |
+| Pause / resume replay | Enter | Start |
 | Next frame while replay is paused | Right | D-pad Right |
 | Restart replay from the beginning | Home | Y (Triangle) |
 | End replay | P | B (Circle) |
-| Show / hide replay controls | X | X (Square) |
 | Replay: game screen / LIVE camera | L | ZR (RT) |
 | Replay: V.R. view | C (remappable Camera key) | ZL (LT) |
 | Follow previous / next captured car in replay | [ / ] | D-pad Up / Down |
@@ -146,15 +145,14 @@ To see or change your actual controller bindings, open **Esc > Controls > Player
 Pad buttons**.
 During solo play, **P** pauses into a replay viewer at the latest recorded frame,
 when a recording is available. The live race stays frozen while you seek, change
-cameras or play the replay. **P** resumes the live race. You can also press
-**Esc** to pause straight into the replay viewer. **Left / Right** or the
+cameras or play the replay. **P** resumes the live race. **Esc** opens the settings
+menu directly, without starting replay. **Left / Right** or the
 controller D-pad starts backward / forward playback; repeated presses keep that
 direction without jumping. **Down / Up** or controller **L / R** changes speed through
 **0.25x, 0.5x, 1x, 2x and 4x**. **Space** or controller **A** pauses
 or resumes forward playback at the selected speed, even after rewinding.
 While paused, **Right** advances one frame without resuming playback. **Home**
-restarts from the beginning, **X** shows or hides the controls, and **Enter**
-pauses/resumes playback while restoring hidden controls.
+restarts from the beginning, and **Enter** pauses/resumes playback.
 **L** switches between game screen and LIVE camera groups; **C** (or your remapped
 Camera key) cycles views within the current group, like controller **ZL**.
 The keyboard keeps **Up / Down** for speed and **[ / ]** for car selection.
@@ -165,12 +163,11 @@ On a controller, replay follows the SEGA AGES Virtua Racing layout. Face buttons
 go by their printed labels, so Nintendo controllers match the manual exactly and
 PlayStation's Cross, Circle, Square and Triangle act as A, B, X and Y; unlabelled
 controllers use positions (A south, B east, X west, Y north). **A** pauses or resumes.
-**Start** pauses a solo race into the replay viewer and shows its controls. In an
-active replay, **Start** pauses/resumes playback and restores hidden controls.
+**Start** pauses a solo race into the replay viewer. In an
+active replay, **Start** pauses/resumes playback.
 Tap **View / Select** to open the settings menu, including while paused.
 While paused, **D-pad Right** shows the next frame. **Y** restarts from the beginning,
-**B** ends the replay and returns to the race, and **X** shows or hides the controls
-in the replay banner. **ZR** switches between the game screen views and the LIVE
+**B** ends the replay and returns to the race. **ZR** switches between the game screen views and the LIVE
 camera, remembering the last view of each. **ZL** is the V.R. button: on the game
 screen it cycles the four views like the arcade (cockpit is skipped for Arcade
 rivals); on the LIVE camera it switches between Helicopter and Trackside.
@@ -179,7 +176,8 @@ rivals); on the LIVE camera it switches between Helicopter and Trackside.
 replay the controller's remappable **Camera** button is not used, because Y
 restarts the replay.
 
-Before a recording exists, **P** remains a normal pause.
+Before a recording exists, **P** remains a normal pause, with an orange **Paused**
+notification matching the replay status.
 Local/LAN multiplayer and free-camera pause behavior are unchanged.
 During a solo race, **F8** or **Replay** starts the instant replay. After a race,
 the same control plays it back. **Page Up / Page Down** still seek one second, and
@@ -189,9 +187,12 @@ pauses, **VIEW** changes camera, and **MENU > Resume** returns to live play.
 Playback starts at normal **1x** speed; reopening replay restores normal speed.
 Replay playback is silent and does not
 pause other players in a local or LAN multiplayer session.
-A replay banner stays visible throughout playback, including while paused or in settings,
-showing the playback state, speed and selected car. Replay controls and keyboard hints stay outside
-the settings menu. The banner disappears when replay closes.
+A permanent orange notification at the bottom-left stays visible throughout replay, including while
+paused or in settings, showing only replay mode, the followed car and playback
+speed. Pausing does not show a controls guide; **X** no longer hides the status.
+The notification disappears when replay closes.
+Reaching the beginning or end shows a temporary orange notification on the left, above the
+replay status, once per arrival rather than repeatedly while paused there.
 Replays pause at the end instead of returning to the race automatically. Seek
 backward to watch again, or use **P / F8**, **Share / Replay**, or Android
 **MENU > Resume** to return to the live race.

@@ -1762,18 +1762,15 @@ std::vector<game::replay_tiles> replay_car_panel_tiles(model1 &machine, uint32_t
 std::string replay_target_label(model1 &machine)
 {
 	const auto &camera = machine.replay_camera_override();
-	if (!camera) return "Recorded camera";
-	// (the broadcast views' place names are drawn as the monitor's caption: replay_caption_tiles)
-	const std::string broadcast = camera->view == 4 ? " - Helicopter" : camera->view == 5 ? " - Trackside" : "";
+	if (!camera) return "Recorded car";
 	if (!camera->owner) return machine.replay_camera_available()
-		? "Player car" + broadcast : "Player car unavailable - recorded view";
+		? "Player car" : "Player car unavailable";
 	if (camera->owner < 0x400d00 || camera->owner > 0x403280 || (camera->owner - 0x400d00) % 0x280)
-		return "Selected car unavailable - recorded view";
+		return "Selected car unavailable";
 	const auto targets = machine.replay_camera_targets();
 	return "Car " + std::to_string((camera->owner - 0x400d00) / 0x280 + 1) +
 		(!machine.replay_camera_available() || std::find(targets.begin(), targets.end(), camera->owner) == targets.end()
-			? " unavailable - recorded view" : replay_cockpit_available(machine, camera->owner)
-				? "" : " (external)") + broadcast;
+			? " unavailable" : "");
 }
 
 void camera_cycle::update(model1 &machine, bool pressed)

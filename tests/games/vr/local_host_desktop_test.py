@@ -29,16 +29,42 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
     replay_controls = run(
         "10:fourpads,20:tap1,100:tab,1500:tap1,1502:status,"
         "1504:menu1,1506:status,1508:escape,1510:status,"
-        "1512:replayhide,1514:status,1516:tap1,1518:status,"
+        "1512:replayx,1514:status,1516:tap1,1518:status,"
         "1520:menu1,1522:status,1524:escape,1526:status,1528:close",
         frames=20000)
     states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", replay_controls)
     replay_states = re.findall(
-        r"two cabinets: replay player=1 .*paused=(\d+) .*controls=(\d+)", replay_controls)
+        r"two cabinets: replay player=1 .*paused=(\d+)", replay_controls)
     assert len(states) == 7 and all(frame == states[0][0] for frame, _ in states), replay_controls
     assert [menu for _, menu in states] == ["0", "1", "0", "0", "0", "1", "0"], replay_controls
-    assert replay_states == [("1", "1")] * 3 + [("1", "0")] + [("0", "1")] * 3, replay_controls
-    print("VR replay controller events: Start pauses/shows controls, Select opens settings, live race stays frozen")
+    assert replay_states == ["1"] * 4 + ["0"] * 3, replay_controls
+    print("VR replay controller events: Start pauses/resumes, X is unused, Select opens settings, live race stays frozen")
+
+    escape_menu = run(
+        "10:fourpads,20:tap1,100:tab,1500:escape,1502:status,"
+        "1504:escape,1506:status,1508:p,1510:status,"
+        "1512:escape,1514:status,1516:escape,1518:status,"
+        "1520:p,1522:status,1524:close",
+        frames=20000)
+    menu_states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", escape_menu)
+    assert len(menu_states) == 6, escape_menu
+    assert [menu for _, menu in menu_states] == ["1", "0", "0", "1", "0", "0"], escape_menu
+    replay_states = re.findall(r"two cabinets: replay player=1 .*paused=(\d+)", escape_menu)
+    assert replay_states == ["1", "1", "1"], escape_menu
+    assert int(menu_states[1][0]) > int(menu_states[0][0]), escape_menu
+    assert menu_states[2][0] == menu_states[3][0] == menu_states[4][0], escape_menu
+    assert int(menu_states[5][0]) > int(menu_states[4][0]), escape_menu
+    print("VR Escape: opens/closes settings directly during live play and replay; P retains pause/replay behavior")
+
+    multiplayer_escape = run(
+        "10:fourpads,20:tap1,100:tap2,300:tab,1500:escape,1502:status,"
+        "1504:escape,1506:status,1508:close",
+        frames=20000)
+    menu_states = re.findall(r"two cabinets: status frame=\d+ .*menu=(\d+)", multiplayer_escape)
+    assert menu_states == ["1", "0"], multiplayer_escape
+    players = re.findall(r"two cabinets: player=(\d+) phase=14", multiplayer_escape)
+    assert players == ["1", "2"] * 2, multiplayer_escape
+    print("VR multiplayer Escape: opens/closes settings and retains both players")
 
     def replay_actions(controller, camera_key="c"):
         actions = [
@@ -49,8 +75,8 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
             ("restart", ["home", "space"], ["replayrestart", "replaypause"]),
             ("faster", ["up"], ["replayfaster"]),
             ("slower", ["down"], ["replayslower"]),
-            ("hide", ["x"], ["replayhide"]),
-            ("pause-controls", ["return"], ["tap1"]),
+            ("unused-x", ["x"], ["replayx"]),
+            ("pause", ["return"], ["tap1"]),
             ("restart", ["home", "space"], ["replayrestart", "replaypause"]),
             ("live", ["l"], ["replaylive"]),
             ("view", [camera_key], ["replayview"]),
@@ -85,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         initial = states[0]
         assert initial["paused"] == "1" and initial["position"] == initial["length"], output
         position = int(initial["position"])
-        speed, paused, controls = "1.00", "1", "1"
+        speed, paused = "1.00", "1"
         game_view = view = int(initial["view"])
         next_view = {0: 3, 3: 2, 2: 1, 1: 0, 4: 5, 5: 4}
         normalized = []
@@ -101,23 +127,21 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
                 speed = "2.00"
             elif action == "slower":
                 speed = "1.00"
-            elif action == "hide":
-                controls = "0"
-            elif action == "pause-controls":
-                paused, controls = "0", "1"
+            elif action == "pause":
+                paused = "0"
             elif action == "live":
                 game_view, view = view, 5
             elif action == "view":
                 view = next_view[view]
             elif action == "game":
                 view = game_view
-            expected = (speed, paused, controls, "1", str(view))
-            actual = tuple(state[key] for key in ("speed", "paused", "controls", "direction", "view"))
+            expected = (speed, paused, "1", str(view))
+            actual = tuple(state[key] for key in ("speed", "paused", "direction", "view"))
             assert actual == expected, (action, state, output)
             if paused == "1":
                 assert int(state["position"]) == position, (action, state, output)
             normalized.append(actual)
-        held_keys = ("position", "speed", "paused", "length", "controls", "direction", "view")
+        held_keys = ("position", "speed", "paused", "length", "direction", "view")
         assert all(all(state[key] == states[-3][key] for key in held_keys)
                    for state in states[-2:]), output
         live_states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", output)
@@ -133,7 +157,7 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         "renderer_3d = 0\np1_key_camera = F7\n", encoding="utf-8")
     assert keyboard_actions == replay_actions(False, "f7")
     (data / "settings.ini").write_text("renderer_3d = 0\n", encoding="utf-8")
-    print("VR replay keyboard/controller parity: frame steps, speed, restart, controls, camera groups, "
+    print("VR replay keyboard/controller parity: frame steps, speed, restart, pause, camera groups, "
           "remapped Camera key and menu isolation; live race remains frozen until replay ends")
     if sys.argv[5:] == ["--replay-controls"]:
         sys.exit(0)
