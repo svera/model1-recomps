@@ -42,9 +42,10 @@ public:
 	void toast(const std::string &text, double seconds = 4,
 		toast_side side = toast_side::right);   // a temporary notice over the game ("": gone)
 	void set_fps(const std::string &text);      // the small FPS at the top right; empty hides it   // the small line at the bottom right (version and date)
-	enum class notice_style { banner, notification };
+	enum class notice_style { banner, notification, progress };
 	bool set_notice(const std::string &text, bool over_menu = false,
 		notice_style style = notice_style::banner);  // persistent status; empty hides it, false if its element is missing
+	bool set_replay_progress(double fraction, const std::string &speed, const std::string &elapsed, const std::string &duration);
 
 	bool is_open() const { return m_open; }
 	bool capturing() const { return bool(m_capture); }   // (a key or a seed being typed: every key its)

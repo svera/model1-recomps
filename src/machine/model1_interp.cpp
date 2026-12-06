@@ -2649,7 +2649,7 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 			match[i] = m != shown.end() && k < m->second.size() ? int(m->second[k]) : -1;
 		}
 		const glm::mat4 cx = camera(x), iy = glm::affineInverse(camera(y)), ix = glm::affineInverse(cx);
-		std::unordered_map<uint64_t, glm::mat4> extra_views;
+		std::unordered_multimap<uint64_t, glm::mat4> extra_views;
 		for (const auto &old_slot : x.slots) {
 			if (old_slot.owner != 1 || old_slot.screen_space) continue;
 			for (const auto &object : old_slot.extra) {
@@ -2695,8 +2695,19 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 			// too): where its copy was.
 			if (match[i] < 0 && sy.owner >= 2) {
 				const uint64_t key = (uint64_t(sy.owner) << 32) | sy.polys[0];
-				if (const auto it = extra_views.find(key); it != extra_views.end()) {
-					view[i] = it->second;
+				const auto [first_copy, last_copy] = extra_views.equal_range(key);
+				if (first_copy != last_copy) {
+					view[i] = first_copy->second;
+					auto next_copy = first_copy;
+					if (++next_copy != last_copy) {
+						// A fleet can share both its record and its models; keep each boat at its own place.
+						const glm::vec3 at((iy * to_mat(sy.mat))[3]);
+						float nearest = std::numeric_limits<float>::infinity();
+						for (auto copy = first_copy; copy != last_copy; ++copy) {
+							const float distance = glm::length(glm::vec3((ix * copy->second)[3]) - at);
+							if (distance < nearest) nearest = distance, view[i] = copy->second;
+						}
+					}
 					known[i] = by_extra[i] = 1;
 				}
 				if (known[i]) continue;

@@ -28,6 +28,43 @@
 
 struct model1_video_test
 {
+	static std::array<int, 2> boat_submissions(model1 &machine)
+	{
+		std::array<int, 2> counts{};
+		const auto boat = [&](uint32_t owner) {
+			return owner >= 0x407900 && owner < 0x410000 && machine.read32(owner + 0xa) == 0xffbf6c;
+		};
+		for (const auto &slot : machine.m_logic[1].slots) {
+			if (boat(slot.owner)) counts[0] += int(slot.polys.size());
+			for (const auto &object : slot.extra)
+				if (boat(object.owner)) ++counts[1];
+		}
+		return counts;
+	}
+
+	static std::map<uint32_t, float> boat_separations(model1 &machine, double fraction)
+	{
+		std::map<uint32_t, std::vector<glm::vec3>> positions;
+		const auto &a = machine.m_logic[0], &b = machine.m_logic[1];
+		machine.blend_slots(a, b, fraction);
+		assert(!machine.m_blend_cut);
+		for (size_t i = 0; i < b.slots.size(); ++i) {
+			const auto &slot = b.slots[i];
+			const uint32_t owner = slot.owner;
+			if (owner < 0x407900 || owner >= 0x410000 || machine.read32(owner + 0xa) != 0xffbf6c) continue;
+			if (slot.polys.empty()) continue;
+			const float *matrix = machine.m_blend_ok[i] ? machine.m_blend[i].data() : slot.mat;
+			positions[slot.polys[0]].push_back({matrix[9], matrix[10], matrix[11]});
+		}
+		std::map<uint32_t, float> distances;
+		for (const auto &[polygon, copies] : positions) {
+			assert(copies.size() == 2);
+			distances[polygon] = glm::length(copies[0] - copies[1]);
+		}
+		assert(distances.size() == 5);
+		return distances;
+	}
+
 	// Cars the draw-distance supplement added this picture: {one-piece A8 models, AC bodies}
 	static std::array<int, 2> distant_cars(model1 &machine)
 	{
@@ -918,35 +955,40 @@ static void replay_pad_layout()
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_MISC1, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::none);
 	race_replay::playback_clock clock(60);
-	assert(race_replay::notice(clock, "Player car") == "Replay - Player car - 1x");
+	assert(race_replay::speed_label(clock.speed()) == "1x");
 	clock.change_speed(1, 0);
 	clock.set_direction(-1, 0);
-	assert(race_replay::notice(clock, "Car 9") == "Replay - Car 9 - 2x");
+	assert(race_replay::speed_label(clock.speed()) == "2x");
 	puts("VR replay controller layout passed");
 }
 
-static void replay_boundary_notices()
+static void replay_progress_display()
 {
-	race_replay::boundary_notice boundary;
-	boundary.reset(0);
-	assert(!boundary.update(0, 100));
-	assert(!boundary.update(99, 100));
-	assert(std::string(boundary.update(100, 100)) == "Replay reached the end");
-	assert(!boundary.update(100, 100));
-	assert(!boundary.update(50, 100));
-	assert(std::string(boundary.update(0, 100)) == "Replay reached the beginning");
-	assert(!boundary.update(0, 100));
-	assert(!boundary.update(50, 100));
-	assert(std::string(boundary.update(0, 100)) == "Replay reached the beginning");
-	boundary.reset(100);
-	assert(!boundary.update(100, 100));
-	assert(!boundary.update(99, 100));
-	assert(std::string(boundary.update(100, 100)) == "Replay reached the end");
-	boundary.reset(0);
-	assert(!boundary.update(0, 0));
-	assert(std::string(boundary.update(1, 1)) == "Replay reached the end");
-	assert(std::string(boundary.update(0, 1)) == "Replay reached the beginning");
-	puts("VR replay boundary notifications: seek/restart/step transitions, no repeated or entry notices passed");
+	race_replay::playback_clock clock(60);
+	clock.start(0, 0.5);
+	assert(race_replay::elapsed_label(59, 120, clock, 60) == "0:00");
+	assert(race_replay::elapsed_label(60, 120, clock, 60) == "0:01");
+	assert(race_replay::progress_fraction(10, 20, clock) == 0.525);
+	assert(race_replay::progress_fraction(20, 20, clock) == 1);
+	clock.set_direction(-1, 0);
+	clock.update(8333333, false);
+	assert(race_replay::elapsed_label(60, 120, clock, 60) == "0:00");
+	assert(race_replay::elapsed_label(0, 120, clock, 60) == "0:00");
+	assert(std::fabs(race_replay::progress_fraction(10, 20, clock) - 0.475) < 1e-6);
+	assert(race_replay::progress_fraction(0, 20, clock) == 0);
+	clock.reset(0);
+	assert(race_replay::elapsed_label(120, 120, clock, 60) == "0:02");
+	assert(race_replay::elapsed_label(0, 0, clock, 60) == "0:00");
+	assert(race_replay::elapsed_label(223380, 223380, clock, 60) == "1:02:03");
+	clock.change_speed(1, 0);
+	assert(race_replay::elapsed_label(60, 120, clock, 60) == "0:01");
+	assert(race_replay::progress_fraction(0, 20, clock) == 0);
+	assert(race_replay::progress_fraction(0, 0, clock) == 0);
+	assert(race_replay::duration_label(115, 16000000.0 / (656.0 * 424.0)) == "0:02");
+	assert(race_replay::duration_label(116, 16000000.0 / (656.0 * 424.0)) == "0:03");
+	assert(race_replay::duration_label(7260, 60) == "2:01");
+	assert(race_replay::duration_label(223380, 60) == "1:02:03");
+	puts("VR replay progress: forward/rewind fractions, boundary clamping and recording-rate duration passed");
 }
 
 static void replay_checkpoint_retention()
@@ -960,6 +1002,116 @@ static void replay_checkpoint_retention()
 			assert(recording.checkpoints[j - 1].position < recording.checkpoints[j].position);
 	}
 	assert(recording.checkpoints.front().position < recording.checkpoints.back().position / 2);
+}
+
+static void replay_boats_with_roms(const char *dir, const char *pictures)
+{
+	model1 live(load_regions(dir, game::vr::ID));
+	live.set_drawing(false);
+	live.enable_sound();
+	auto host = make_game_host();
+	bool pc_mode = true;
+	host_context context{.machine = live, .pc_mode = pc_mode};
+	host->start(context);
+	live.reset();
+	game::vr::set_extended_draw_distance(live, true);
+	game::vr::set_lod(live, false);
+	rec::context runtime;
+	rec::hints map;
+	assert(map.read("assets/games/vr/vr_map.txt"));
+	runtime.attach(live.cpu(), "vr");
+	assert(rec::build_native(live.maincpu_rom(), map));
+	live.run_cpu = [&](int cycles) { runtime.run(cycles); };
+	auto play = game::make_auto_play(game::vr::ID, "alternate", 12345, false);
+	assert(play);
+	int frame = 0;
+	while (live.work_ram()[0x1138] != 0x14 && frame < 6500) {
+		assert(input_replay::apply(live, play->frame(++frame, live)).empty());
+		host->before_frame();
+		live.run_frame();
+		host->after_frame();
+		live.m_audio_out.clear();
+	}
+	assert(live.work_ram()[0x1138] == 0x14);
+	auto driver = game::make_auto_play(game::vr::ID, "qualifying", 12345, false);
+	assert(driver);
+	race_replay::race_recorder recorder(live, race_replay::race_recording::MAX_BYTES, true);
+	assert(recorder.start().empty());
+	for (int i = 0; i < 3000; ++i) {
+		assert(input_replay::apply(live, driver->frame(6130 + i, live)).empty());
+		host->before_frame();
+		assert(recorder.begin_frame().empty());
+		live.run_frame();
+		assert(recorder.end_frame().empty());
+		host->after_frame();
+		live.m_audio_out.clear();
+	}
+	recorder.stop();
+	const auto live_hash = input_replay::ram_hash(live);
+	auto regions = load_regions(dir, game::vr::ID);
+	regions.replay_presentation = true;
+	model1 replay(std::move(regions));
+	replay.set_smooth(true);
+	int cpu_calls = 0;
+	replay.run_cpu = [&](int) { ++cpu_calls; };
+	race_replay::race_player player(replay, recorder.share(), [] {
+		assert(false && "scene playback must not reconstruct simulation");
+		return std::string("unexpected reconstruction");
+	}, {}, race_replay::race_player::mode::scenes);
+	assert(player.start(player.length()).empty());
+	assert(host->initialize_replay_camera(replay));
+	auto selected = *replay.replay_camera_override();
+	selected.owner = replay.read32(0x501320);
+	assert(replay.set_replay_camera(selected));
+	replay.set_aspect(2.4f);
+	std::map<std::array<int, 2>, int> counts;
+	std::array<int, 2> previous{};
+	int transitions = 0;
+	int samples = 0;
+	for (size_t position = 0; position <= player.length(); ++position) {
+		assert(player.seek(position).empty());
+		const auto boats = model1_video_test::boat_submissions(replay);
+		++counts[boats];
+		if (position) assert(boats[0] + boats[1] == 10);
+		if (position > 1 && boats != previous) {
+			++transitions;
+			const auto hash = input_replay::ram_hash(replay);
+			replay.set_drawing(true);
+			if (boats[0] == 10) {
+				const auto expected = model1_video_test::boat_separations(replay, 1);
+				for (int sample = 1; sample <= 3; ++sample) {
+					const auto actual = model1_video_test::boat_separations(replay, double(sample) / 4);
+					for (const auto &[polygon, distance] : expected) {
+						assert(actual.at(polygon) > 0.95f * distance);
+						++samples;
+					}
+				}
+			}
+			if (pictures)
+				for (size_t at : {position - 1, position}) {
+					assert(player.seek(at).empty());
+					const auto captured_hash = input_replay::ram_hash(replay);
+					for (int view = 0; view < game::replay_camera_rig::VIEW_COUNT; ++view) {
+						auto camera = *replay.replay_camera_override();
+						camera.view = view;
+						camera.cockpit = view == 1;
+						assert(replay.set_replay_camera(camera));
+						replay.render_smooth(replay.frame_number(), false);
+						assert(replay.replay_camera_available());
+						const auto path = std::string(pictures) + "/boat-" + std::to_string(at) + "-view-" + std::to_string(view) + ".png";
+						assert(write_png(path.c_str(), replay.frame().data(), replay.frame_w(), replay.frame_h()));
+					}
+					assert(input_replay::ram_hash(replay) == captured_hash);
+				}
+			assert(input_replay::ram_hash(replay) == hash);
+		}
+		previous = boats;
+	}
+	for (const auto &[boats, count] : counts)
+		printf("Boat scenes: arcade %d, supplement %d, %d frames\n", boats[0], boats[1], count);
+	assert(samples >= 30 && transitions >= 4 && cpu_calls == 0);
+	assert(input_replay::ram_hash(live) == live_hash);
+	puts("VR replay boats: repeated models retain separate poses at visibility transitions; unchanged RAM and zero CPU calls");
 }
 
 static void race_replay_with_roms(const char *dir, bool native, bool camera_pictures)
@@ -2612,6 +2764,10 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 
 int main(int argc, char **argv)
 {
+	if ((argc == 3 || argc == 4) && std::string(argv[2]) == "--replay-boats") {
+		replay_boats_with_roms(argv[1], argc == 4 ? argv[3] : nullptr);
+		return 0;
+	}
 	if ((argc == 5 || argc == 6) && std::string(argv[2]) == "--profile-replay") {
 		int frames = 0;
 		const std::string value = argv[4];
@@ -2624,7 +2780,7 @@ int main(int argc, char **argv)
 	}
 	replay_playback_timing();
 	replay_pad_layout();
-	replay_boundary_notices();
+	replay_progress_display();
 	if (argc == 2 && std::string(argv[1]) == "--replay-controls") return 0;
 	replay_checkpoint_retention();
 	if (argc == 2 || ((argc == 3 || (argc == 4 && std::string(argv[3]) == "--camera-pictures")) &&
@@ -2638,7 +2794,8 @@ int main(int argc, char **argv)
 	if (argc != 1) {
 		fprintf(stderr, "Usage: %s [regions-directory [--native [--camera-pictures]]]\n"
 			"       %s --replay-controls\n"
-			"       %s regions-directory --profile-replay mode frames [scenario]\n", argv[0], argv[0], argv[0]);
+			"       %s regions-directory --replay-boats [picture-directory]\n"
+			"       %s regions-directory --profile-replay mode frames [scenario]\n", argv[0], argv[0], argv[0], argv[0]);
 		return 1;
 	}
 	for (auto size : {SDL_Point{800, 600}, SDL_Point{801, 601}})

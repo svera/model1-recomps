@@ -187,12 +187,13 @@ pauses, **VIEW** changes camera, and **MENU > Resume** returns to live play.
 Playback starts at normal **1x** speed; reopening replay restores normal speed.
 Replay playback is silent and does not
 pause other players in a local or LAN multiplayer session.
-A permanent orange notification at the bottom-left stays visible throughout replay, including while
-paused or in settings, showing only replay mode, the followed car and playback
-speed. Pausing does not show a controls guide; **X** no longer hides the status.
-The notification disappears when replay closes.
-Reaching the beginning or end shows a temporary orange notification on the left, above the
-replay status, once per arrival rather than repeatedly while paused there.
+A thin progress bar spans the bottom of the screen throughout replay, including while
+paused or in settings. Elapsed replay time appears on the left, its marker contains the
+selected playback speed, and the recording's total time appears on the right.
+The bar is display-only and sits below the LIVE
+Monitor captions and car panel. It replaces the replay status and beginning/end
+notifications, and disappears when replay closes. Pausing does not show a controls guide;
+**X** does not hide the bar.
 Replays pause at the end instead of returning to the race automatically. Seek
 backward to watch again, or use **P / F8**, **Share / Replay**, or Android
 **MENU > Resume** to return to the live race.

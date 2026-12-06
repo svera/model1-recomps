@@ -2167,6 +2167,15 @@ visibility boundary, a banner, a flag or a palm jumped one frame forward, and th
 rides one step back. The pose tests now also follow each record from its last drawn update to its
 first culled update, and they require the same matrices and models in both.
 
+The Acropolis fleet reuses five boat models across ten boats in one record. When a fleet
+returns from renderer-only copies to arcade submissions, smooth replay keeps every older
+copy and pairs each new submission to the closest matching copy in world space. Pairing
+only by record and model collapsed the repeated boats onto the first copy, pulling boats
+away from their proper positions during interpolation. The nonvisual regression
+`build/bin/vr_local_host_test build/vr --replay-boats` drives the Expert course across
+visibility transitions and checks all ten submissions, the repeated models' separation at
+quarter/half/three-quarter fractions, unchanged RAM and zero replay CPU calls.
+
 Each part's matrix is attributed to its R25 record rather than a stale car record for smooth motion.
 The Expert course's roadside advertisement uses the same ownership at caller `FFB607`; otherwise
 the camera-follow interpolation for the stale car makes the sign move as the camera turns.

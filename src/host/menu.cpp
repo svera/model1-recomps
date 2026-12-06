@@ -4,6 +4,7 @@
 #include "RmlUi_Renderer_SDL.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
 
 namespace {
 
@@ -106,7 +107,39 @@ bool game_menu::set_notice(const std::string &text, bool over_menu, notice_style
 	m_notice_over_menu = over_menu;
 	m_notice_style = style;
 	element->SetClass("notification", style == notice_style::notification);
+	element->SetClass("progress", style == notice_style::progress);
 	element->SetInnerRML(text.empty() ? "" : "<span>" + escape(text) + "</span>");
+	show_overlay();
+	return true;
+}
+
+bool game_menu::set_replay_progress(double fraction, const std::string &speed, const std::string &elapsed, const std::string &duration)
+{
+	if (!m->overlay || !std::isfinite(fraction) || fraction < 0 || fraction > 1 || speed.empty() || elapsed.empty() || duration.empty()) return false;
+	auto *notice = m->overlay->GetElementById("notice");
+	if (!notice) return false;
+	if (m_notice_style != notice_style::progress) {
+		notice->SetClass("notification", false);
+		notice->SetClass("progress", true);
+		notice->SetInnerRML("<div id=\"replay-elapsed\"></div><div id=\"replay-track\"><div id=\"replay-fill\"></div>"
+			"<div id=\"replay-marker\"></div></div><div id=\"replay-duration\"></div>");
+	}
+	auto *fill = notice->GetElementById("replay-fill");
+	auto *marker = notice->GetElementById("replay-marker");
+	auto *total = notice->GetElementById("replay-duration");
+	auto *current = notice->GetElementById("replay-elapsed");
+	if (!fill || !marker || !total || !current) return false;
+	const Rml::Property position(float(fraction * 100), Rml::Unit::PERCENT);
+	fill->SetProperty(Rml::PropertyId::Width, position);
+	marker->SetProperty(Rml::PropertyId::Left, position);
+	const auto label = escape(speed), time = escape(duration);
+	if (marker->GetInnerRML() != label) marker->SetInnerRML(label);
+	if (total->GetInnerRML() != time) total->SetInnerRML(time);
+	const auto elapsed_time = escape(elapsed);
+	if (current->GetInnerRML() != elapsed_time) current->SetInnerRML(elapsed_time);
+	m_notice = duration;
+	m_notice_over_menu = true;
+	m_notice_style = notice_style::progress;
 	show_overlay();
 	return true;
 }

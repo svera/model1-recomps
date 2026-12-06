@@ -125,29 +125,28 @@ inline std::string speed_label(double speed)
 	return "1x";
 }
 
-inline std::string notice(const playback_clock &clock, const std::string &target)
+inline double progress_fraction(size_t position, size_t length, const playback_clock &clock)
 {
-	return "Replay" + (target.empty() ? "" : " - " + target) + " - " + speed_label(clock.speed());
+	return length ? std::clamp((double(position) + clock.presentation_offset()) / double(length), 0.0, 1.0) : 0;
 }
 
-class boundary_notice
+inline std::string time_label(uint64_t seconds)
 {
-public:
-	void reset(size_t position) { m_position = position; }
+	const auto two = [](uint64_t value) { return (value < 10 ? "0" : "") + std::to_string(value); };
+	const std::string minutes = seconds >= 3600 ? two(seconds / 60 % 60) : std::to_string(seconds / 60);
+	return (seconds >= 3600 ? std::to_string(seconds / 3600) + ":" : "") + minutes + ":" + two(seconds % 60);
+}
 
-	const char *update(size_t position, size_t length)
-	{
-		const size_t previous = m_position;
-		m_position = position;
-		if (!length || position == previous) return nullptr;
-		if (!position) return "Replay reached the beginning";
-		if (position == length) return "Replay reached the end";
-		return nullptr;
-	}
+inline std::string duration_label(size_t frames, double hz)
+{
+	return time_label(uint64_t(std::ceil(double(frames) / hz)));
+}
 
-private:
-	size_t m_position = 0;
-};
+inline std::string elapsed_label(size_t position, size_t length, const playback_clock &clock, double hz)
+{
+	const double frames = std::clamp(double(position) + clock.presentation_offset(), 0.0, double(length));
+	return time_label(uint64_t(std::floor(frames / hz)));
+}
 
 struct replay_sound_event
 {
