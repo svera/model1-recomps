@@ -2754,7 +2754,7 @@ struct model1_video_test
 			assert(m.m_rt_triangles.empty() == shadows);
 			m.m_gameplay.object = {};
 			assert(draw(0x40179, 0x100ede, true) == baseline);
-			assert(!m.m_rt_triangles.empty());
+			assert(m.m_rt_triangles.empty());   // Screen-space foreground models stay outside the world BVH.
 			assert(draw(0x40000, 0x106ec4, true) == lights_baseline);
 			assert(!m.m_rt_triangles.empty());
 			m.m_gameplay.object = object_effect;

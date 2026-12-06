@@ -557,6 +557,15 @@ private:
 				clear_recording();
 			return;
 		}
+		if (ctx->machine.recorded_scene_has_model(0x100ede)) {
+			recording_error = recorder->stop_before_frame();
+			if (!recording_error.empty()) {
+				fail_recording(std::move(recording_error));
+				return;
+			}
+			recording_complete = true;
+			return;
+		}
 		recording_error = recorder->end_frame();
 		if (!recording_error.empty()) {
 			fail_recording(std::move(recording_error));
@@ -576,10 +585,7 @@ private:
 			}
 		}
 		const uint8_t phase = ctx->machine.work_ram()[0x1138];
-		if (phase == 0x1c) {
-			recorder->stop();
-			recording_complete = true;
-		} else if (phase == 0x03 || phase == 0x07 || phase == 0x10) {
+		if (phase == 0x03 || phase == 0x07 || phase == 0x10) {
 			clear_recording();
 		}
 	}

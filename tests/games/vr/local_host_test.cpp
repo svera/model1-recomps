@@ -28,6 +28,43 @@
 
 struct model1_video_test
 {
+	static bool game_over_rotation(model1 &machine, const char *pictures, int &samples, int &last_frame)
+	{
+		const auto &a = machine.m_logic[0], &b = machine.m_logic[1];
+		if (b.frame == last_frame) return false;
+		for (size_t i = 0; i < b.slots.size(); ++i) {
+			const auto &slot = b.slots[i];
+			if (slot.polys.empty() || slot.polys[0] != 0x100ede) continue;
+			machine.blend_slots(a, b, 0.5);
+			if (!machine.m_blend_ok[i]) continue;
+			last_frame = b.frame;
+			++samples;
+			const auto &from = machine.m_blend_from[i];
+			const auto old = std::find_if(a.slots.begin(), a.slots.end(), [](const auto &part) {
+				return !part.polys.empty() && part.polys[0] == 0x100ede;
+			});
+			if (old != a.slots.end()) {
+				for (int axis = 0; axis < 9; ++axis) assert(std::fabs(from[axis] - old->mat[axis]) < 1e-5f);
+				for (int sample = 1; sample <= 3; ++sample) {
+					const float fraction = float(sample) / 4;
+					machine.blend_slots(a, b, fraction);
+					assert(machine.m_blend_ok[i]);
+					for (int axis = 0; axis < 9; ++axis)
+						assert(std::fabs(machine.m_blend[i][axis] -
+							(old->mat[axis] + (slot.mat[axis] - old->mat[axis]) * fraction)) < 1e-5f);
+				}
+			}
+			if (pictures && (samples <= 3 || samples % 20 == 0)) {
+				machine.set_drawing(true);
+				machine.render_smooth(machine.frame_number(), false);
+				const auto path = std::string(pictures) + "/game-over-" + std::to_string(b.frame) + ".png";
+				assert(write_png(path.c_str(), machine.frame().data(), machine.frame_w(), machine.frame_h()));
+			}
+			return true;
+		}
+		return false;
+	}
+
 	static std::array<int, 2> boat_submissions(model1 &machine)
 	{
 		std::array<int, 2> counts{};
@@ -1002,6 +1039,32 @@ static void replay_checkpoint_retention()
 			assert(recording.checkpoints[j - 1].position < recording.checkpoints[j].position);
 	}
 	assert(recording.checkpoints.front().position < recording.checkpoints.back().position / 2);
+}
+
+static void game_over_rotation_with_roms(const char *dir, const char *pictures)
+{
+	model1 machine(load_regions(dir, game::vr::ID));
+	machine.set_smooth(true);
+	machine.set_drawing(true);
+	machine.reset();
+	rec::context runtime;
+	rec::hints map;
+	assert(map.read("assets/games/vr/vr_map.txt"));
+	runtime.attach(machine.cpu(), "vr");
+	assert(rec::build_native(machine.maincpu_rom(), map));
+	machine.run_cpu = [&](int cycles) { runtime.run(cycles); };
+	auto play = game::make_auto_play(game::vr::ID, "", 12345, false);
+	assert(play);
+	int samples = 0;
+	int last_frame = -1;
+	for (int frame = 1; frame <= 22000 && samples < 400; ++frame) {
+		assert(input_replay::apply(machine, play->frame(frame, machine)).empty());
+		machine.run_frame();
+		machine.m_audio_out.clear();
+		model1_video_test::game_over_rotation(machine, pictures, samples, last_frame);
+	}
+	assert(samples == 400);
+	printf("Game Over gameplay rotation: %d live list pairs retain their own quarter/half/three-quarter turns\n", samples);
 }
 
 static void replay_boats_with_roms(const char *dir, const char *pictures)
@@ -2548,6 +2611,7 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 	bool saw_transition = false, completed = false, retained = false, next_race = false;
 	std::shared_ptr<const race_replay::race_recording> completed_recording;
 	size_t frozen_frames = 0;
+	uint64_t previous_hash = 0;
 	for (int frame = 1; frame <= 20000; frame++) {
 		const auto input = play->frame(frame, machine);
 		for (size_t port = 0; port < input.pressed.size(); port++)
@@ -2662,9 +2726,12 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 			const auto recording = host->race_recording(false);
 			assert(frozen_frames && recording && recording->frames.size() == frozen_frames + 1);
 		}
-		if (restarts == 2 && !completed && phase == 0x1c) {
+		if (restarts == 2 && !completed && host->race_recording(true)) {
 			const auto recording = host->race_recording(true);
 			assert(recording && !recording->frames.empty());
+			assert(machine.recorded_scene_has_model(0x100ede));
+			assert(recording->frames.back().number + 2 == machine.frame_number());
+			assert(recording->frames.back().ram_hash == previous_hash);
 			completed_recording = recording;
 			assert(recording->initial_scene && recording->frames.back().scene);
 			printf("VR replay full-race scenes: %zu frames, %.2f MiB (%s)\n",
@@ -2690,6 +2757,19 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 				if (!error.empty()) fprintf(stderr, "VR completed replay: %s\n", error.c_str());
 				assert(error.empty());
 			}
+			auto scene_regions = load_regions(dir, game::vr::ID);
+			scene_regions.replay_presentation = true;
+			model1 viewer(std::move(scene_regions));
+			viewer.set_drawing(false);
+			viewer.run_cpu = [](int) { assert(false && "scene replay must not run the CPU"); };
+			race_replay::race_player scenes(viewer, recording, race_replay::race_player::mode::scenes);
+			assert(scenes.start(0).empty());
+			for (size_t position = 0; position <= recording->frames.size(); ++position) {
+				assert(scenes.seek(position).empty());
+				assert(!viewer.recorded_scene_has_model(0x100ede));
+			}
+			printf("VR replay cutoff: last frame before GAME OVER, verified RAM and zero-CPU scenes (%s)\n",
+				native ? "native" : "interpreter");
 			assert(!recording->checkpoints.empty());
 			assert(recording->checkpoints.size() <= race_replay::race_recording::MAX_CHECKPOINTS);
 			assert(recording->checkpoints.back().position < recording->frames.size() ||
@@ -2758,12 +2838,17 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 			}
 			next_race = true;
 		}
+		previous_hash = input_replay::ram_hash(machine);
 	}
 	assert(false && "script did not complete two races");
 }
 
 int main(int argc, char **argv)
 {
+	if ((argc == 3 || argc == 4) && std::string(argv[2]) == "--game-over-rotation") {
+		game_over_rotation_with_roms(argv[1], argc == 4 ? argv[3] : nullptr);
+		return 0;
+	}
 	if ((argc == 3 || argc == 4) && std::string(argv[2]) == "--replay-boats") {
 		replay_boats_with_roms(argv[1], argc == 4 ? argv[3] : nullptr);
 		return 0;
@@ -2795,7 +2880,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "Usage: %s [regions-directory [--native [--camera-pictures]]]\n"
 			"       %s --replay-controls\n"
 			"       %s regions-directory --replay-boats [picture-directory]\n"
-			"       %s regions-directory --profile-replay mode frames [scenario]\n", argv[0], argv[0], argv[0], argv[0]);
+			"       %s regions-directory --game-over-rotation [picture-directory]\n"
+			"       %s regions-directory --profile-replay mode frames [scenario]\n", argv[0], argv[0], argv[0], argv[0], argv[0]);
 		return 1;
 	}
 	for (auto size : {SDL_Point{800, 600}, SDL_Point{801, 601}})

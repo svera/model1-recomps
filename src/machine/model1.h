@@ -159,6 +159,7 @@ public:
 	std::string capture_render_scene(std::shared_ptr<const render_scene> &previous, size_t &allocated);
 	std::string load_render_scene(const render_scene &scene);
 	static size_t render_scene_3d_records(const render_scene &scene);
+	bool recorded_scene_has_model(uint32_t polygon) const;
 	void set_scene_recording(bool on) { m_scene_recording = on; }
 	// One video frame: CPU time, the vblank IRQ, the display-list scan and the render.
 	void run_frame();

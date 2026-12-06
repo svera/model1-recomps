@@ -145,8 +145,9 @@ To see or change your actual controller bindings, open **Esc > Controls > Player
 Pad buttons**.
 During solo play, **P** pauses into a replay viewer at the latest recorded frame,
 when a recording is available. The live race stays frozen while you seek, change
-cameras or play the replay. **P** resumes the live race. **Esc** opens the settings
-menu directly, without starting replay. **Left / Right** or the
+cameras or play the replay. Completed race recordings end on the last frame before
+the GAME OVER lettering appears. **P** resumes the live race. **Esc** opens the
+settings menu directly, without starting replay. **Left / Right** or the
 controller D-pad starts backward / forward playback; repeated presses keep that
 direction without jumping. **Down / Up** or controller **L / R** changes speed through
 **0.25x, 0.5x, 1x, 2x and 4x**. **Space** or controller **A** pauses

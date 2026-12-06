@@ -101,9 +101,19 @@ the BVH, so they cast no shadow.
 The screen-space GAME OVER model (`0x100ede`) is also excluded from the BVH, for both shadows
 and reflections. Both object exclusions are selected by VR's gameplay object callback through
 the generic `object_effects::raytrace` flag, which defaults to enabled; the shared renderer
-does not identify these VR models. Traffic lights remain in reflections-only scenes, preserving
+does not identify these VR models. GAME OVER's foreground classification also keeps it out
+of the BVH independently of the callback. Traffic lights remain in reflections-only scenes, preserving
 the existing behavior. Their nonvisual regression is
 `build/bin/model1_video_test --raytrace-game-over-rom build/vr`.
+
+GAME OVER is also classified as a screen-space foreground object, like the SEGA logo.
+During live results its writer can change from the player's record to the still-world
+record. Pairing it as scenery discarded its own rotation and used the camera's movement
+instead, leaving smooth motion at almost the latest pose. Overlay pairing retains the
+lettering's actual older pose regardless of its writer. The nonvisual regression
+`build/bin/vr_local_host_test build/vr --game-over-rotation` runs live gameplay through
+results and checks quarter/half/three-quarter rotation interpolation across 400 list pairs.
+An optional picture-directory argument exports frames for manual inspection only.
 
 VR's surface policies live in `src/games/vr/video.cpp`: banner lettering, road-marking
 classification and depth bias, grandstand material remapping, car-paint/water reflection
@@ -3087,6 +3097,13 @@ list before capturing its initial scene and matching simulation checkpoint.
 Entering phase 12 alone is too early: the preceding sky-only picture has no
 car-camera rig. Starting both captures at the usable frame keeps rewind-to-start
 on the selected rival while preserving every subsequent recorded RAM hash.
+
+Recording ends immediately before the first display list containing the GAME OVER
+model (`0x100ede`), rather than waiting for results phase `0x1c`. The pending frame
+is discarded before scene capture; all retained frames keep their original RAM
+hashes and checkpoints. The live game continues normally. The ROM-backed local-host
+regression verifies the exact preceding frame and checks every recorded scene for
+absence of the lettering with zero simulation CPU calls during scene playback.
 
 Distant rival copies use a stable car-record key so their local poses, and the
 replay camera anchored to them, interpolate between recorded updates as well as

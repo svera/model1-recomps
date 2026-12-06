@@ -396,6 +396,16 @@ template <typename Archive> void model1::archive_render_scene(Archive &ar)
 	}
 }
 
+bool model1::recorded_scene_has_model(uint32_t polygon) const
+{
+	for (const auto &part : m_logic[1].slots) {
+		if (std::find(part.polys.begin(), part.polys.end(), polygon) != part.polys.end()) return true;
+		for (const auto &object : part.extra)
+			if (object.polygon == polygon) return true;
+	}
+	return false;
+}
+
 std::string model1::capture_render_scene(std::shared_ptr<const render_scene> &previous, size_t &allocated)
 {
 	if (m_scanline) return "replay scene capture requires a frame boundary";

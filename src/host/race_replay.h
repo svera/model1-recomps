@@ -285,6 +285,17 @@ public:
 		return m_error;
 	}
 
+	std::string stop_before_frame()
+	{
+		if (!m_active || !m_in_frame || m_machine.scanline() ||
+			m_machine.frame_number() != m_data->frames.back().number + 1)
+			return "invalid replay frame completion";
+		if (!m_error.empty()) return m_error;
+		m_data->frames.pop_back();
+		stop();
+		return {};
+	}
+
 	void stop()
 	{
 		if (!m_active) return;
