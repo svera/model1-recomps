@@ -184,6 +184,14 @@ with tempfile.TemporaryDirectory(prefix="vr-split-screen-") as directory:
     assert "player 2 controller disconnected; returned to solo play" in disconnected
     assert re.search(r"cabinets=1 .*join=0 role=0", disconnected)
 
+    # A failed compositor for the joining cabinet must not replace the renderer that Player 1 shares with it.
+    failed_join = run(["--split-screen"], "10:pad2,80:disconnect2,100:status", frames=300,
+                      environment={"M1_TEST_FAIL_COMPOSE": "1"})
+    assert "player 2 joined, two cabinets running" in failed_join
+    assert "the compositor failed on a shared display; the joining cabinet keeps its renderer" in failed_join
+    assert len(set(re.findall(r"pictures put together on the GPU \(renderer: (\w+)\)", failed_join))) <= 1
+    assert "player 2 controller disconnected; returned to solo play" in failed_join
+
     # Cabinet 1 was saved as master, but the next split-screen launch must boot solo.
     reload = run(["--split-screen"], "10:status")
     assert "cabinet 2 compiled" not in reload
