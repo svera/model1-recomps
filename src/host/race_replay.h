@@ -2,6 +2,7 @@
 
 #include "input_replay.h"
 #include <algorithm>
+#include <cmath>
 #include <new>
 #include <optional>
 #include <string>
@@ -18,6 +19,7 @@ public:
 	{
 		clear_pending();
 		m_last = now;
+		clear_pacing();
 	}
 
 	void clear_pending() { m_pending = 0; }
@@ -61,12 +63,21 @@ public:
 		reset(now);
 	}
 
-	void update(uint64_t now, bool paused)
+	// refresh_hz > 0 (vsync on): elapsed time is taken in whole screen refreshes, drifting a tenth
+	// of the way to the real clock per pass, as the live game paces smooth motion. Sampled raw, each
+	// pass's wake-up jitter moved the replay's moment back and forth: a camera following a car held
+	// the car still and shook the scenery, and arcade pictures were held for uneven refresh counts.
+	void update(uint64_t now, bool paused, double refresh_hz = 0)
 	{
-		const double elapsed = double(now - m_last) / 1e9;
+		double elapsed = double(now - m_last) / 1e9;
 		m_last = now;
+		if (paused) {
+			clear_pacing();
+			return;
+		}
+		elapsed = paced(elapsed, refresh_hz);
 		// Late rendering may skip pictures, but its elapsed simulation time must not be discarded.
-		if (!paused) m_pending += elapsed * m_hz * speed();
+		m_pending += elapsed * m_hz * speed();
 	}
 
 	double speed() const { return speeds[m_speed_index]; }
@@ -78,9 +89,29 @@ public:
 	double presentation_offset() const { return m_direction * std::clamp(m_pending, -1.0, 1.0); }
 
 private:
+	void clear_pacing() { m_even_real = m_even_shown = m_pass_avg = 0; }
+
+	double paced(double elapsed, double refresh_hz)
+	{
+		m_pass_avg = m_pass_avg > 0 ? m_pass_avg + (elapsed - m_pass_avg) * 0.05 : elapsed;
+		const double per = m_pass_avg * refresh_hz, whole = std::round(per);
+		if (refresh_hz <= 0 || elapsed > 0.5 || whole < 1 || std::fabs(per - whole) >= 0.12) {
+			m_even_real = m_even_shown = 0;
+			return elapsed;
+		}
+		const double unit = 1 / refresh_hz, step = std::max(1.0, std::round(elapsed * refresh_hz)) * unit;
+		m_even_real += elapsed;
+		const double behind = m_even_real - m_even_shown;
+		const double result = std::max(0.0, std::fabs(behind - step) > 2 * unit ? behind : step + (behind - step) * 0.1);
+		m_even_shown += result;
+		if (m_even_shown > 1e6) { m_even_real -= m_even_shown; m_even_shown = 0; }
+		return result;
+	}
+
 	double m_hz;
 	double m_pending = 0;
 	uint64_t m_last = 0;
+	double m_even_real = 0, m_even_shown = 0, m_pass_avg = 0;
 	static constexpr double speeds[] = {0.25, 0.5, 1, 2, 4};
 	int m_speed_index = 2, m_direction = 1;
 };
@@ -94,15 +125,20 @@ inline std::string speed_label(double speed)
 	return "1x";
 }
 
+inline constexpr const char *KEYBOARD_CONTROLS =
+	"Left/Right rewind/forward (again: start/end); Up/Down speed; Space pause; C camera; [ / ] previous/next car; P resume";
+inline constexpr const char *CONTROLLER_CONTROLS =
+	"A pause (paused: Right next frame); Left/Right rewind/forward; L/R speed; Up/Down car; "
+	"ZR (RT) game screen/LIVE camera; ZL (LT) V.R. view; Y restart; B end; X hide controls";
+
 inline std::string notice(bool instant, const playback_clock &clock, bool paused,
-	bool settings_open, const std::string &target)
+	bool settings_open, const std::string &target, const char *controls = KEYBOARD_CONTROLS)
 {
 	const std::string status = std::string(instant ? "Instant replay" : "Race replay") +
 		" (" + speed_label(clock.speed()) + ")" +
 		(paused ? " paused" : clock.direction() < 0 ? " rewinding" : " playing");
 	const std::string caption = status + (target.empty() ? "" : " - " + target);
-	return settings_open ? caption : caption +
-		" | Controls: Left/Right rewind/forward (again: start/end); Up/Down speed; Space pause; C camera; [ / ] previous/next car; P resume";
+	return settings_open || !controls || !*controls ? caption : caption + " | Controls: " + controls;
 }
 
 struct replay_sound_event
@@ -546,6 +582,23 @@ inline std::string set_direction(race_player &player, playback_clock &clock, boo
 {
 	clock.set_direction(direction, now);
 	paused = direction < 0 ? player.target() == 0 : player.target() == player.length();
+	return {};
+}
+
+// Shows the next frame and stays paused.
+inline std::string step_forward(race_player &player, playback_clock &clock, uint64_t now)
+{
+	if (player.seeking() || player.target() >= player.length()) return {};
+	clock.set_direction(1, now);
+	return player.seek(player.target() + 1);
+}
+
+// Plays from the beginning, forward, at the chosen speed.
+inline std::string restart(race_player &player, playback_clock &clock, bool &paused, uint64_t now)
+{
+	if (const auto error = player.seek(0); !error.empty()) return error;
+	clock.set_direction(1, now);
+	paused = false;
 	return {};
 }
 

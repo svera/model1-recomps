@@ -274,6 +274,7 @@ public:
 	const std::optional<replay_camera> &replay_camera_override() const { return m_replay_camera; }
 	bool replay_camera_available() const { return m_replay_camera_available.load(std::memory_order_relaxed); }
 	std::vector<uint32_t> replay_camera_targets() const;
+	const game::replay_camera_rig *replay_camera_rig(uint32_t owner) const;
 	bool replay_camera_available_at(double now);
 	bool replay_scene_ready() const;
 	void set_rear_view(bool on) { m_rear_view = on; }
@@ -615,6 +616,9 @@ private:
 	// per slot of the newer list, its keyed extras' pairs in the older list's paired slot (-1: none)
 	std::vector<std::vector<int>> m_extra_pair;
 	std::vector<const std::vector<game::render_object> *> m_extra_from;
+	// keyed extras with no pair whose car the game drew in the older list: their older transform
+	// from that part, by (slot << 32 | extra)
+	std::unordered_map<uint64_t, std::array<float, 12>> m_extra_switched;
 	double m_extra_alpha = 1;
 	// while an object is drawn blended: its shades too (push_object)
 	const float *m_shade_from = nullptr, *m_shade_to = nullptr, *m_shade_light = nullptr;
@@ -723,7 +727,11 @@ private:
 	std::vector<uint32_t> m_tile_coord;             // where each m_tile_tmp pixel came from
 	sky_art *m_sky_now = nullptr, *m_sky_last = nullptr;
 	bool m_sky_smooth = false;
+	// A sky drawn only in replay keeps the original pixels, like the live tile sky it stands in for.
+	bool sky_filter() const { return m_sky_smooth && !(m_video && m_video->sky_replay_only); }
 	bool m_blend_cut = false, m_replay_older = false;   // smooth motion at a cut: the older list shown
+	// The blended still world's camera turn (column-major), for replay cameras.
+	std::optional<std::array<float, 9>> m_replay_world_turn;
 	int m_cut_frame = -1;                              // the newest cut (its list's frame)
 	bool m_sky_settling_now = false;                   // this picture is just after a cut, the sky still moving into place
 	void init_skies();
@@ -860,6 +868,11 @@ private:
 	void pin_hud_direct(point_t *points, quad_t *quads);
 	void widen_direct(point_t *points, quad_t *quads);
 	void draw_tiles(bitmap_rgb32 &bitmap, const rectangle &cliprect, int layer, int flags);
+	// A replay's presentation-only tile artwork (gameplay replay_overlay) as a 1x layer image: KEY
+	// where it has nothing, pinned to the edge as the HUD it stands in for. False: there is none.
+	bool replay_overlay_image(bitmap_rgb32 &out, uint64_t &key, uint64_t &gen);
+	bitmap_rgb32 m_replay_overlay;
+	uint64_t m_replay_overlay_key = ~0ull, m_replay_overlay_gen = 0;
 	bool stretch_backdrops() const { return !m_video || m_video->stretch_backdrops; }
 	// A replay-only panorama in widescreen: play shows the 4:3 tile sky stretched across the width,
 	// so the panorama is drawn with that same stretch (else pausing into a replay changed the clouds).

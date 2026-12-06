@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 
-vr, wingwar, regions, test_host = (Path(arg).resolve() for arg in sys.argv[1:])
+vr, wingwar, regions, test_host = (Path(arg).resolve() for arg in sys.argv[1:5])
 with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
     data = Path(directory)
     for region in regions.glob("*.bin"):
@@ -25,6 +25,22 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
             capture_output=True, text=True, timeout=120)
         assert result.returncode == 0, result.stderr
         return result.stderr
+
+    replay_controls = run(
+        "10:fourpads,20:tap1,100:tab,1500:tap1,1502:status,"
+        "1504:menu1,1506:status,1508:escape,1510:status,"
+        "1512:replayhide,1514:status,1516:tap1,1518:status,"
+        "1520:menu1,1522:status,1524:escape,1526:status,1528:close",
+        frames=20000)
+    states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", replay_controls)
+    replay_states = re.findall(
+        r"two cabinets: replay player=1 .*paused=(\d+) .*controls=(\d+)", replay_controls)
+    assert len(states) == 7 and all(frame == states[0][0] for frame, _ in states), replay_controls
+    assert [menu for _, menu in states] == ["0", "1", "0", "0", "0", "1", "0"], replay_controls
+    assert replay_states == [("1", "1")] * 3 + [("1", "0")] + [("0", "1")] * 3, replay_controls
+    print("VR replay controller events: Start pauses/shows controls, Select opens settings, live race stays frozen")
+    if sys.argv[5:] == ["--replay-controls"]:
+        sys.exit(0)
 
     solo = run("10:p,20:p,40:status,60:close", "--split-screen", "--split-layout", "top-bottom")
     assert "1 cabinet(s) running, 0/0 link exchanges" in solo

@@ -618,6 +618,8 @@ private:
 	bool initialize_replay_camera(model1 &machine) const override { return game::vr::initialize_replay_camera(machine); }
 	bool cycle_replay_camera(model1 &machine) const override { return game::vr::cycle_replay_camera(machine); }
 	bool cycle_replay_target(model1 &machine, int direction) const override { return game::vr::cycle_replay_target(machine, direction); }
+	bool toggle_replay_live_camera(model1 &machine) const override { return game::vr::toggle_replay_live_camera(machine); }
+	bool cycle_replay_vr_view(model1 &machine) const override { return game::vr::cycle_replay_vr_view(machine); }
 	std::string replay_target_label(model1 &machine) const override { return game::vr::replay_target_label(machine); }
 
 	menu_steering menu_wheel;

@@ -351,7 +351,7 @@ void model1::scale_sky_px(const sky_art &a, int s, bool smooth, std::vector<uint
 void model1::scale_sky(const sky_art &a)
 {
 	m_sky_edges_art = nullptr;                      // the edge colours are worked out again
-	scale_sky_px(a, m_scale, m_sky_smooth, m_sky_scaled, [](int n, const std::function<void(int, int)> &f) { parallel_rows(n, f); });
+	scale_sky_px(a, m_scale, sky_filter(), m_sky_scaled, [](int n, const std::function<void(int, int)> &f) { parallel_rows(n, f); });
 	m_sky_scaled_for = &a;
 	m_sky_scaled_s = m_scale;
 	m_sky_gen = ++m_sky_gen_next;
@@ -368,17 +368,17 @@ bool model1::sky_ready(const sky_art &a)
 	if (m_sky_scaled_for == &a && m_sky_scaled_s == m_scale) return true;
 	const uint64_t version = a.original ? a.pen_sig : 0;
 	const bool same_job = m_sky_job.valid() && m_sky_job_for == &a && m_sky_job_s == m_scale &&
-						  m_sky_job_smooth == m_sky_smooth && m_sky_job_version == version;
+						  m_sky_job_smooth == sky_filter() && m_sky_job_version == version;
 	if (!same_job) {
 		if (m_sky_job.valid()) m_sky_job.wait();      // (an old one's, no longer wanted)
-		m_sky_job_for = &a; m_sky_job_s = m_scale; m_sky_job_smooth = m_sky_smooth; m_sky_job_version = version;
+		m_sky_job_for = &a; m_sky_job_s = m_scale; m_sky_job_smooth = sky_filter(); m_sky_job_version = version;
 		m_sky_job_frame = m_frame;
 		m_sky_job_gen = ++m_sky_gen_next;
 		if (getenv("M1_DBG_SKY")) fprintf(stderr, "DBG sky job frame %llu art %p s %d smooth %d version %llx\n", (unsigned long long)m_frame, (const void *)&a, m_scale, int(m_sky_smooth), (unsigned long long)version);
 		auto art = std::make_shared<sky_art>();
 		art->px = a.px; art->w = a.w; art->h = a.h; art->rows = a.rows; art->original = a.original;
 		const int s = m_scale;
-		const bool smooth = m_sky_smooth;
+		const bool smooth = sky_filter();
 		std::vector<uint32_t> *out = &m_sky_job_px;
 		m_sky_job = std::async(std::launch::async, [art, s, smooth, out] {
 			const uint64_t t0 = trace_ns();

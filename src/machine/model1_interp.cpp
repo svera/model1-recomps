@@ -2186,10 +2186,15 @@ void model1::smooth_extra(size_t n, const std::array<float, 12> &local, float *o
 {
 	std::copy(local.begin(), local.end(), out);
 	if (!m_replaying || (m_replay_older && !m_replay_extra) || m_replay_slot < 0 || m_replay_slot >= int(m_blend_ok.size()) ||
-		!m_blend_ok[m_replay_slot] || size_t(m_replay_slot) >= m_extra_pair.size() || !m_extra_from[m_replay_slot]) return;
+		!m_blend_ok[m_replay_slot] || size_t(m_replay_slot) >= m_extra_pair.size()) return;
 	const auto &pairs = m_extra_pair[m_replay_slot];
-	if (n >= pairs.size() || pairs[n] < 0) return;
-	const auto &from = *(*m_extra_from[m_replay_slot])[pairs[n]].transform;
+	const std::array<float, 12> *switched = nullptr;
+	if (n >= pairs.size() || pairs[n] < 0) {
+		const auto it = m_extra_switched.find((uint64_t(m_replay_slot) << 32) | n);
+		if (it == m_extra_switched.end()) return;
+		switched = &it->second;
+	}
+	const auto &from = switched ? *switched : *(*m_extra_from[m_replay_slot])[pairs[n]].transform;
 	for (int k = 0; k < 12; k++) out[k] = float(from[k] + (local[k] - from[k]) * m_extra_alpha);
 	if (swung(from.data(), local.data())) turn_blend(from.data(), local.data(), m_extra_alpha, out);
 }
@@ -2203,9 +2208,11 @@ void model1::blend_slots(const logic_frame &a, const logic_frame &b, double alph
 	m_blend_light.assign(b.slots.size(), {});
 	m_extra_pair.assign(b.slots.size(), {});
 	m_extra_from.assign(b.slots.size(), nullptr);
+	m_extra_switched.clear();
 	m_extra_alpha = alpha;
 	m_blend_cut = false;
 	m_blend_zooms.clear();
+	m_replay_world_turn.reset();
 	if (alpha >= 1 && !m_replay_older) return;
 	if (a.slots.empty()) return;
 	// A view's repeated zoom writes are one projection, not separate object animations.
@@ -2607,6 +2614,7 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 		match.assign(ny, -1);
 		view.assign(ny, glm::mat4(1));
 		known.assign(ny, 0);
+		std::vector<char> by_extra(ny, 0);
 		const owners_t ox = by_owner(x), oy = by_owner(y);
 		for (const auto &[owner, ys] : oy) {
 			auto it = ox.find(owner);
@@ -2683,11 +2691,13 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 				}
 				continue;
 			}
-			if (match[i] < 0 && sy.owner >= 2 && !sy.camera_follow) {
+			// A car drawn by the game now and by the draw-distance copies before (the camera's car
+			// too): where its copy was.
+			if (match[i] < 0 && sy.owner >= 2) {
 				const uint64_t key = (uint64_t(sy.owner) << 32) | sy.polys[0];
 				if (const auto it = extra_views.find(key); it != extra_views.end()) {
 					view[i] = it->second;
-					known[i] = 1;
+					known[i] = by_extra[i] = 1;
 				}
 				if (known[i]) continue;
 			}
@@ -2699,8 +2709,10 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 		}
 		for (const auto &[owner, ys] : oy) {
 			if (owner < 2) continue;
+			// (one of its parts placed by its copy first: a part fixed before the camera moves with it)
 			int lead = -1;
-			for (size_t i : ys) if (match[i] >= 0 && !overlay(y.slots[i])) { lead = int(i); break; }
+			for (size_t i : ys) if (by_extra[i]) { lead = int(i); break; }
+			if (lead < 0) for (size_t i : ys) if (match[i] >= 0 && !overlay(y.slots[i])) { lead = int(i); break; }
 			if (lead < 0) continue;
 			// the record's move in the world, taken back from the newer part's place
 			const glm::mat4 back = ix * view[lead] * glm::affineInverse(iy * to_mat(y.slots[lead].mat));
@@ -2726,6 +2738,11 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 	const glm::vec3 eye = glm::mix(glm::vec3(ia[3]), glm::vec3(ib[3]), u);
 	glm::mat4 raw_camera = glm::mat4_cast(raw_turn);
 	raw_camera[3] = glm::vec4(-glm::mat3(raw_camera) * eye, 1);
+	if (!m_blend_cut) {
+		const glm::mat3 world(raw_camera);
+		auto &turn = m_replay_world_turn.emplace();
+		for (int c = 0; c < 3; c++) for (int r = 0; r < 3; r++) turn[c * 3 + r] = world[c][r];
+	}
 	const bool smooth_turn = !m_blend_cut && a.turn_age > 0 && b.turn_age == 2 && !(a.turn_hold > 0 && b.turn_hold > 0);
 	glm::quat smooth_camera_turn = raw_turn;
 	if (smooth_turn) {
@@ -2826,6 +2843,43 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 			}
 		}
 		pair_extras(a, b, extra_match);
+		// A car the game drew before and the draw-distance copies draw now: each copy from the
+		// game's part of the same model, in its slot's older place (a part whose model changed,
+		// a wheel turning, keeps its place on a part that didn't).
+		std::unordered_map<uint64_t, std::vector<size_t>> drawn;
+		for (size_t q = 0; q < a.slots.size(); q++) {
+			const slot &sa = a.slots[q];
+			if (sa.owner >= 2 && !sa.polys.empty() && !overlay(sa)) drawn[(uint64_t(sa.owner) << 32) | sa.polys[0]].push_back(q);
+		}
+		for (size_t i = 0; i < nb && !drawn.empty(); i++) {
+			const slot &sb = b.slots[i];
+			if (!m_blend_ok[i] || sb.owner != 1 || sb.screen_space) continue;
+			const glm::mat4 parent_back = glm::affineInverse(from[i]);
+			std::unordered_map<uint32_t, glm::mat4> moved;   // per car: its older place from its newer
+			std::vector<size_t> later;
+			for (size_t n = 0; n < sb.extra.size(); n++) {
+				const auto &object = sb.extra[n];
+				if (!object.key || !object.transform || object.owner < 2) continue;
+				if (n < m_extra_pair[i].size() && m_extra_pair[i][n] >= 0) continue;
+				const auto it = drawn.find((uint64_t(object.owner) << 32) | object.polygon);
+				if (it == drawn.end() || it->second.size() != 1) { later.push_back(n); continue; }
+				const glm::mat4 local = to_mat(object.transform->data());
+				const glm::mat4 older = parent_back * to_mat(a.slots[it->second[0]].mat);
+				if (glm::length(glm::vec3(older[3]) - glm::vec3(local[3])) > 20) continue;
+				std::array<float, 12> out;
+				from_mat(older, out.data());
+				m_extra_switched[(uint64_t(i) << 32) | n] = out;
+				moved.emplace(object.owner, older * glm::affineInverse(local));
+			}
+			for (size_t n : later) {
+				const auto &object = sb.extra[n];
+				const auto it = moved.find(object.owner);
+				if (it == moved.end()) continue;
+				std::array<float, 12> out;
+				from_mat(it->second * to_mat(object.transform->data()), out.data());
+				m_extra_switched[(uint64_t(i) << 32) | n] = out;
+			}
+		}
 	}
 	for (size_t i = 0; i < nb; i++)
 		if (!b.slots[i].polys.empty()) m_smooth_stats[m_blend_ok[i] ? 2 : 0]++;

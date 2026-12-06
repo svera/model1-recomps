@@ -1642,10 +1642,76 @@ void model1::fill_backdrop_sides(bitmap_rgb32 &pixels, int layer, int flags)
 	}
 }
 
+bool model1::replay_overlay_image(bitmap_rgb32 &out, uint64_t &key, uint64_t &gen)
+{
+	if (!m_regions.replay_presentation || m_free_cam || !m_gameplay.replay_overlay) return false;
+	const auto tiles = m_gameplay.replay_overlay();
+	if (tiles.empty()) return false;
+	constexpr uint32_t KEY = 0xff000000;
+	// Each group is pinned to the widened screen's edge on its own, like the monitor's caption
+	// (left) and car panel (right).
+	std::vector<int> offsets;
+	for (const auto &t : tiles)
+		offsets.push_back(int(hud_edge_offset(float(t.col * 8), float((t.col + t.w) * 8 - 1))));
+	const int tw = SCREEN_W + 2 * m_ext;
+	uint64_t k = 0x7265706c61790000ull;   // (apart from parts_composite's keys for the same image)
+	auto mix = [&](uint64_t v) { k = (k ^ v) * 1099511628211ull; };
+	mix(uint64_t(m_ext)); mix(m_tile_palette_revision); mix(m_tiles.char_gen);
+	for (size_t i = 0; i < tiles.size(); i++) {
+		const auto &t = tiles[i];
+		mix(uint64_t(t.col) << 48 | uint64_t(t.row) << 32 | uint64_t(t.w) << 16 | uint64_t(t.h));
+		mix(uint64_t(int64_t(offsets[i])));
+		for (uint16_t e : t.entries) mix(e);
+	}
+	if (k == key && out.width() == tw && out.height() == SCREEN_H) return true;
+	key = k;
+	if (out.width() != tw || out.height() != SCREEN_H) out.allocate(tw, SCREEN_H);
+	out.fill(KEY);
+	for (size_t i = 0; i < tiles.size(); i++) {
+		const auto &t = tiles[i];
+		const int offset = offsets[i];
+		for (int ty = 0; ty < t.h; ty++)
+			for (int tx = 0; tx < t.w && size_t(ty * t.w + tx) < t.entries.size(); tx++) {
+				const uint16_t entry = t.entries[size_t(ty * t.w + tx)];
+				const uint32_t code = m_tiles.tile_code(entry), colour = (entry >> 7) & 0xff;
+				for (int y = 0; y < 8; y++) {
+					const int Y = (t.row + ty) * 8 + y;
+					if (Y < 0 || Y >= SCREEN_H) continue;
+					const uint32_t bits = uint32_t(m_tiles.char_r(code * 16 + y * 2)) << 16 | m_tiles.char_r(code * 16 + y * 2 + 1);
+					for (int x = 0; x < 8; x++) {
+						const uint32_t pen = (bits >> (28 - 4 * x)) & 0xf;
+						const int X = m_ext + offset + (t.col + tx) * 8 + x;
+						if (pen && X >= 0 && X < tw) out.pix(Y, X) = m_pens[(colour * 16 + pen) & 0x1fff];
+					}
+				}
+			}
+	}
+	gen++;
+	return true;
+}
+
 // The 2D layers are drawn at the arcade's resolution and scaled up to the render's.
 void model1::draw_tiles(bitmap_rgb32 &bitmap, const rectangle &cliprect, int layer, int flags)
 {
-	if ((m_free_cam || m_regions.replay_presentation) && layer != 4 && layer != 6) return;
+	if ((m_free_cam || m_regions.replay_presentation) && layer != 4 && layer != 6) {
+		// The recorded HUD stays hidden; a replay's own artwork takes the top layer's place.
+		if (layer == 1 && replay_overlay_image(m_replay_overlay, m_replay_overlay_key, m_replay_overlay_gen)) {
+			const int s = m_scale, w = std::min(m_replay_overlay.width(), bitmap.width() / s);
+			parallel_rows(SCREEN_H, [&](int ya, int yb) {
+				for (int y = ya; y < yb; y++) {
+					const uint32_t *src = &m_replay_overlay.pix(y);
+					for (int x = 0; x < w; x++) {
+						if (src[x] == 0xff000000) continue;
+						for (int dy = 0; dy < s; dy++) {
+							uint32_t *d = &bitmap.pix(y * s + dy, x * s);
+							for (int dx = 0; dx < s; dx++) d[dx] = blend_layer_pixel(src[x], d[dx]);
+						}
+					}
+				}
+			});
+		}
+		return;
+	}
 	static const int skip = getenv("M1_TILE_SKIP") ? strtol(getenv("M1_TILE_SKIP"), nullptr, 16) : 0;
 	if (skip & (1 << layer)) return;
 	std::array<float, SCREEN_H> slide_rows;
@@ -1969,6 +2035,10 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 		// the layers are made from the tile RAM it writes. (Its place in the parts' list is the same.)
 		if (m_parts && show_hud) {
 			parts_composite(m_top, m_top_key, m_top_gen, { 7, 5, 3, 1 });
+			m_parts->img[TEX_TOP] = { &m_top.pix(0), m_top.width(), m_top.height(), size_t(m_top.width()), m_top_gen };
+			gpu_op o; o.tex = TEX_TOP; o.sw = float(m_top.width()); o.sh = SCREEN_H; o.dw = float(m_top.width() * m_scale); o.dh = float(SCREEN_H * m_scale);
+			m_parts->ops.push_back(o);
+		} else if (m_parts && replay_overlay_image(m_top, m_top_key, m_top_gen)) {
 			m_parts->img[TEX_TOP] = { &m_top.pix(0), m_top.width(), m_top.height(), size_t(m_top.width()), m_top_gen };
 			gpu_op o; o.tex = TEX_TOP; o.sw = float(m_top.width()); o.sh = SCREEN_H; o.dw = float(m_top.width() * m_scale); o.dh = float(SCREEN_H * m_scale);
 			m_parts->ops.push_back(o);

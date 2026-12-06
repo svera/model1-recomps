@@ -156,12 +156,23 @@ struct replay_camera_rig
 	uint32_t owner;
 	// Model-to-view matrices: player and broadcast views, followed by their look-back views.
 	std::array<std::array<float, 12>, VIEW_COUNT * 2> views;
+	// Optional world-to-view rotations, independent of the followed car's pose.
+	std::optional<std::array<std::array<float, 9>, VIEW_COUNT * 2>> eye_turns;
 	std::array<std::array<float, 2>, VIEW_COUNT * 2> sky_scroll{};
 	std::array<std::array<float, 2>, VIEW_COUNT * 2> zoom{};
 	std::array<uint32_t, VIEW_COUNT * 2> cut{};
 	// A culled car still needs its recorded model-to-view pose when followed.
 	std::optional<std::array<float, 12>> anchor;
 	uint32_t texture = 0, polygon = 0;
+};
+
+// Tile-map entries (as the tile RAM holds them, w x h, row-major) placed at an arcade tile
+// column and row: artwork a replay draws over its picture with the machine's own tiles.
+struct replay_tiles
+{
+	int col = 0, row = 0, w = 0, h = 0;
+	std::vector<uint16_t> entries;
+	bool operator==(const replay_tiles &) const = default;
 };
 
 enum class tile_cache_policy { frame, revision, revision_ignore_palette };
@@ -208,6 +219,8 @@ struct gameplay_callbacks
 	std::function<bool(uint32_t, uint32_t)> replay_camera_anchor_model;
 	std::function<std::vector<replay_camera_rig>()> replay_camera_rigs;
 	std::function<std::optional<replay_sky_inputs>()> replay_sky;
+	// Presentation-only tile artwork over a replay whose recorded HUD is hidden (never written to RAM).
+	std::function<std::vector<replay_tiles>()> replay_overlay;
 	// Renderer-only model selection; false omits the object from this view.
 	std::function<bool(uint32_t, uint32_t &, uint32_t &, uint32_t &)> replay_camera_model;
 	std::function<std::vector<render_object>(uint32_t, uint32_t)> replay_camera_parts;

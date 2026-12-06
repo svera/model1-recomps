@@ -263,6 +263,12 @@ int32_t replay_cockpit_rpm(model1 &machine, uint32_t owner)
 
 std::vector<game::replay_camera_rig> replay_camera_rigs(model1 &machine)
 {
+	auto turn_values = [](const glm::mat3 &m) {
+		std::array<float, 9> t;
+		for (int c = 0; c < 3; c++)
+			for (int r = 0; r < 3; r++) t[c * 3 + r] = m[c][r];
+		return t;
+	};
 	std::vector<game::replay_camera_rig> rigs;
 	for (uint32_t car = 0x400d00; car <= 0x403280; car += 0x280) {
 		if (!(machine.read32(car) & 0x80000000)) continue;
@@ -288,6 +294,7 @@ std::vector<game::replay_camera_rig> replay_camera_rigs(model1 &machine)
 		const float sky_y = player ? float(sky_height >= 512 ? sky_height - 1024 : sky_height) :
 			-384 * std::sin(sky_pitch * (2.0f * 3.14159265358979323846f / 65536.0f));
 		game::replay_camera_rig rig{car, {}};
+		rig.eye_turns.emplace();
 		if (!player) {
 			const auto world = record_pose(machine, car, {
 				int16_t(angle(0x4e) + angle(0x6e)), angle(0x4c), angle(0x50)
@@ -322,8 +329,9 @@ std::vector<game::replay_camera_rig> replay_camera_rigs(model1 &machine)
 				const glm::vec3 offset = rear && view == 1 ?
 					camera.rotation * glm::inverse(forward.rotation) * glm::vec3(0, y, z) : glm::vec3(0, y, z);
 				camera.position = offset + camera.rotation * body.position;
-				camera.rotation *= body.rotation;
 				const int index = view + rear * game::replay_camera_rig::VIEW_COUNT;
+				(*rig.eye_turns)[index] = turn_values(camera.rotation);
+				camera.rotation *= body.rotation;
 				rig.views[index] = camera.transform();
 				rig.sky_scroll[index] = {uint16_t(yaw + rear * 0x8000) / 32.0f, sky_y};
 			}
@@ -377,8 +385,9 @@ std::vector<game::replay_camera_rig> replay_camera_rigs(model1 &machine)
 					camera.rotate_y(int16_t(-int(angle(0x2c))));
 					camera.position += camera.rotation * body.position;
 				}
-				camera.rotation *= body.rotation;
 				const int index = view + rear * game::replay_camera_rig::VIEW_COUNT;
+				(*rig.eye_turns)[index] = turn_values(camera.rotation);
+				camera.rotation *= body.rotation;
 				rig.views[index] = camera.transform();
 				const uint16_t sky_yaw = entry ? uint16_t(-int(yaw)) : uint16_t(angle(0x2c) + rear * 0x8000);
 				rig.sky_scroll[index] = {sky_yaw / 32.0f,
@@ -395,14 +404,17 @@ std::vector<game::replay_camera_rig> replay_camera_rigs(model1 &machine)
 
 // The animated props whose handlers test a visibility mask first, at handler + 0F.
 struct animated_prop { uint32_t handler, mask; };
-constexpr std::array<animated_prop, 11> ANIMATED_PROPS{ {
+constexpr std::array<animated_prop, 14> ANIMATED_PROPS{ {
 	{ 0xffaab5, 0x501ac0 },   // light pole
+	{ 0xffabd1, 0x501aa0 },   // prop with a pass-by sound
 	{ 0xffb0dc, 0x501ac0 },   // start/goal banner
+	{ 0xffb56f, 0x501aa0 },   // Expert roadside advertisement
 	{ 0xffb66a, 0x501ac0 },   // building beside the windmill
 	{ 0xffb75a, 0x501ac0 },   // windmill
 	{ 0xffbf6c, 0x501aa0 },   // Acropolis sailboats
 	{ 0xffc1a3, 0x501aa0 },   // flag
 	{ 0xffd0d3, 0x501ac0 },   // Big Forest arrow board
+	{ 0xffd635, 0x501aa0 },   // roller coaster
 	{ 0xffd76b, 0x501aa0 },   // Bay Bridge rides
 	{ 0xffd919, 0x501aa0 },
 	{ 0xffdaab, 0x501aa0 },
@@ -455,6 +467,22 @@ void prepare_scenery(model1 &machine, gameplay_state &state)
 bool supplement_cell(const gameplay_state &state, int cell)
 {
 	return state.extended_draw_distance || (state.nearby_scenery[cell / 32] & (1u << (cell % 32)));
+}
+
+// FEFB8F's parts reach FF8500 through FF84A2 with the car in R19: the one-piece model (FEFC36)
+// or the shadow, body and wheels (FEFC9E, FEFCE0, FEFD12). The cars' loops test the mask first.
+void note_listed_car(model1 &machine, gameplay_state &state)
+{
+	if (machine.cpu().pc() != 0xff8500) return;
+	const uint32_t caller = machine.read32(machine.cpu().reg(31));
+	if (caller != 0xfefc3c && caller != 0xfefca4 && caller != 0xfefce6 && caller != 0xfefd18) return;
+	const uint32_t car = machine.cpu().reg(19);
+	if (car < 0x400d00 || car > 0x403280 || (car - 0x400d00) % 0x280) {
+		fprintf(stderr, "VR draw distance: invalid drawn car record %06x\n", car);
+		std::abort();
+	}
+	state.listed_cars[(car - 0x400d00) / 0x280] = true;
+	state.car_pass_seen = true;
 }
 
 std::vector<render_object> scenery_objects(model1 &machine, gameplay_state &state)
@@ -528,7 +556,10 @@ std::vector<render_object> scenery_objects(model1 &machine, gameplay_state &stat
 				std::abort();
 			}
 			if (!supplement_cell(state, cell)) continue;
-			if (machine.read32(0x501ac0 + cell / 32 * 4) & (1u << (cell % 32))) continue;
+			// (the cars this list already has, not the mask: FF7C40 rebuilt it after the car pass,
+			// and a car crossing a cell edge was drawn by both, or for a list by neither)
+			if (state.listed_cars[(car - 0x400d00) / 0x280]) continue;
+			if (!state.car_pass_seen && (machine.read32(0x501ac0 + cell / 32 * 4) & (1u << (cell % 32)))) continue;
 			auto number = [&](uint32_t offset) { return std::bit_cast<float>(machine.read32(car + offset)); };
 			auto angle = [&](uint32_t offset) { return int16_t(machine.read16(car + offset)); };
 			const int yaw = int16_t(machine.read16(car + 0x4e) + machine.read16(car + 0x6e));
@@ -652,7 +683,8 @@ std::vector<render_object> scenery_objects(model1 &machine, gameplay_state &stat
 			std::abort();
 		}
 		if (!supplement_cell(state, int(cell))) continue;
-		const bool ride = prop->handler == 0xffd76b || prop->handler == 0xffd919 || prop->handler == 0xffdaab;
+		const bool ride = prop->handler == 0xffd635 || prop->handler == 0xffd76b ||
+			prop->handler == 0xffd919 || prop->handler == 0xffdaab;
 		if (ride && !machine.read8(RIDES_ENABLED)) continue;
 		for (auto &object : animated_prop_objects(machine, record)) objects.push_back(std::move(object));
 	}
@@ -757,7 +789,14 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		if ((mask & 0xff) && machine.cpu().pc() == SCENERY_READY_PC)
 			prepare_scenery(machine, *state);
 	};
-	callbacks.matrix_objects = [&machine, state](uint32_t &) { return scenery_objects(machine, *state); };
+	callbacks.matrix_objects = [&machine, state](uint32_t &word) {
+		if (word == 0) {
+			state->listed_cars.fill(false);
+			state->car_pass_seen = false;
+		}
+		note_listed_car(machine, *state);
+		return scenery_objects(machine, *state);
+	};
 	callbacks.rear_view_pivot = [&machine](uint32_t owner) {
 		// FEFB46 submits the car's world-space origin; HUD writers can leave R19 at the car too.
 		return machine.read8(0x501d02) != 1 && owner == machine.read32(0x501320) &&
@@ -769,6 +808,7 @@ gameplay_callbacks create_gameplay(model1 &machine)
 	};
 	callbacks.replay_camera_rigs = [&machine] { return replay_camera_rigs(machine); };
 	callbacks.replay_sky = [state] { return state->replay_sky; };
+	callbacks.replay_overlay = [&machine] { return replay_caption_tiles(machine); };
 	callbacks.replay_camera_anchor_model = [&machine](uint32_t owner, uint32_t polygon) {
 		if (owner < 0x400d00 || owner > 0x403280 || (owner - 0x400d00) % 0x280 ||
 			!(machine.read32(owner) & 0x80000000)) return false;
@@ -972,7 +1012,8 @@ gameplay_callbacks create_gameplay(model1 &machine)
 				// only the first cell; later cells still use the arcade's remaining budget.
 				if (pc == 0xff84a2 && caller == 0xff846f && state->scenery_pending)
 					return 0x7fffffffu;
-				if (caller == 0xffd809 || caller == 0xffd85a || caller == 0xffd9e8 ||
+				if (caller == 0xffd72b || caller == 0xffacb3 || caller == 0xffb607 ||
+					caller == 0xffd809 || caller == 0xffd85a || caller == 0xffd9e8 ||
 					caller == 0xffda21 || caller == 0xffda67 || caller == 0xffdb49 ||
 					caller == 0xffdb9a || caller == 0xffdbd5 || caller == 0xffb254 ||
 					caller == 0xffb81c || caller == 0xffb859 || caller == 0xffc235 ||
@@ -1203,6 +1244,7 @@ std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t recor
 	};
 	switch (handler) {
 	case 0xffaab5:   // light pole (FFAB69)
+	case 0xffabd1:   // prop with a pass-by sound (FFAC85)
 	case 0xffb66a:   // building beside the windmill (FFB6FE)
 		draw(origin(), machine.read32(record + 0x18), 0);
 		break;
@@ -1210,6 +1252,9 @@ std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t recor
 		draw(origin(), frame(0x1f, true), 0);
 		// Its arcade draw uses the camera-facing light, not the static scenery's light.
 		objects.back().light = std::array<float, 3>{0, 0, 1};
+		break;
+	case 0xffb56f:   // Expert roadside advertisement (FFB5D0)
+		draw(origin(), machine.read32(record + 0x18), 0);
 		break;
 	case 0xffb75a: {   // windmill (FFB7EE): blades turn by 200 before the draw
 		tgp_matrix m = origin();
@@ -1253,6 +1298,9 @@ std::vector<render_object> animated_prop_objects(model1 &machine, uint32_t recor
 		objects.back().light = std::array<float, 3>{0, 0, 1};
 		break;
 	}
+	case 0xffd635:   // roller coaster (FFD703)
+		draw(fixed_origin(0xffd73a), machine.read32(record + 0x18), 0);
+		break;
 	case 0xffd76b: {   // ride (FFD7D7): its arm swings from a table, stepped before the draw
 		tgp_matrix m = fixed_origin(0xffd8e3);
 		draw(m, machine.read32(record + 0x18), 0);
@@ -1461,7 +1509,12 @@ model1::replay_camera replay_view(int view, uint32_t owner)
 
 bool initialize_replay_camera(model1 &machine)
 {
-	return machine.set_replay_camera(replay_view(machine.read8(0x501d02) & 3, 0));
+	const int view = machine.read8(0x501d02) & 3;
+	if (const auto state = std::dynamic_pointer_cast<gameplay_state>(machine.game_state())) {
+		state->replay_game_view = view;
+		state->replay_live_view = 5;
+	}
+	return machine.set_replay_camera(replay_view(view, 0));
 }
 
 bool cycle_replay_camera(model1 &machine)
@@ -1475,6 +1528,54 @@ bool cycle_replay_camera(model1 &machine)
 	int view = next_replay_view[current];
 	const uint32_t owner = camera ? camera->owner : 0;
 	if (view == 1 && !replay_cockpit_available(machine, owner)) view = next_replay_view[view];
+	return machine.set_replay_camera(replay_view(view, owner));
+}
+
+namespace {
+std::optional<int> current_replay_view(model1 &machine)
+{
+	const auto &camera = machine.replay_camera_override();
+	const int view = camera ? camera->view : machine.read8(0x501d02) & 3;
+	if (view < 0 || view >= game::replay_camera_rig::VIEW_COUNT) {
+		fprintf(stderr, "VR replay camera: invalid view index %d\n", view);
+		return std::nullopt;
+	}
+	return view;
+}
+}
+
+bool toggle_replay_live_camera(model1 &machine)
+{
+	const auto state = std::dynamic_pointer_cast<gameplay_state>(machine.game_state());
+	const auto current = current_replay_view(machine);
+	if (!state || !current) {
+		if (!state) fprintf(stderr, "VR replay camera: missing gameplay state\n");
+		return false;
+	}
+	const auto &camera = machine.replay_camera_override();
+	const uint32_t owner = camera ? camera->owner : 0;
+	int view;
+	if (*current < 4) {
+		state->replay_game_view = *current;
+		view = state->replay_live_view;
+	} else {
+		state->replay_live_view = *current;
+		view = state->replay_game_view;
+		if (view == 1 && !replay_cockpit_available(machine, owner)) view = 0;
+	}
+	return machine.set_replay_camera(replay_view(view, owner));
+}
+
+bool cycle_replay_vr_view(model1 &machine)
+{
+	// The V.R. button's order on the game screen: 0 -> 3 -> 2 -> 1 (cockpit) -> 0.
+	constexpr std::array<int, 4> next_game_view{3, 0, 1, 2};
+	const auto current = current_replay_view(machine);
+	if (!current) return false;
+	const auto &camera = machine.replay_camera_override();
+	const uint32_t owner = camera ? camera->owner : 0;
+	int view = *current >= 4 ? (*current == 4 ? 5 : 4) : next_game_view[*current];
+	if (view == 1 && !replay_cockpit_available(machine, owner)) view = next_game_view[view];
 	return machine.set_replay_camera(replay_view(view, owner));
 }
 
@@ -1509,10 +1610,151 @@ bool cycle_replay_target(model1 &machine, int direction)
 		owner == player ? 0 : owner));
 }
 
+// FF0605 stores the LIVE monitor caption index at 501A47: course * 7 plus the trackside entry
+// counted from the end of the course table, or 0 for HELICOPTER. FF5634 prints FD5AEC's string:
+// its 13 bytes, space-padded (0 when the entry isn't one of the course's).
+static uint32_t broadcast_caption_text(model1 &machine, uint32_t trackside)
+{
+	uint32_t index = 0;
+	if (trackside) {
+		const uint8_t course = machine.read8(0x501934);
+		if (course > 2) return 0;
+		const uint32_t table = rom_word(machine, 0xfd59ad + course * 4, 4);
+		const uint32_t count = machine.read8(table);
+		const uint32_t entry = (trackside - table - 1) / 16;
+		if (trackside <= table || (trackside - table - 1) % 16 || entry >= count) return 0;
+		index = course * 7 + count - entry;
+	}
+	return rom_word(machine, 0xfd5aec + index * 4, 4);
+}
+
+std::string broadcast_caption(model1 &machine, uint32_t trackside)
+{
+	const uint32_t text = broadcast_caption_text(machine, trackside);
+	if (!text) return {};
+	std::string caption;
+	for (uint32_t i = 0; i < 13; ++i) caption += char(machine.read8(text + i));
+	caption.erase(0, caption.find_first_not_of(' '));
+	caption.erase(caption.find_last_not_of(' ') + 1);
+	return caption;
+}
+
+std::vector<game::replay_tiles> replay_caption_tiles(model1 &machine)
+{
+	const auto &camera = machine.replay_camera_override();
+	if (!camera || camera->view < 4 || !machine.replay_camera_available()) return {};
+	if (camera->owner) {
+		const auto targets = machine.replay_camera_targets();
+		if (std::find(targets.begin(), targets.end(), camera->owner) == targets.end()) return {};
+	}
+	const auto *rig = machine.replay_camera_rig(camera->owner ? camera->owner : machine.read32(0x501320));
+	if (camera->view == 5 && !rig) return {};
+	const uint32_t text = broadcast_caption_text(machine, camera->view == 5 ? rig->cut[5] : 0);
+	if (!text) return {};
+	// The monitor's map: "FROM" in the 8x8 font at row 9, then FF8926's 8x16 font at row 11, column
+	// 4 (tile address 700588): each character c as (c * 2 + (83 << 7) - 40) | 8000 over the same + 1.
+	game::replay_tiles from{ 7, 9, 4, 1, {} }, caption{ 4, 11, 13, 2, std::vector<uint16_t>(26) };
+	for (char c : std::string_view("FROM")) from.entries.push_back(uint16_t(0x8000 | c));
+	for (int i = 0; i < 13; i++) {
+		const uint16_t entry = uint16_t((machine.read8(text + i) * 2 + (0x83 << 7) - 0x40) | 0x8000);
+		caption.entries[i] = entry;
+		caption.entries[13 + i] = uint16_t(entry + 1);
+	}
+	auto tiles = std::vector<game::replay_tiles>{ from, caption };
+	const auto panel = replay_car_panel_tiles(machine, camera->owner ? camera->owner : machine.read32(0x501320));
+	tiles.insert(tiles.end(), panel.begin(), panel.end());
+	return tiles;
+}
+
+// FF54C0 redraws the LIVE monitor's car panel each frame from its followed car's record: the color
+// name image (FD49A1[B6]), car number B6 + 1, rank (1B0, linked racers only), lap and speed (14).
+std::vector<game::replay_tiles> replay_car_panel_tiles(model1 &machine, uint32_t car)
+{
+	if (car < 0x400d00 || car > 0x403280 || (car - 0x400d00) % 0x280) return {};
+	// FF8926's 8x16 labels in color 3 (FF5376 draws them once).
+	auto label = [](int col, int row, std::string_view text) {
+		game::replay_tiles t{ col, row, int(text.size()), 2, std::vector<uint16_t>(text.size() * 2) };
+		for (size_t i = 0; i < text.size(); i++) {
+			t.entries[i] = uint16_t((uint8_t(text[i]) * 2 + (3 << 7) - 0x40) | 0x8000);
+			t.entries[text.size() + i] = uint16_t(t.entries[i] + 1);
+		}
+		return t;
+	};
+	// FF8F88: 2x3-tile digits in color 8, right-aligned from the given column; unused places are blank.
+	auto number = [](int col, int row, uint32_t value, int places) {
+		game::replay_tiles t{ col, row, places * 2, 3, std::vector<uint16_t>(size_t(places) * 6, 0x8400) };
+		for (int place = places - 1; place >= 0; place--) {
+			const uint16_t base = uint16_t(0x8400 + (value % 10 + 0x10) * 6);
+			for (int i = 0; i < 6; i++) t.entries[size_t((i / 2) * t.w + place * 2 + i % 2)] = uint16_t(base + i);
+			value /= 10;
+			if (!value) break;
+		}
+		return t;
+	};
+	// FF9436's ROM images: base, 16-bit flag, rows and columns, then byte or halfword entries.
+	auto image = [&machine](int col, int row, uint32_t address) {
+		const uint16_t base = uint16_t(rom_word(machine, address, 2));
+		const bool halves = rom_word(machine, address + 2, 2) & 0xffff;
+		const int rows = int(rom_word(machine, address + 4, 4)), cols = int(rom_word(machine, address + 8, 4));
+		if (rows < 1 || rows > 3 || cols < 1 || cols > 12) {
+			fprintf(stderr, "VR replay car panel: invalid ROM image %06x (%dx%d)\n", address, cols, rows);
+			std::abort();
+		}
+		game::replay_tiles t{ col, row, cols, rows, {} };
+		for (int i = 0; i < rows * cols; i++)
+			t.entries.push_back(uint16_t(base + (halves ? rom_word(machine, address + 12 + i * 2, 2) & 0xffff
+				: rom_word(machine, address + 12 + i, 1) & 0xff)));
+		return t;
+	};
+
+	const bool racing = !(machine.read32(0x501120) & 0x60000);
+	// FF55E0 keeps the highest lap (70, signed: AI cars start at -1 behind the line) in 1B5, which
+	// starts at 0.
+	uint32_t lap = racing ? uint32_t(std::max<int>(0, int8_t(machine.read8(car + 0x70)))) : 0;
+	if (lap < machine.read8(0x5011a4)) lap++;
+	game::replay_tiles kmh{ 56, 43, 4, 3, std::vector<uint16_t>(12) };
+	for (int c = 0; c < 2; c++)   // FF870D's "\x83\x84" (km/h) in color 8
+		for (int i = 0; i < 6; i++)
+			kmh.entries[size_t((i / 2) * 4 + c * 2 + i % 2)] = uint16_t(((0x83 + c - 0x20) * 6 + (8 << 7) + i) | 0x8000);
+	std::vector<game::replay_tiles> panel{
+		label(44, 41, "LAP"), number(52, 40, lap, 2),
+		label(44, 44, "SPEED "), number(50, 43, racing ? machine.read16(car + 0x14) : 0, 3), kmh,
+	};
+	// AI cars have neither a color name nor a car number; the monitor only follows the racers.
+	if (!replay_human_driver(machine, car)) return panel;
+	uint32_t color = machine.read8(car + 0xb6);
+	// The standalone color option (gameplay frame_end) repaints the player's red model with 40DCA2's.
+	const uint32_t selected = machine.read8(0x40dca2);
+	if (!machine.read8(0x40dc8c) && car == machine.read32(0x501320) && selected && selected < 8 &&
+		machine.read32(car + 0x18) == machine.read32(0xfcd195 + selected * 32 + 4))
+		color = selected;
+	if (color >= 8) {
+		fprintf(stderr, "VR replay car panel: invalid color %u for car %06x\n", color, car);
+		std::abort();
+	}
+	game::replay_tiles name{ 44, 31, 12, 3, std::vector<uint16_t>(36) };
+	for (int i = 0; i < 36; i++) name.entries[size_t(i)] = uint16_t(0x8400 + (i / 12) * 2 + i % 2);
+	const auto glyphs = image(44, 31, rom_word(machine, 0xfd49a1 + color * 4, 4));
+	for (int y = 0; y < glyphs.h; y++)
+		for (int x = 0; x < glyphs.w; x++) name.entries[size_t(y * 12 + x)] = glyphs.entries[size_t(y * glyphs.w + x)];
+	panel.push_back(name);
+	panel.push_back(label(44, 35, "CAR N"));
+	panel.push_back(game::replay_tiles{ 49, 36, 2, 1, { 0x8000 | 'o', 0x8000 | '.' } });
+	panel.push_back(number(54, 34, color + 1, 1));
+	const uint32_t racers = machine.read8(0x40d826), rank = machine.read8(car + 0x1b0) & 7;
+	if (racers > 1 && rank < racers) {
+		panel.push_back(label(44, 38, "RANK"));
+		panel.push_back(number(54, 37, rank + 1, 1));
+		panel.push_back(image(56, 38, rom_word(machine, 0xfd42b1 + (rank + 1) * 4, 4)));
+	}
+	return panel;
+}
+
 std::string replay_target_label(model1 &machine)
 {
 	const auto &camera = machine.replay_camera_override();
 	if (!camera) return "Recorded camera";
+	// (the broadcast views' place names are drawn as the monitor's caption: replay_caption_tiles)
 	const std::string broadcast = camera->view == 4 ? " - Helicopter" : camera->view == 5 ? " - Trackside" : "";
 	if (!camera->owner) return machine.replay_camera_available()
 		? "Player car" + broadcast : "Player car unavailable - recorded view";

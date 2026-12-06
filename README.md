@@ -130,9 +130,15 @@ the on-screen **Start** button or press **Start** on a controller.
 | Open menu | Esc | View / Select |
 | Race replay | F8 or Android Replay button | Share / Replay |
 | Play replay backward / forward | Left / Right | D-pad Left / Right |
-| Replay speed (0.25x to 4x) | Down / Up | D-pad Down / Up |
-| Pause replay | Space | A / Cross |
-| Follow previous / next captured car in replay | [ / ] | LB / RB |
+| Replay speed (0.25x to 4x) | Down / Up | L / R (LB / RB) |
+| Pause replay | Space | A (Cross) |
+| Next frame while replay is paused | - | D-pad Right |
+| Restart replay from the beginning | - | Y (Triangle) |
+| End replay | P | B (Circle) |
+| Show / hide replay controls | - | X (Square) |
+| Replay: game screen / LIVE camera | - | ZR (RT) |
+| Replay: V.R. view | - | ZL (LT) |
+| Follow previous / next captured car in replay | [ / ] | D-pad Up / Down |
 | Restart current solo race | Shift+F3 | Hold View / Select for 1 second |
 
 To see or change your actual controller bindings, open **Esc > Controls > Player 1 >
@@ -142,11 +148,29 @@ when a recording is available. The live race stays frozen while you seek, change
 cameras or play the replay. **P** resumes the live race. You can also press
 **Esc** to pause straight into the replay viewer. **Left / Right** or the
 controller D-pad starts backward / forward playback; repeated presses keep that
-direction without jumping. **Down / Up** changes speed through
-**0.25x, 0.5x, 1x, 2x and 4x**. **Space** or controller **A / Cross** pauses
+direction without jumping. **Down / Up** or controller **L / R** changes speed through
+**0.25x, 0.5x, 1x, 2x and 4x**. **Space** or controller **A** pauses
 or resumes forward playback at the selected speed, even after rewinding.
 **Esc** while viewing opens the separate settings menu;
 its **Resume** returns to live play. Replay has no on-screen control buttons.
+
+On a controller, replay follows the SEGA AGES Virtua Racing layout. Face buttons
+go by their printed labels, so Nintendo controllers match the manual exactly and
+PlayStation's Cross, Circle, Square and Triangle act as A, B, X and Y; unlabelled
+controllers use positions (A south, B east, X west, Y north). **A** pauses or resumes.
+**Start** pauses a solo race into the replay viewer and shows its controls. In an
+active replay, **Start** pauses/resumes playback and restores hidden controls.
+Tap **View / Select** to open the settings menu, including while paused.
+While paused, **D-pad Right** shows the next frame. **Y** restarts from the beginning,
+**B** ends the replay and returns to the race, and **X** shows or hides the controls
+in the replay banner. **ZR** switches between the game screen views and the LIVE
+camera, remembering the last view of each. **ZL** is the V.R. button: on the game
+screen it cycles the four views like the arcade (cockpit is skipped for Arcade
+rivals); on the LIVE camera it switches between Helicopter and Trackside.
+**D-pad Up / Down** selects the previous / next car in every view.
+**L / R** keep their display shortcuts while **View / Select** is held. During
+replay the controller's remappable **Camera** button is not used, because Y
+restarts the replay.
 
 Before a recording exists, **P** remains a normal pause.
 Local/LAN multiplayer and free-camera pause behavior are unchanged.
@@ -164,11 +188,10 @@ the settings menu. The banner disappears when replay closes.
 Replays pause at the end instead of returning to the race automatically. Seek
 backward to watch again, or use **P / F8**, **Share / Replay**, or Android
 **MENU > Resume** to return to the live race.
-During playback, the remappable **Camera** control (**C**, **Y / Triangle**, or Android
+During playback, the remappable **Camera** control (**C**, or Android
 **VIEW**) cycles the four player-car views plus LIVE Monitor-style **Helicopter**
 and **Trackside** views, including while paused.
-**[ / ]** or controller **LB / RB** selects the previous / next captured car;
-shoulders retain their display shortcuts while **View / Select** is held.
+**[ / ]** or controller **D-pad Up / Down** selects the previous / next captured car.
 With **Rival cars** set to **Player**, other cars also have all six views,
 including cockpit. **Arcade** retains five external views; switching from
 the player's cockpit to an Arcade rival selects an external view. Switching back
@@ -179,11 +202,16 @@ The selected car and view
 survive seeking. Replay keeps its starting camera until you change it, ignoring
 camera switches made during the race. Reopening replay resets the camera selection.
 Trackside uses the original course camera positions and distance-dependent zoom,
-returning to helicopter framing outside their covered sections. The automatic
+returning to helicopter framing outside their covered sections. In these views the
+replay draws the LIVE Monitor's own caption in its place on the arcade's tile layer,
+such as **FROM HELICOPTER** or **FROM BAY BRIDGE**, together with the monitor's
+car panel for the followed car: its color name and **CAR No.**, **LAP**, **SPEED**
+in km/h, and **RANK** in linked races. Computer-controlled cars show only lap and
+speed, as the monitor never follows them. The automatic
 LIVE Monitor director and multi-car group framing do not run during replay.
 Pausing preserves the current fractional picture instead of snapping back a frame;
 resuming continues forward from that same moment, including after rewind.
-The game HUD is hidden during replay; replay controls and cockpit instruments remain visible.
+The rest of the game HUD is hidden during replay; replay controls and cockpit instruments remain visible.
 While following a rival, rewinding pauses at its last available frame instead of
 crossing into an unavailable view. Select your own car to rewind farther.
 If the selected car becomes unavailable during forward playback, the banner

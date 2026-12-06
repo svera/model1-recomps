@@ -352,6 +352,13 @@ Overlapping faces within each model retain their original order. Ambiguous pairs
 add no constraints; a cycle leaves that car's original ordering intact.
 Other cars, scenery, shadows and foreground overlays are not regrouped.
 This applies with reflections Off as well.
+A road face's flat key can also sort it after a car resting on it: keyed by its
+far end, a face ending under the car painted over the body panels and shadow,
+leaving only the wheels and wing. Such a scenery surface now moves earlier, just
+ahead of the first overlapping car face lying on the camera side of (or on) all
+of its corner-triangle planes. It passes only faces it cannot cover and stops at
+the first face that might lie behind it, so a few cases remain unchanged, such as
+another car's shadow on differently sloped road.
 The nonvisual `--object-part-order` video test covers near/far tyres,
 both sort paths and excluded objects; appearance is checked manually.
 VR's car records, model tables and reflection-material rules live in
@@ -584,8 +591,9 @@ launcher kept next to it); each package gets the shared `assets/ui` and `assets/
 `assets/games/<name>`. The Linux package (`<File>Recomp-linux.tar.gz`, `-deck` until v1.3.2) is one x86-64 build
 made in Valve's Steam Runtime, so it runs on SteamOS on the Deck as well as on other current distributions. Whatever is only one game's sits under its own folders, even outside the program: VF's
 select-icon renders (`tools/games/vf/select_icons`, into `assets/games/vf/select_icons`), its hi-res skies and
-widescreen sides (`assets/games/vf/backgrounds`; the host only looks for skies, and only shows the Background filter,
-when the game's `video_traits` lists some). Each game's `romset.cpp`
+widescreen sides (`assets/games/vf/backgrounds`; the host only looks for skies when the game's `video_traits`
+lists some, and only shows the Background filter when those skies are also drawn live. VR's replay-only
+panoramas always keep their original pixels, matching the live tile sky they replace). Each game's `romset.cpp`
 registers its set with the shared loader too, so `tests/romset_test` finds a game's set by name. The shared video code says "scenery" and "a moving model's shadow" for what VF calls stages
 and fighters (`video_traits::scenery_polys_end` sets where a game's scenery polygons end), and the build flags are
 `M1_NATIVE` and `M1_GPU3D_METAL` / `M1_GPU3D_SDL`.
@@ -2077,7 +2085,10 @@ views. The original drawing checks at `FEF9F3`, `FEFDB2` and `FEFE08` remain unt
 through those CPU loops changes emulated timing. Instead the renderer attaches missing active cars
 to the same world matrix as the extra scenery, using the position, suspension height, yaw, pitch and
 roll used by `FEFB8F`. Already-visible cars and the camera's own player record are excluded, avoiding
-duplicates. All 16 car records are considered. With LOD Off, each additional car repeats the
+duplicates. "Already visible" means the cars `FEFB8F` actually put in the display list being written
+(its parts reach `FF8500` from `FEFC3C`, `FEFCA4`, `FEFCE6` and `FEFD18` with the car in R19), not the
+mask read again at the scenery: `FF7C40` rebuilds the mask between the car pass and the scenery, so a
+car crossing a cell edge was otherwise drawn twice, or for one list not at all. All 16 car records are considered. With LOD Off, each additional car repeats the
 full-detail path at `FEFC3F`: the shadow (`2E06A0`, flattened by the pitch and roll cosines), the body
 (`record+AC`) and the wheel set chosen from `FF13B9` by `record+B4`. Each part gets a stable key, so
 smooth motion pairs it across frames. A replay camera can then follow or pass a car crossing the live
@@ -2189,6 +2200,25 @@ The wheel check also compares the three Bay Bridge rides' poses, and it requires
 copy of each wheel part for each culled gate while the rides run. In 6,000 attract frames, 658 of
 677 wheel gates fail, the renderer draws 1,974 wheel parts, and all 11,657 compared poses of
 animated props match. Arcade mode is unchanged.
+
+Three more props test `501AA0..501ABC` at their handler's address plus `0F`: the roller coaster
+(`FFD644`, drawn at the fixed position `FFD73A` and turned by its record's yaw), the light pole
+with a pass-by sound (`FFABE0`) and the Expert course's roadside advertisement (`FFB57E`). They
+were missing from the supplement list. A replay that followed a rival showed the coaster only
+while the player's mask included its cell, so it disappeared and reappeared. The renderer now
+draws these from their records. Their draw callers (`FFD72B`, `FFACB3`, `FFB607`) own their
+matrices for smooth motion and bypass the submission budget in Full mode like the other props.
+The advertisement's arcade draw turns the specular term on (command 7). The renderer's copy
+keeps the scenery batch's setting, so a culled advertisement can lack a highlight.
+
+The attract and race demos never make the player's mask pass the coaster's or that pole's gate.
+`build/bin/model1_video_test build/vr --direction-signs` therefore first runs a 6,000-frame
+Beginner race with both gates forced open (test only). It requires more than 1,000 opened gates
+and compares every CPU pose of the two props with its record pose: 1,332 coaster and 3,996 pole
+poses match. `--acropolis-boats` checks the advertisement on the Expert course: the renderer
+draws 692 culled copies, and all 71 compared poses match. Two struck, tumbling props
+(`FFB8AA`, which tests `501AC0` at `FFB8C0`, and `FFBBE4` at `FFBBF3`) are still not
+supplemented.
 
 The fixed arrow boards at Big Forest's pit exit have their own wide-mask gate at `FFD0E2`.
 The renderer draws a culled board from its translation, three rotations and the handler's
@@ -2917,6 +2947,14 @@ active car's body or distant-model descriptor, including retained rigs whose
 bodies were culled. Camera anchors use the submitted
 body transform or compose a distant extra's transform with its parent, using the
 same composition helper as rendering. Smooth replay interpolates those anchors.
+A rival can pass between the arcade's car pass and the supplement from one list to the
+next. Interpolation then pairs the two representations: a game-drawn part starts from
+its older supplemented pose, also when the camera follows that car, and a supplemented
+copy starts from the older game-drawn part, taken into its parent's older frame. A wheel
+whose model changed keeps its place relative to a paired body part. Without that pairing,
+the car jumped about two game frames ahead, and the world around a followed car jumped
+with it. `build/bin/vr_local_host_test` checks that the followed rival's world path stays
+continuous across those switches.
 Car selection is a presentation-only owner override: it does not alter inputs,
 RAM, recorded events or the simulation verification path, and scene playback
 continues to execute zero simulation CPU calls.
@@ -2940,8 +2978,61 @@ projection (including the cabinet's wide-monitor correction) with each rig.
 The renderer applies it only to world geometry, updating normal projection and
 clipping through the existing zoom path. A changed trackside entry is a camera
 cut, not an interpolation between distant camera positions.
+Smooth replay also captures each view's world-to-view rotation separately from the
+car's pose. It interpolates that rotation with a quaternion and composes it with
+the inverse of the still world's interpolated camera rotation. Interpolating the
+combined model-to-view matrices instead introduced shear between recorded frames,
+deforming nearby static scenery such as the bridge. Camera cuts and unblended
+arcade frames retain their existing behavior. The nonvisual `--replay-scenes`
+regression checks independent car/camera turns at five fractions, including both
+endpoints, and requires a rigid world transform with unchanged RAM. Visual
+confirmation of the bridge's appearance remains a manual check.
+Ray-traced replay lighting uses that same interpolated world-camera frame.
+Previously the light direction came from the newer recorded camera while the
+bridge and road were between cameras, so their shadows shifted between recorded
+frames even with rigid scenery transforms. The renderer now transports the
+recorded light into the camera frame actually used by the shadow casters before
+applying the replay-view and viewport rotations. This also covers carried older
+lists at skipped updates or cuts. CPU and GPU shadow batches share this light
+calculation; recordings, simulation and polygon shading are unchanged. The
+nonvisual regression requires the shadow ray to hit a fixed overhead bridge
+surface at the same distance at all five interpolation fractions, checks carried
+older lists and verifies the GPU batch uses the same ray direction. ROM-backed
+native and interpreter tests also require stable light relative to static scenery
+over eight bridge-camera pairs following four rivals, with zero simulation CPU
+calls and unchanged RAM. These checks do not replace manual visual confirmation.
 Broadcast skies use FEF230/FEF325's pitch offset and FEF380's -256 sine scale,
 rather than the four player views' sky rule.
+The replay draws the monitor's caption. FF0605 stores the caption index at
+501A47 as course × 7 plus the matched entry counted from the end of the course
+table; FF5634 prints the 13-character string addressed by FD5AEC at that index.
+Index 0 is HELICOPTER. Replay derives the index from the rig's captured trackside
+entry, reading only ROM and the course byte, so the caption needs no CPU call.
+FF8926 writes each character c as the map entry (c × 2 + (83 << 7) − 40) | 8000
+at tile address 700588 (row 11, column 4), with entry + 1 in the row below: an
+8×16 font. "FROM" sits at row 9, column 7 in the 8×8 font. The
+player cabinet holds the same font tiles and palette line as the monitor, so the
+replay builds these entries itself and draws them with the machine's own tiles,
+as a presentation-only image in the top layer's place (the recorded HUD stays
+hidden), pinned to the left edge in widescreen like the monitor's HUD. Nothing is
+written to tile RAM. The replay label then names only the view (Helicopter or
+Trackside).
+The monitor's car panel is added the same way. FF54C0 redraws it every frame
+from its followed car's record (5E of the camera at 501378). The color name is
+FD49A1[B6], a ROM tile image at row 31, column 44, over a blank 12×3 field. FF8F88
+draws the car number B6 + 1, LAP and SPEED (record field 14) as right-aligned
+2×3-tile digits 8460 + 6d, with blanks at 8400. The lap is the signed lap byte 70
+(AI cars hold −1 until they cross the line), plus one until it reaches the
+race's lap count at 5011A4. RANK is
+1B0 with FD42B1's ST/ND/RD/TH image, shown only when 40D826 counts more than one
+linked racer. The static labels use FF8926's font in color 3, and km/h is FF870D's
+characters 83 and 84. Replay follows the selected car rather than the monitor's
+director. Human drivers get the full panel, and AI cars, which have no color name or
+number, get lap and speed only. In standalone play with the color option, the
+player's name follows the 40DCA2 livery the car is drawn with. Each overlay group is
+pinned to its own edge, so the caption moves left and the panel moves right in
+widescreen. Nothing writes FF55E0's monotonic lap field 1B5 (the replay reads the
+lap byte directly).
 This is deterministic per-car camera selection, not a reconstruction of the
 monitor's time-dependent director or multi-car framing.
 
@@ -3183,7 +3274,8 @@ The remappable look-back action now reaches the isolated replay machine after
 scene loading, including while paused. Previously the replay camera transform
 overrode the rear-view transform. Native/interpreter checks retain unchanged RAM
 and live state, zero scene-playback CPU calls and deterministic hash verification.
-The screen-space game HUD is hidden during replay.
+The screen-space game HUD is hidden during replay; only the broadcast views'
+LIVE Monitor caption and car panel are drawn in its place.
 
 ## VR's LAN rooms
 

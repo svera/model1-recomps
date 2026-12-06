@@ -472,6 +472,167 @@ struct model1_video_test
 			assert(m.m_quadind[count - 2] == &m.m_quaddb[3]);
 			assert(m.m_quadind[count - 1] == &m.m_quaddb[0]);
 		}
+		// A road face ending under a car can sort after it; the car is above the road's plane.
+		const auto quad = [&](int index, uint32_t object, uint16_t group, float key, std::array<glm::vec3, 4> points) {
+			auto &q = m.m_quaddb[index];
+			q = {};
+			q.obj = object; q.occlusion_group = group; q.z = key;
+			for (int k = 0; k < 4; k++) {
+				auto &p = m.m_pointdb[index * 4 + k];
+				p.x = points[k].x; p.y = points[k].y; p.z = points[k].z;
+				m.m_view->project_point(&p);
+				q.p[k] = &p;
+			}
+		};
+		for (int count : {5, 300}) {
+			m.m_quadbase = m.m_quaddb.get();
+			m.m_quadpt = m.m_quadbase + count;
+			for (int i = 0; i < count; i++) { m.m_quaddb[i] = {}; m.m_quaddb[i].z = 100; }
+			quad(0, 0x12a822, 5, 8.5f, {glm::vec3{-.5f, .5f, 7.5f}, {.5f, .5f, 7.5f}, {.5f, .99f, 7.5f}, {-.5f, .99f, 7.5f}});
+			quad(1, 0x16210, 0, 8, {glm::vec3{-2, 1, 2}, {2, 1, 2}, {2, 1, 8}, {-2, 1, 8}});
+			quad(2, 0x16211, 0, 5, {glm::vec3{-1, 0, 5}, {1, 0, 5}, {1, 2, 5}, {-1, 2, 5}});
+			// Beneath the road, nearer in order than the car: the road still covers it.
+			quad(3, 0x16212, 0, 8.2f, {glm::vec3{-1, 1.5f, 7}, {1, 1.5f, 7}, {1, 1.5f, 7.6f}, {-1, 1.5f, 7.6f}});
+			m.sort_quads();
+			assert(m.m_quadind[count - 4] == &m.m_quaddb[0]);
+			assert(m.m_quadind[count - 3] == &m.m_quaddb[3]);
+			assert(m.m_quadind[count - 2] == &m.m_quaddb[1]);
+			assert(m.m_quadind[count - 1] == &m.m_quaddb[2]);
+			quad(3, 0x16212, 0, 9, {glm::vec3{-1, 1.5f, 7}, {1, 1.5f, 7}, {1, 1.5f, 7.6f}, {-1, 1.5f, 7.6f}});
+			m.sort_quads();
+			assert(m.m_quadind[count - 4] == &m.m_quaddb[3]);
+			assert(m.m_quadind[count - 3] == &m.m_quaddb[1]);
+			assert(m.m_quadind[count - 2] == &m.m_quaddb[0]);
+			assert(m.m_quadind[count - 1] == &m.m_quaddb[2]);
+		}
+	}
+
+	static void replay_camera_world_rotation()
+	{
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		regions.replay_presentation = true;
+		model1 replay(std::move(regions));
+		replay.set_drawing(false);
+		const auto values = [](const glm::mat3 &rotation) {
+			std::array<float, 12> result{};
+			for (int c = 0; c < 3; ++c)
+				for (int r = 0; r < 3; ++r) result[c * 3 + r] = rotation[c][r];
+			return result;
+		};
+		const auto rotation = [](float yaw, float pitch) {
+			return glm::mat3_cast(glm::angleAxis(yaw, glm::vec3(0, 1, 0)) *
+				glm::angleAxis(pitch, glm::vec3(1, 0, 0)));
+		};
+		const std::array cameras{rotation(0.3f, 0.1f), rotation(0.35f, 0.12f)};
+		const std::array bodies{rotation(0.8f, 0.15f), rotation(1.2f, 0.2f)};
+		const std::array eyes{rotation(-0.2f, 0.4f), rotation(-0.25f, 0.41f)};
+		const glm::vec3 sun = glm::normalize(glm::vec3(0.2f, -1, 0.3f));
+		replay.m_view->ayyc = std::cos(0.23f);
+		replay.m_view->ayys = std::sin(0.23f);
+		const glm::mat3 viewport(replay.m_view->ayyc, 0, replay.m_view->ayys,
+			0, 1, 0, -replay.m_view->ayys, 0, replay.m_view->ayyc);
+		const std::array bridge{
+			model1_raytrace::triangle{{-0.5f, 2, -0.8f}, {-0.3f, 2, -0.8f}, {-0.5f, 2, -0.4f}, 1},
+			model1_raytrace::triangle{{-0.3f, 2, -0.8f}, {-0.3f, 2, -0.4f}, {-0.5f, 2, -0.4f}, 1}
+		};
+		const model1_raytrace::bvh bridge_scene(bridge);
+		for (int i = 0; i < 2; ++i) {
+			auto &frame = replay.m_logic[i];
+			frame.frame = i * 2;
+			frame.has_camera = true;
+			frame.camera = values(cameras[i]);
+			model1::slot car;
+			car.owner = 0x400d00;
+			car.polys = {10};
+			car.camera_follow = true;
+			const auto pose = values(cameras[i] * bodies[i]);
+			std::copy(pose.begin(), pose.end(), car.mat);
+			frame.slots = {car};
+			game::replay_camera_rig rig{car.owner, {}};
+			rig.views[5] = values(eyes[i] * bodies[i]);
+			rig.eye_turns.emplace();
+			const auto eye = values(eyes[i]);
+			std::copy_n(eye.begin(), 9, (*rig.eye_turns)[5].begin());
+			frame.replay_camera_rigs = {rig};
+		}
+		std::shared_ptr<const model1::render_scene> scene;
+		size_t bytes = 0;
+		assert(replay.capture_render_scene(scene, bytes).empty());
+		assert(replay.load_render_scene(*scene).empty());
+		assert(replay.m_logic[0].replay_camera_rigs.front().eye_turns);
+		replay.m_gameplay.replay_camera_anchor_model = [](uint32_t owner, uint32_t polygon) {
+			return owner == 0x400d00 && polygon == 10;
+		};
+		model1::replay_camera camera;
+		camera.owner = 0x400d00;
+		camera.native_view = true;
+		camera.view = 5;
+		assert(replay.set_replay_camera(camera));
+		const auto hash = input_replay::ram_hash(replay);
+		const auto pc = replay.cpu().pc();
+		replay.m_replaying = true;
+		for (float fraction : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+			replay.m_alpha = fraction;
+			replay.blend_slots(replay.m_logic[0], replay.m_logic[1], fraction);
+			replay.update_replay_camera();
+			const glm::vec3 recorded_light = cameras[1] * sun;
+			replay.m_view->set_light_direction(recorded_light.x, recorded_light.y, recorded_light.z);
+			assert(replay.replay_camera_available());
+			const auto &m = replay.m_replay_camera_matrix;
+			// Replay-camera storage is row-major; display-list matrices are column-major.
+			const glm::mat3 turn(m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]);
+			const auto interpolate = [&](const auto &pair) {
+				return glm::mat3_cast(glm::normalize(glm::slerp(
+					glm::normalize(glm::quat_cast(pair[0])), glm::normalize(glm::quat_cast(pair[1])), fraction)));
+			};
+			const glm::mat3 actual = turn * interpolate(cameras);
+			const glm::mat3 expected = interpolate(eyes);
+			const glm::mat3 metric = glm::transpose(actual) * actual;
+			for (int c = 0; c < 3; ++c)
+				for (int r = 0; r < 3; ++r) {
+					assert(std::fabs(actual[c][r] - expected[c][r]) < 2e-5f);
+					assert(std::fabs(metric[c][r] - (c == r ? 1.0f : 0.0f)) < 2e-5f);
+				}
+			const glm::vec3 shadow_ray = replay.rt_light(replay.m_view.get());
+			assert(glm::length(shadow_ray - viewport * expected * -sun) < 2e-5f);
+			const glm::vec3 world_ray = glm::transpose(viewport * expected) * shadow_ray;
+			const auto hit = bridge_scene.nearest({0, 0, 0}, world_ray, UINT32_MAX);
+			assert(hit && std::fabs(hit->distance - 2 / -sun.y) < 2e-5f);
+			replay.m_rec_rt = true;
+			replay.record_quads(replay.m_view.get(), 0);
+			const auto &gpu_light = replay.m_rec_rt_batches.back().light;
+			assert(glm::length(glm::vec3(gpu_light[0], gpu_light[1], gpu_light[2]) - shadow_ray) < 2e-5f);
+			assert(replay.m_rec_batches.back().rt_light == shadow_ray);
+			assert(input_replay::ram_hash(replay) == hash && replay.cpu().pc() == pc);
+		}
+		replay.m_logic_prev = replay.m_logic[0];
+		replay.m_logic_prev.frame = -2;
+		const glm::mat3 previous_camera = rotation(0.25f, 0.08f);
+		replay.m_logic_prev.camera = values(previous_camera);
+		const auto previous_pose = values(previous_camera * bodies[0]);
+		std::copy(previous_pose.begin(), previous_pose.end(), replay.m_logic_prev.slots.front().mat);
+		replay.m_replay_older = replay.m_replay_extra = true;
+		replay.blend_slots(replay.m_logic_prev, replay.m_logic[0], 1.25);
+		assert(replay.m_replay_world_turn);
+		replay.update_replay_camera();
+		const auto &m = replay.m_replay_camera_matrix;
+		const glm::mat3 turn(m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]);
+		const auto &w = *replay.m_replay_world_turn;
+		const glm::mat3 carried(w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8]);
+		const glm::vec3 older_light = cameras[0] * sun;
+		replay.m_view->set_light_direction(older_light.x, older_light.y, older_light.z);
+		assert(glm::length(replay.rt_light(replay.m_view.get()) -
+			glm::normalize(viewport * turn * carried * -sun)) < 2e-5f);
+		replay.m_replay_extra = false;
+		assert(glm::length(replay.rt_light(replay.m_view.get()) -
+			glm::normalize(viewport * turn * cameras[0] * -sun)) < 2e-5f);
+		assert(input_replay::ram_hash(replay) == hash && replay.cpu().pc() == pc);
+		replay.m_replay_older = false;
+		replay.blend_slots(replay.m_logic_prev, replay.m_logic[0], 1);
+		assert(!replay.m_replay_world_turn);
+		replay.m_replaying = false;
+		printf("Replay camera world rotation: rigid scenery and stable bridge shadow rays, immutable RAM\n");
 	}
 
 	static void replay_scenes()
@@ -3439,6 +3600,8 @@ struct model1_video_test
 		model1::regions regions;
 		regions.title = game::id{ "vr" };
 		model1 m(std::move(regions));
+		// Without ROM or a race, there are no replay camera rigs to read.
+		m.m_gameplay.replay_camera_rigs = nullptr;
 		m.write32(0x501320, 0x400d00);
 		m.write8(0x501d02, 0);
 		m.cpu().set_reg(19, 0x400d00);
@@ -4920,6 +5083,7 @@ struct model1_video_test
 			return result;
 		};
 		animated_prop_poses poses{ full };
+		std::map<uint32_t, int> park_copies;
 		const auto matrix = full.m_gameplay.matrix_objects;
 		full.m_gameplay.matrix_objects = [&](uint32_t &word) {
 			if (full.cpu().pc() == 0xff8500) {
@@ -4948,6 +5112,10 @@ struct model1_video_test
 						assert(o.transform && o.key && polygons[t].count(o.polygon));
 						copies[t]++;
 					}
+				if (handler == 0xffd635 || handler == 0xffabd1) {
+					assert(o.transform && o.key);
+					park_copies[handler]++;
+				}
 			}
 			return extra;
 		};
@@ -5029,6 +5197,14 @@ struct model1_video_test
 			printf("Beginner race distant breakable-board pixel samples: %d; supplemental instances: %d\n",
 				racing_breakable_pixels, calls[7]);
 			assert(calls[7] > 100);
+			// The roller coaster (FFD635) and FFABD1 test the narrow mask. This race's camera never
+			// selects them, so Full draws them from their records (park_rides checks those poses).
+			for (uint32_t handler : { 0xffd635u, 0xffabd1u }) {
+				printf("Beginner race %s (%s): %d renderer copies\n",
+					handler == 0xffd635 ? "roller coaster" : "FFABD1 prop", native ? "native" : "interpreter",
+					park_copies[handler]);
+				assert(park_copies[handler] > 100 && !poses.count(poses.wrong, handler));
+			}
 		}
 		poses.report_transitions("Trackside");
 		// The first culled update after a drawn one keeps the pose that the CPU drew last.
@@ -5053,6 +5229,51 @@ struct model1_video_test
 			assert(wrong == 0);
 			if (smooth && (!racing || type >= 6) && calls[type] > outside[type] + 10) assert(matching > 10);
 		}
+	}
+
+	// The race's camera never selects the roller coaster (FFD635) or FFABD1, so their gates
+	// pass here (in this test only) for the CPU to draw them, to compare with the renderer's copies.
+	static void park_rides(const char *dir)
+	{
+		model1 m(load_regions(dir, game::id{ "vr" }));
+		m.set_smooth(true);
+		game::vr::set_lod(m, false);
+		game::vr::set_extended_draw_distance(m, true);
+		m.reset();
+		const auto read = m.m_gameplay.read32_value;
+		int opened = 0;
+		m.m_gameplay.read32_value = [&](uint32_t pc, uint32_t address, uint32_t value) {
+			if (pc == game::vr::animated_prop_gate(0xffd635) || pc == game::vr::animated_prop_gate(0xffabd1)) {
+				const uint32_t cell = m.read16(m.cpu().reg(25) + 0x34);
+				assert(cell < 256 && address == 0x501aa0 + cell / 32 * 4);
+				value |= 1u << (cell % 32);
+				opened++;
+			}
+			return read(pc, address, value);
+		};
+		animated_prop_poses poses{ m };
+		const auto matrix = m.m_gameplay.matrix_objects;
+		m.m_gameplay.matrix_objects = [&](uint32_t &word) {
+			poses.capture();
+			return matrix(word);
+		};
+		auto play = game::make_auto_play(game::id{ "vr" }, "", 12345, false);
+		assert(play);
+		for (int f = 1; f <= 6000; f++) {
+			const auto input = play->frame(f);
+			for (size_t c = 0; c < input.pressed.size(); c++) m.m_inputs[c] = uint8_t(~input.pressed[c]);
+			for (size_t c = 0; c < input.analog.size(); c++)
+				if (input.analog[c] >= 0) assert(m.set_analog_input(c, uint8_t(input.analog[c])));
+			m.run_frame();
+			poses.compare();
+		}
+		for (uint32_t handler : { 0xffd635u, 0xffabd1u }) {
+			const int matching = poses.count(poses.matching, handler), wrong = poses.count(poses.wrong, handler);
+			printf("Beginner race %s with its gate open: %d/%d matching poses\n",
+				handler == 0xffd635 ? "roller coaster" : "FFABD1 prop", matching, matching + wrong);
+			assert(matching > 100 && wrong == 0);
+		}
+		assert(opened > 1000);
 	}
 
 	static void collidable_scenery_distance(const char *dir, bool lod, bool racing, bool smooth, bool native = false)
@@ -5520,7 +5741,7 @@ struct model1_video_test
 			};
 		}
 		size_t compared = 0;
-		int copies = 0;
+		int copies = 0, advertisement_copies = 0;
 		const auto read = m.m_gameplay.read32_value;
 		m.m_gameplay.read32_value = [&](uint32_t pc, uint32_t address, uint32_t value) {
 			const uint32_t result = read(pc, address, value);
@@ -5539,11 +5760,16 @@ struct model1_video_test
 				matrices++;
 			poses.capture();
 			auto extra = matrix(word);
-			for (const auto &o : extra)
+			for (const auto &o : extra) {
 				if (o.owner && m.read32(o.owner + 0xa) == 0xffbf6c) {
 					assert(o.transform && o.key);
 					copies++;
 				}
+				if (o.owner && m.read32(o.owner + 0xa) == 0xffb56f) {
+					assert(o.transform && o.key);
+					advertisement_copies++;
+				}
+			}
 			return extra;
 		};
 		std::set<uint32_t> polygons;
@@ -5600,6 +5826,13 @@ struct model1_video_test
 		assert(calls > 100 && outside > 100 && matrices == (calls - outside) * 20 && copies == outside * 10);
 		assert(wrong == 0);
 		if (smooth) assert(matching > 100);
+		// The roadside advertisement (FFB56F) tests the same mask; a culled one is drawn from its record.
+		const int advertisement = poses.count(poses.matching, 0xffb56f);
+		printf("Expert advertisement (%s, smooth %s): %d renderer copies, %d/%d matching poses\n",
+			native ? "native" : "interpreter", smooth ? "on" : "off", advertisement_copies,
+			advertisement, advertisement + poses.count(poses.wrong, 0xffb56f));
+		assert(advertisement_copies > 100 && !poses.count(poses.wrong, 0xffb56f));
+		if (smooth) assert(advertisement > 10);
 		assert(inside_pixels > 5 && outside_pixels > 5 && late_pixels > 0 && compared > 500);
 		if (native) assert(rec::fallback_count() == 0);
 	}
@@ -8356,6 +8589,7 @@ struct model1_video_test
 int main(int argc, char **argv)
 {
 	if (argc == 2 && std::string(argv[1]) == "--replay-scenes") {
+		model1_video_test::replay_camera_world_rotation();
 		model1_video_test::replay_scenes();
 		puts("Replay scenes: immutable geometry, textures, tiles, palettes and lights; shared storage and independent render settings passed");
 		return 0;
@@ -8667,6 +8901,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (argc > 2 && std::string(argv[2]) == "--direction-signs") {
+		model1_video_test::park_rides(argv[1]);
 		for (bool native : { false, true })
 			for (bool smooth : { false, true }) {
 				model1_video_test::trackside_distance(argv[1], native, smooth, !smooth, true);

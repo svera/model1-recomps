@@ -138,6 +138,10 @@ public:
 	virtual bool initialize_replay_camera(model1 &) const { return false; }
 	virtual bool cycle_replay_camera(model1 &) const { return false; }
 	virtual bool cycle_replay_target(model1 &, int) const { return false; }
+	// Switches between the game screen views and the LIVE monitor cameras, restoring each side's last view.
+	virtual bool toggle_replay_live_camera(model1 &) const { return false; }
+	// The V.R. button: the next game screen view, or the other LIVE monitor camera.
+	virtual bool cycle_replay_vr_view(model1 &) const { return false; }
 	virtual std::string replay_target_label(model1 &) const { return {}; }
 	virtual const std::string &race_recording_error() const { static const std::string empty; return empty; }
 	virtual bool hide_frame() const { return false; }

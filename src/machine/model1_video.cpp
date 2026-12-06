@@ -17,6 +17,7 @@
 
 
 #include <glm/geometric.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <glm/mat3x3.hpp>
 #include <glm/matrix.hpp>
 #include <glm/vec2.hpp>
@@ -880,32 +881,32 @@ void model1::order_object_parts() const
 		if (hi <= epsilon && lo < -epsilon) return -1;
 		return 0;
 	};
+	const auto make_face = [&](quad_t *q) {
+		face f{q, {}, 0, screen(q->p[0]), screen(q->p[0])};
+		for (int k = 1; k < 4; k++) {
+			f.minimum = glm::min(f.minimum, screen(q->p[k]));
+			f.maximum = glm::max(f.maximum, screen(q->p[k]));
+		}
+		const glm::vec3 origin = position(q->p[0]);
+		f.normal = glm::cross(position(q->p[1]) - origin, position(q->p[2]) - origin);
+		if (glm::length(f.normal) < 1e-6f)
+			f.normal = glm::cross(position(q->p[2]) - origin, position(q->p[3]) - origin);
+		const float length = glm::length(f.normal);
+		if (std::isfinite(length) && length > 1e-6f) {
+			f.normal /= length;
+			f.distance = glm::dot(f.normal, origin);
+			if (f.distance < 0) { f.normal = -f.normal; f.distance = -f.distance; }
+			f.planar = f.distance > 1e-6f;
+			for (const point_t *p : q->p)
+				f.planar &= std::abs(glm::dot(f.normal, position(p)) - f.distance) <= 1e-4f;
+		}
+		return f;
+	};
 	for (const auto &[group, indices] : groups) {
 		if (indices.size() < 2) continue;
 		std::vector<face> faces;
 		faces.reserve(indices.size());
-		for (int i : indices) {
-			quad_t *q = m_quadind[i];
-			face f{q, {}, 0, screen(q->p[0]), screen(q->p[0])};
-			for (int k = 1; k < 4; k++) {
-				f.minimum = glm::min(f.minimum, screen(q->p[k]));
-				f.maximum = glm::max(f.maximum, screen(q->p[k]));
-			}
-			const glm::vec3 origin = position(q->p[0]);
-			f.normal = glm::cross(position(q->p[1]) - origin, position(q->p[2]) - origin);
-			if (glm::length(f.normal) < 1e-6f)
-				f.normal = glm::cross(position(q->p[2]) - origin, position(q->p[3]) - origin);
-			const float length = glm::length(f.normal);
-			if (std::isfinite(length) && length > 1e-6f) {
-				f.normal /= length;
-				f.distance = glm::dot(f.normal, origin);
-				if (f.distance < 0) { f.normal = -f.normal; f.distance = -f.distance; }
-				f.planar = f.distance > 1e-6f;
-				for (const point_t *p : q->p)
-					f.planar &= std::abs(glm::dot(f.normal, position(p)) - f.distance) <= 1e-4f;
-			}
-			faces.push_back(f);
-		}
+		for (int i : indices) faces.push_back(make_face(m_quadind[i]));
 		std::vector<std::vector<size_t>> after(faces.size());
 		std::vector<int> incoming(faces.size());
 		for (size_t i = 0; i < faces.size(); i++) {
@@ -940,6 +941,102 @@ void model1::order_object_parts() const
 			continue;
 		}
 		for (size_t i = 0; i < indices.size(); i++) m_quadind[indices[i]] = ordered[i];
+	}
+	// A surface's flat depth key can sort it after a car resting on it: a road face that ends
+	// under the car, keyed by its far end, painted over the body and its shadow. Such a surface is
+	// drawn earlier, passing only faces it can't cover, so it stays after anything it may hide.
+	const int count = int(m_quadpt - m_quadbase);
+	struct bounds { glm::vec2 minimum, maximum; };
+	const auto bounds_of = [&](const quad_t *q) {
+		bounds b{screen(q->p[0]), screen(q->p[0])};
+		for (int k = 1; k < 4; k++) { b.minimum = glm::min(b.minimum, screen(q->p[k])); b.maximum = glm::max(b.maximum, screen(q->p[k])); }
+		return b;
+	};
+	const auto apart = [](const bounds &a, const bounds &b) {
+		return a.minimum.x >= b.maximum.x || b.minimum.x >= a.maximum.x ||
+			a.minimum.y >= b.maximum.y || b.minimum.y >= a.maximum.y;
+	};
+	struct car { bounds extent; std::vector<int> faces; std::vector<bounds> face_bounds; };
+	std::map<uint16_t, car> cars;
+	for (int i = 0; i < count; i++) {
+		const quad_t &q = *m_quadind[i];
+		if (!q.occlusion_group || q.foreground || !q.p[0]) continue;
+		const bounds b = bounds_of(&q);
+		auto [it, added] = cars.try_emplace(q.occlusion_group, car{b, {}, {}});
+		it->second.extent = {glm::min(it->second.extent.minimum, b.minimum), glm::max(it->second.extent.maximum, b.maximum)};
+		it->second.faces.push_back(i);
+		it->second.face_bounds.push_back(b);
+	}
+	if (cars.empty()) return;
+	int first = count;
+	bounds all = cars.begin()->second.extent;
+	for (const auto &[group, c] : cars) {
+		first = std::min(first, c.faces.front());
+		all = {glm::min(all.minimum, c.extent.minimum), glm::max(all.maximum, c.extent.maximum)};
+	}
+	// Screen overlap needs only the outline, not the face's plane.
+	const auto outline = [](quad_t *q, const bounds &b) { return face{q, {}, 0, b.minimum, b.maximum}; };
+	// The planes of the surface's corner triangles, each facing away from the camera: a part on
+	// the camera's side of (or on) every one can't be covered, however the (not quite planar)
+	// quad is split. Shadows and markings lie on it.
+	struct plane { glm::vec3 normal; float distance, epsilon; };
+	std::array<plane, 4> planes;
+	int plane_count = 0;
+	const auto not_behind = [&](const quad_t *part) {
+		for (int k = 0; k < plane_count; k++)
+			for (const point_t *p : part->p)
+				if (glm::dot(planes[k].normal, position(p)) - planes[k].distance > planes[k].epsilon) return false;
+		return true;
+	};
+	for (int j = first + 1; j < count; j++) {
+		quad_t *q = m_quadind[j];
+		if (q->occlusion_group || q->foreground || !q->p[0]) continue;
+		const bounds extent = bounds_of(q);
+		if (apart(extent, all)) continue;
+		const face surface = outline(q, extent);
+		bool planes_ready = false;
+		int covered = j;
+		for (const auto &[group, c] : cars) {
+			if (apart(extent, c.extent)) continue;
+			for (size_t k = 0; k < c.faces.size() && c.faces[k] < covered; k++) {
+				if (apart(extent, c.face_bounds[k])) continue;
+				if (!planes_ready) {
+					planes_ready = true;
+					plane_count = 0;
+					bool through_camera = false;
+					for (int corner = 0; corner < 4; corner++) {
+						const glm::vec3 a = position(q->p[corner]), b = position(q->p[(corner + 1) % 4]),
+							d = position(q->p[(corner + 3) % 4]);
+						glm::vec3 normal = glm::cross(b - a, d - a);
+						const float length = glm::length(normal);
+						if (!std::isfinite(length) || length <= 1e-6f) continue;
+						normal /= length;
+						float distance = glm::dot(normal, a);
+						if (distance < 0) { normal = -normal; distance = -distance; }
+						through_camera |= distance <= 1e-6f;
+						planes[plane_count++] = {normal, distance, 1e-4f * std::max(1.0f, distance)};
+					}
+					if (through_camera) plane_count = 0;
+					if (!plane_count) break;
+				}
+				quad_t *part = m_quadind[c.faces[k]];
+				if (overlaps(outline(part, c.face_bounds[k]), surface) && not_behind(part)) { covered = c.faces[k]; break; }
+			}
+			if (planes_ready && !plane_count) break;
+		}
+		if (covered == j) continue;
+		int to = j;
+		while (to > covered) {
+			quad_t *other = m_quadind[to - 1];
+			if (!other->p[0]) { --to; continue; }
+			const bounds b = bounds_of(other);
+			if (!apart(b, extent) && overlaps(outline(other, b), surface) && !not_behind(other)) break;
+			--to;
+		}
+		if (to == j) continue;
+		std::rotate(m_quadind.get() + to, m_quadind.get() + j, m_quadind.get() + j + 1);
+		for (auto &[group, c] : cars)
+			for (int &i : c.faces) if (i >= to && i < j) ++i;
 	}
 }
 
@@ -1008,8 +1105,21 @@ void model1::draw_quads(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 
 glm::vec3 model1::rt_light(view_t *view) const
 {
-	glm::vec3 rt_light(-(view->ayyc * view->light.x - view->ayys * view->light.z),
-		-view->light.y, -(view->ayys * view->light.x + view->ayyc * view->light.z));
+	glm::vec3 light = view->light;
+	if (m_regions.replay_presentation && m_replaying && m_replay_world_turn &&
+		(!m_replay_older || m_replay_extra)) {
+		// The list's light is in its recorded camera frame; shadow casters are in the
+		// interpolated frame. Transport the light with them before changing replay views.
+		const auto &recorded = m_logic[m_replay_older ? 0 : 1].camera;
+		const glm::mat3 source(recorded[0], recorded[1], recorded[2], recorded[3], recorded[4], recorded[5],
+			recorded[6], recorded[7], recorded[8]);
+		const auto &blended = *m_replay_world_turn;
+		const glm::mat3 destination(blended[0], blended[1], blended[2], blended[3], blended[4], blended[5],
+			blended[6], blended[7], blended[8]);
+		light = destination * glm::inverse(source) * light;
+	}
+	glm::vec3 rt_light(-(view->ayyc * light.x - view->ayys * light.z),
+		-light.y, -(view->ayys * light.x + view->ayyc * light.z));
 	if (m_replay_camera_active) {
 		const auto &m = m_replay_camera_matrix;
 		const glm::vec3 local(view->ayyc * rt_light.x + view->ayys * rt_light.z,
@@ -2955,6 +3065,13 @@ std::vector<uint32_t> model1::replay_camera_targets() const
 	return owners;
 }
 
+const game::replay_camera_rig *model1::replay_camera_rig(uint32_t owner) const
+{
+	const auto &rigs = m_logic[1].replay_camera_rigs;
+	const auto rig = std::find_if(rigs.begin(), rigs.end(), [&](const auto &r) { return r.owner == owner; });
+	return rig == rigs.end() ? nullptr : &*rig;
+}
+
 bool model1::replay_camera_anchor(uint32_t owner, std::array<float, 12> &anchor, bool model_only)
 {
 	const auto &slots = m_logic[m_replaying && m_replay_older ? 0 : 1].slots;
@@ -3063,6 +3180,7 @@ void model1::update_replay_camera()
 	glm::mat3 desired(cy, -sp * sy, cp * sy, 0, cp, sp, -sy, -sp * cy, cp * cy);
 	const glm::vec3 eye(pose.position[0], pose.position[1], pose.position[2]);
 	glm::vec3 target = -desired * eye;
+	std::optional<glm::mat3> world_turn;
 	if (m_replay_camera->native_view) {
 		const int view = m_replay_camera->view + (rear_view() ? game::replay_camera_rig::VIEW_COUNT : 0);
 		auto matrix = rig->views[view];
@@ -3080,6 +3198,17 @@ void model1::update_replay_camera()
 				if (older->cut[view] == rig->cut[view]) {
 					for (size_t i = 0; i < matrix.size(); ++i)
 						matrix[i] = older->views[view][i] + (matrix[i] - older->views[view][i]) * m_alpha;
+					// Interpolating model-to-view rotations mixes the car's turn into the
+					// camera's, shearing static scenery. Interpolate the eye's own rotation.
+					if (m_replay_world_turn && older->eye_turns && rig->eye_turns) {
+						const auto rotation = [](const std::array<float, 9> &t) {
+							return glm::mat3(t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8]);
+						};
+						const glm::mat3 from = rotation((*older->eye_turns)[view]), to = rotation((*rig->eye_turns)[view]);
+						const glm::quat eye_turn = glm::slerp(glm::normalize(glm::quat_cast(from)),
+							glm::normalize(glm::quat_cast(to)), m_alpha);
+						world_turn = glm::mat3_cast(eye_turn) * glm::transpose(rotation(*m_replay_world_turn));
+					}
 					float yaw = sky[0] - older->sky_scroll[view][0];
 					yaw -= 2048 * std::round(yaw / 2048);
 					sky[0] = older->sky_scroll[view][0] + yaw * m_alpha;
@@ -3113,7 +3242,7 @@ void model1::update_replay_camera()
 		fprintf(stderr, "Replay camera: invalid car matrix\n");
 		return;
 	}
-	const glm::mat3 turn = desired * glm::inverse(basis);
+	const glm::mat3 turn = world_turn ? *world_turn : desired * glm::inverse(basis);
 	const glm::vec3 translation = target - turn * glm::vec3(anchor[9], anchor[10], anchor[11]);
 	for (int r = 0; r < 3; r++) {
 		for (int c = 0; c < 3; c++) m_replay_camera_matrix[r * 3 + c] = turn[c][r];

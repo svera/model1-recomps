@@ -317,3 +317,52 @@ inline int replay_target_direction(SDL_Gamepad *pad)
 		(shoulders && player_controls::pad_down(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER));
 	return previous == next ? 0 : next ? 1 : -1;
 }
+
+// The pad whose bindings still control a replay: only the touch controller. Physical controllers
+// use the replay layout below instead (its Y would otherwise also cycle the camera).
+inline SDL_Gamepad *replay_binding_pad(SDL_Gamepad *pad, SDL_JoystickID touch_pad)
+{
+	return pad && touch_pad && SDL_GetGamepadID(pad) == touch_pad ? pad : nullptr;
+}
+
+inline SDL_Gamepad *replay_layout_pad(SDL_Gamepad *pad, SDL_JoystickID touch_pad)
+{
+	return replay_binding_pad(pad, touch_pad) ? nullptr : pad;
+}
+
+// A physical controller's replay buttons, as SEGA AGES Virtua Racing lays them out. The face
+// buttons follow their printed labels (Nintendo's A is on the right, PlayStation's Cross is A), or
+// their position (south A, east B, west X, north Y) on controllers without labels.
+enum class replay_pad_action {
+	none, pause, pause_controls, end, restart, toggle_controls, slower, faster, rewind, forward, previous_car, next_car
+};
+
+inline replay_pad_action replay_pad_action_for(int button, SDL_GamepadButtonLabel label, bool view_held)
+{
+	switch (button) {
+	case SDL_GAMEPAD_BUTTON_START: return view_held ? replay_pad_action::none : replay_pad_action::pause_controls;
+	case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return replay_pad_action::rewind;
+	case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return replay_pad_action::forward;
+	case SDL_GAMEPAD_BUTTON_DPAD_UP: return replay_pad_action::previous_car;
+	case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return replay_pad_action::next_car;
+	// View + shoulders are the display shortcuts.
+	case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return view_held ? replay_pad_action::none : replay_pad_action::slower;
+	case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return view_held ? replay_pad_action::none : replay_pad_action::faster;
+	case SDL_GAMEPAD_BUTTON_SOUTH: case SDL_GAMEPAD_BUTTON_EAST:
+	case SDL_GAMEPAD_BUTTON_WEST: case SDL_GAMEPAD_BUTTON_NORTH: break;
+	default: return replay_pad_action::none;
+	}
+	switch (label) {
+	case SDL_GAMEPAD_BUTTON_LABEL_A: case SDL_GAMEPAD_BUTTON_LABEL_CROSS: return replay_pad_action::pause;
+	case SDL_GAMEPAD_BUTTON_LABEL_B: case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: return replay_pad_action::end;
+	case SDL_GAMEPAD_BUTTON_LABEL_X: case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: return replay_pad_action::toggle_controls;
+	case SDL_GAMEPAD_BUTTON_LABEL_Y: case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: return replay_pad_action::restart;
+	default: break;
+	}
+	switch (button) {
+	case SDL_GAMEPAD_BUTTON_SOUTH: return replay_pad_action::pause;
+	case SDL_GAMEPAD_BUTTON_EAST: return replay_pad_action::end;
+	case SDL_GAMEPAD_BUTTON_WEST: return replay_pad_action::toggle_controls;
+	default: return replay_pad_action::restart;
+	}
+}
