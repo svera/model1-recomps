@@ -1089,7 +1089,18 @@ Scripted camera paths and recording are initialized only in the standard host. V
 local-multiplayer host returns before that initialization, so these environment variables do not
 enable paths or recording there; interactive free camera is available in both host loops.
 
-## VR's race-finish HUD placement
+## VR's race-start and race-finish HUD placement
+
+HUD edge pinning also remains active through race-start phase `0x13`, between
+countdown/grid `0x12` and racing `0x14`. Omitting that short transition made the
+captions, gauges and map briefly return to 4:3 positions while the course stayed
+wide. The nonvisual `--hud-transition` ROM regression checks uninterrupted
+edge offsets on every frame from countdown into racing on Beginner and
+Intermediate, without modifying RAM.
+Manual inspection of 16:9 countdown, start and GO frames confirmed stable HUD
+anchors. Run the offset regression with
+`build/bin/model1_video_test build/vr --hud-transition`; it does not compare
+rendered pixels.
 
 Widescreen HUD edge pinning must remain active after racing phase `0x14`.
 The speed readout, position gauge, lap times, position pointer and circuit map

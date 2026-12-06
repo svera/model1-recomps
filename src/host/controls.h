@@ -293,18 +293,30 @@ private:
 	}
 };
 
+inline int replay_action_index(const control_profile &profile, const char *action_name)
+{
+	for (int action = 0; action < C_COUNT; action++)
+		if (profile.visible(action) && !std::strcmp(profile.name(action), action_name)) return action;
+	return -1;
+}
+
+inline bool replay_action_key_matches(const control_profile &profile, const player_controls &controls,
+	SDL_Scancode key, const char *action_name = "camera")
+{
+	const int action = replay_action_index(profile, action_name);
+	return action >= 0 && key != SDL_SCANCODE_UNKNOWN && key == controls.key[action];
+}
+
 inline bool replay_action_down(const control_profile &profile, const player_controls &controls,
 	SDL_Gamepad *pad, SDL_JoystickID touch_pad, const char *action_name = "camera")
 {
+	const int action = replay_action_index(profile, action_name);
+	if (action < 0) return false;
 	const bool *keys = SDL_GetKeyboardState(nullptr);
-	for (int action = 0; action < C_COUNT; action++) {
-		if (!profile.visible(action) || std::strcmp(profile.name(action), action_name)) continue;
-		const SDL_Scancode key = controls.key[action];
-		const int button = pad && touch_pad && SDL_GetGamepadID(pad) == touch_pad
-			? profile.pad[action] : controls.pad[action];
-		return (key != SDL_SCANCODE_UNKNOWN && keys[key]) || (pad && player_controls::pad_down(pad, button));
-	}
-	return false;
+	const SDL_Scancode key = controls.key[action];
+	const int button = pad && touch_pad && SDL_GetGamepadID(pad) == touch_pad
+		? profile.pad[action] : controls.pad[action];
+	return (key != SDL_SCANCODE_UNKNOWN && keys[key]) || (pad && player_controls::pad_down(pad, button));
 }
 
 inline int replay_target_direction(SDL_Gamepad *pad)

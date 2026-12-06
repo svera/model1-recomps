@@ -126,7 +126,8 @@ inline std::string speed_label(double speed)
 }
 
 inline constexpr const char *KEYBOARD_CONTROLS =
-	"Left/Right rewind/forward (again: start/end); Up/Down speed; Space pause; C camera; [ / ] previous/next car; P resume";
+	"Space pause (paused: Right next frame); Left/Right rewind/forward; Up/Down speed; [ / ] car; "
+	"L game screen/LIVE; C V.R. view; Home restart; P end; X controls; Enter pause/show controls";
 inline constexpr const char *CONTROLLER_CONTROLS =
 	"A pause (paused: Right next frame); Left/Right rewind/forward; L/R speed; Up/Down car; "
 	"ZR (RT) game screen/LIVE camera; ZL (LT) V.R. view; Y restart; B end; X hide controls";

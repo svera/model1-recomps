@@ -6253,6 +6253,54 @@ struct model1_video_test
 		printf("VR reverse logo shading: %zu pixels retain their dark shade across arcade and interpolated pictures\n", checked);
 	}
 
+	static void race_grid_hud_transition(const char *dir, const char *scenario)
+	{
+		model1 m(load_regions(dir, game::id{"vr"}));
+		rec::hints map;
+		assert(map.read("assets/games/vr/vr_map.txt"));
+		rec::attach(m.cpu(), "vr");
+		assert(rec::build_native(m.program_rom(), map));
+		m.run_cpu = [](int cycles) { rec::run(cycles); };
+		m.set_aspect(16.0f / 9);
+		m.reset();
+		auto play = game::make_auto_play(game::id{"vr"}, scenario, 12345, false);
+		assert(play);
+		bool grid = false, racing = false;
+		size_t transition_frames = 0, unpinned = 0;
+		uint8_t previous = 0xff;
+		for (int frame = 1; frame <= 4500 && !racing; frame++) {
+			const auto in = play->frame(frame, m);
+			for (size_t channel = 0; channel < in.analog.size(); channel++)
+				if (in.analog[channel] >= 0) assert(m.set_analog_input(channel, uint8_t(in.analog[channel])));
+			for (size_t port = 0; port < in.pressed.size(); port++)
+				m.m_inputs[port] = uint8_t(~in.pressed[port]);
+			m.set_drawing(frame >= 3100);
+			m.run_frame();
+			const uint8_t phase = m.work_ram()[0x1138];
+			if (phase == 0x12 && m.m_wide_frame) grid = true;
+			if (!grid) continue;
+			if (phase != previous) {
+				printf("VR %s HUD transition: frame=%d phase=%02x wide=%d pinned=%d\n",
+					*scenario ? scenario : "beginner", frame, phase, m.m_wide_frame, m.hud_edge_pinning_active());
+				fflush(stdout);
+				previous = phase;
+			}
+			if (phase == 0x13) transition_frames++;
+			assert(phase == 0x12 || phase == 0x13 || phase == 0x14);
+			const auto hash = input_replay::ram_hash(m);
+			unpinned += !m.hud_edge_pinning_active() ||
+				m.hud_edge_offset(48, 100) != -m.m_ext ||
+				m.hud_edge_offset(400, 448) != m.m_ext ||
+				m.hud_view_offset(149, 12) != m.m_ext ||
+				m.hud_view_offset(-232, 134) != -m.m_ext;
+			assert(m.hud_edge_offset(230, 266) == 0);
+			assert(input_replay::ram_hash(m) == hash);
+			racing = phase == 0x14;
+		}
+		assert(grid && racing && transition_frames > 0);
+		assert(unpinned == 0);
+	}
+
 	static void race_grid_hud(const char *dir, const char *scenario, float aspect)
 	{
 		model1 m(load_regions(dir, game::id{ "vr" }));
@@ -8622,6 +8670,12 @@ struct model1_video_test
 
 int main(int argc, char **argv)
 {
+	if (argc == 3 && std::string(argv[2]) == "--hud-transition") {
+		for (const char *scenario : {"", "intermediate"})
+			model1_video_test::race_grid_hud_transition(argv[1], scenario);
+		puts("VR pre-race HUD: uninterrupted edge offsets through countdown/start/racing; unchanged RAM");
+		return 0;
+	}
 	if (argc == 2 && std::string(argv[1]) == "--replay-scenes") {
 		model1_video_test::replay_overlay_layout();
 		model1_video_test::replay_camera_world_rotation();

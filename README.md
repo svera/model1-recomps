@@ -132,12 +132,13 @@ the on-screen **Start** button or press **Start** on a controller.
 | Play replay backward / forward | Left / Right | D-pad Left / Right |
 | Replay speed (0.25x to 4x) | Down / Up | L / R (LB / RB) |
 | Pause replay | Space | A (Cross) |
-| Next frame while replay is paused | - | D-pad Right |
-| Restart replay from the beginning | - | Y (Triangle) |
+| Pause / resume replay and show controls | Enter | Start |
+| Next frame while replay is paused | Right | D-pad Right |
+| Restart replay from the beginning | Home | Y (Triangle) |
 | End replay | P | B (Circle) |
-| Show / hide replay controls | - | X (Square) |
-| Replay: game screen / LIVE camera | - | ZR (RT) |
-| Replay: V.R. view | - | ZL (LT) |
+| Show / hide replay controls | X | X (Square) |
+| Replay: game screen / LIVE camera | L | ZR (RT) |
+| Replay: V.R. view | C (remappable Camera key) | ZL (LT) |
 | Follow previous / next captured car in replay | [ / ] | D-pad Up / Down |
 | Restart current solo race | Shift+F3 | Hold View / Select for 1 second |
 
@@ -151,6 +152,12 @@ controller D-pad starts backward / forward playback; repeated presses keep that
 direction without jumping. **Down / Up** or controller **L / R** changes speed through
 **0.25x, 0.5x, 1x, 2x and 4x**. **Space** or controller **A** pauses
 or resumes forward playback at the selected speed, even after rewinding.
+While paused, **Right** advances one frame without resuming playback. **Home**
+restarts from the beginning, **X** shows or hides the controls, and **Enter**
+pauses/resumes playback while restoring hidden controls.
+**L** switches between game screen and LIVE camera groups; **C** (or your remapped
+Camera key) cycles views within the current group, like controller **ZL**.
+The keyboard keeps **Up / Down** for speed and **[ / ]** for car selection.
 **Esc** while viewing opens the separate settings menu;
 its **Resume** returns to live play. Replay has no on-screen control buttons.
 

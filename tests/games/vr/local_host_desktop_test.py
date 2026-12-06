@@ -39,6 +39,102 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
     assert [menu for _, menu in states] == ["0", "1", "0", "0", "0", "1", "0"], replay_controls
     assert replay_states == [("1", "1")] * 3 + [("1", "0")] + [("0", "1")] * 3, replay_controls
     print("VR replay controller events: Start pauses/shows controls, Select opens settings, live race stays frozen")
+
+    def replay_actions(controller, camera_key="c"):
+        actions = [
+            ("end-step", ["right"], ["dpadright"]),
+            ("seek", ["pageup"], ["pageup"]),
+            ("step", ["right"], ["dpadright"]),
+            ("step", ["right"], ["dpadright"]),
+            ("restart", ["home", "space"], ["replayrestart", "replaypause"]),
+            ("faster", ["up"], ["replayfaster"]),
+            ("slower", ["down"], ["replayslower"]),
+            ("hide", ["x"], ["replayhide"]),
+            ("pause-controls", ["return"], ["tap1"]),
+            ("restart", ["home", "space"], ["replayrestart", "replaypause"]),
+            ("live", ["l"], ["replaylive"]),
+            ("view", [camera_key], ["replayview"]),
+            ("view", [camera_key], ["replayview"]),
+            ("game", ["l"], ["replaylive"]),
+            *[("view", [camera_key], ["replayview"]) for _ in range(4)],
+            ("live", ["l"], ["replaylive"]),
+        ]
+        events = ["10:fourpads", "20:tap1", "100:tab", "1500:tap1", "1502:status"]
+        for index, (_, keyboard, pad) in enumerate(actions):
+            at = 1504 + index * 4
+            for event in pad if controller else keyboard:
+                events.append(f"{at}:{event}")
+                if event in ("replayview", "replaylive", camera_key):
+                    events.append(f"{at + 1}:up-{event}")
+            events.append(f"{at + 2}:status")
+        at += 4
+        events.extend([f"{at}:{'menu1' if controller else 'escape'}", f"{at + 2}:status"])
+        if not controller:
+            events.extend([f"{at + 4}:l", f"{at + 4}:{camera_key}", f"{at + 4}:x",
+                           f"{at + 5}:up-{camera_key}"])
+        events.extend([f"{at + 6}:status", f"{at + 8}:escape",
+                       f"{at + 10}:{'replayend' if controller else 'p'}",
+                       f"{at + 12}:status", f"{at + 14}:close"])
+        output = run(",".join(events), frames=20000)
+        states = [
+            {key: value for key, value in re.findall(r"(\w+)=([-\d.]+)", line)}
+            for line in output.splitlines()
+            if line.startswith("two cabinets: replay player=1 ")
+        ]
+        assert len(states) == len(actions) + 3, output
+        initial = states[0]
+        assert initial["paused"] == "1" and initial["position"] == initial["length"], output
+        position = int(initial["position"])
+        speed, paused, controls = "1.00", "1", "1"
+        game_view = view = int(initial["view"])
+        next_view = {0: 3, 3: 2, 2: 1, 1: 0, 4: 5, 5: 4}
+        normalized = []
+        for (action, _, _), state in zip(actions, states[1:]):
+            if action == "seek":
+                assert 0 <= int(state["position"]) < position, (action, state, output)
+                position = int(state["position"])
+            elif action == "step":
+                position += 1
+            elif action == "restart":
+                position, paused = 0, "1"
+            elif action == "faster":
+                speed = "2.00"
+            elif action == "slower":
+                speed = "1.00"
+            elif action == "hide":
+                controls = "0"
+            elif action == "pause-controls":
+                paused, controls = "0", "1"
+            elif action == "live":
+                game_view, view = view, 5
+            elif action == "view":
+                view = next_view[view]
+            elif action == "game":
+                view = game_view
+            expected = (speed, paused, controls, "1", str(view))
+            actual = tuple(state[key] for key in ("speed", "paused", "controls", "direction", "view"))
+            assert actual == expected, (action, state, output)
+            if paused == "1":
+                assert int(state["position"]) == position, (action, state, output)
+            normalized.append(actual)
+        held_keys = ("position", "speed", "paused", "length", "controls", "direction", "view")
+        assert all(all(state[key] == states[-3][key] for key in held_keys)
+                   for state in states[-2:]), output
+        live_states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", output)
+        assert len(live_states) == len(states) + 1, output
+        assert all(frame == live_states[0][0] for frame, _ in live_states[:-1]), output
+        assert [menu for _, menu in live_states[-3:]] == ["1", "1", "0"], output
+        assert int(live_states[-1][0]) > int(live_states[0][0]), output
+        return normalized
+
+    keyboard_actions = replay_actions(False)
+    assert keyboard_actions == replay_actions(True)
+    (data / "settings.ini").write_text(
+        "renderer_3d = 0\np1_key_camera = F7\n", encoding="utf-8")
+    assert keyboard_actions == replay_actions(False, "f7")
+    (data / "settings.ini").write_text("renderer_3d = 0\n", encoding="utf-8")
+    print("VR replay keyboard/controller parity: frame steps, speed, restart, controls, camera groups, "
+          "remapped Camera key and menu isolation; live race remains frozen until replay ends")
     if sys.argv[5:] == ["--replay-controls"]:
         sys.exit(0)
 
