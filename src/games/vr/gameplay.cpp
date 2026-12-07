@@ -1650,18 +1650,69 @@ std::string broadcast_caption(model1 &machine, uint32_t trackside)
 	return caption;
 }
 
+static game::replay_tiles replay_rom_image(model1 &machine, int col, int row, uint32_t address)
+{
+	const uint16_t base = uint16_t(rom_word(machine, address, 2));
+	const bool halves = rom_word(machine, address + 2, 2) & 0xffff;
+	const int rows = int(rom_word(machine, address + 4, 4)), cols = int(rom_word(machine, address + 8, 4));
+	if (rows < 1 || rows > 3 || cols < 1 || cols > 12) {
+		fprintf(stderr, "VR replay: invalid ROM image %06x (%dx%d)\n", address, cols, rows);
+		std::abort();
+	}
+	game::replay_tiles t{ col, row, cols, rows, {} };
+	for (int i = 0; i < rows * cols; i++)
+		t.entries.push_back(uint16_t(base + (halves ? rom_word(machine, address + 12 + i * 2, 2) & 0xffff
+			: rom_word(machine, address + 12 + i, 1) & 0xff)));
+	return t;
+}
+
+std::vector<game::replay_tiles> replay_standings_tiles(model1 &machine)
+{
+	const uint8_t phase = machine.work_ram()[0x1138];
+	const unsigned racers = machine.read8(0x40d826);
+	if ((phase != 0x12 && phase != 0x14) || racers < 2 || racers > 8) return {};
+	struct racer { unsigned rank, driver, color; };
+	std::vector<racer> order;
+	const unsigned drivers = machine.read8(0x40d833);
+	for (uint32_t car = 0x400d00; car <= 0x403280; car += 0x280) {
+		const unsigned driver = machine.read8(car + 4);
+		if (!(machine.read32(car) & 0x80000000) || driver >= 8 || !(drivers & (1u << driver))) continue;
+		const unsigned rank = machine.read8(car + 0x1b0) & 7, color = machine.read8(car + 0xb6);
+		if (rank >= racers || color >= 8) continue; // Records can be incomplete during race setup.
+		order.push_back({rank, driver, color});
+	}
+	if (order.size() != racers) return {};
+	std::sort(order.begin(), order.end(), [](const racer &a, const racer &b) {
+		return a.rank != b.rank ? a.rank < b.rank : a.driver < b.driver;
+	});
+
+	const int header_row = 43 - 3 * int(racers);
+	game::replay_tiles header{4, header_row, 8, 2, {}};
+	for (int i = 0; i < 16; i++) header.entries.push_back(uint16_t(0x8f00 + i));
+	std::vector<game::replay_tiles> tiles{std::move(header)};
+	for (size_t i = 0; i < order.size(); i++) {
+		const int row = header_row + 3 + int(i) * 3;
+		game::replay_tiles number{1, row, 2, 3, {}};
+		for (int j = 0; j < 6; j++) number.entries.push_back(uint16_t(0x86e6 + i * 6 + j));
+		tiles.push_back(std::move(number));
+		tiles.push_back(replay_rom_image(machine, 4, row, rom_word(machine, 0xfd49a1 + order[i].color * 4, 4)));
+	}
+	return tiles;
+}
+
 std::vector<game::replay_tiles> replay_caption_tiles(model1 &machine)
 {
+	auto standings = replay_standings_tiles(machine);
 	const auto &camera = machine.replay_camera_override();
-	if (!camera || camera->view < 4 || !machine.replay_camera_available()) return {};
+	if (!camera || camera->view < 4 || !machine.replay_camera_available()) return standings;
 	if (camera->owner) {
 		const auto targets = machine.replay_camera_targets();
-		if (std::find(targets.begin(), targets.end(), camera->owner) == targets.end()) return {};
+		if (std::find(targets.begin(), targets.end(), camera->owner) == targets.end()) return standings;
 	}
 	const auto *rig = machine.replay_camera_rig(camera->owner ? camera->owner : machine.read32(0x501320));
-	if (camera->view == 5 && !rig) return {};
+	if (camera->view == 5 && !rig) return standings;
 	const uint32_t text = broadcast_caption_text(machine, camera->view == 5 ? rig->cut[5] : 0);
-	if (!text) return {};
+	if (!text) return standings;
 	// The monitor's map: "FROM" in the 8x8 font at row 9, then FF8926's 8x16 font at row 11, column
 	// 4 (tile address 700588): each character c as (c * 2 + (83 << 7) - 40) | 8000 over the same + 1.
 	game::replay_tiles from{ 7, 9, 4, 1, {} }, caption{ 4, 11, 13, 2, std::vector<uint16_t>(26) };
@@ -1674,6 +1725,7 @@ std::vector<game::replay_tiles> replay_caption_tiles(model1 &machine)
 	auto tiles = std::vector<game::replay_tiles>{ from, caption };
 	const auto panel = replay_car_panel_tiles(machine, camera->owner ? camera->owner : machine.read32(0x501320));
 	tiles.insert(tiles.end(), panel.begin(), panel.end());
+	tiles.insert(tiles.end(), standings.begin(), standings.end());
 	return tiles;
 }
 
@@ -1702,22 +1754,6 @@ std::vector<game::replay_tiles> replay_car_panel_tiles(model1 &machine, uint32_t
 		}
 		return t;
 	};
-	// FF9436's ROM images: base, 16-bit flag, rows and columns, then byte or halfword entries.
-	auto image = [&machine](int col, int row, uint32_t address) {
-		const uint16_t base = uint16_t(rom_word(machine, address, 2));
-		const bool halves = rom_word(machine, address + 2, 2) & 0xffff;
-		const int rows = int(rom_word(machine, address + 4, 4)), cols = int(rom_word(machine, address + 8, 4));
-		if (rows < 1 || rows > 3 || cols < 1 || cols > 12) {
-			fprintf(stderr, "VR replay car panel: invalid ROM image %06x (%dx%d)\n", address, cols, rows);
-			std::abort();
-		}
-		game::replay_tiles t{ col, row, cols, rows, {} };
-		for (int i = 0; i < rows * cols; i++)
-			t.entries.push_back(uint16_t(base + (halves ? rom_word(machine, address + 12 + i * 2, 2) & 0xffff
-				: rom_word(machine, address + 12 + i, 1) & 0xff)));
-		return t;
-	};
-
 	const bool racing = !(machine.read32(0x501120) & 0x60000);
 	// FF55E0 keeps the highest lap (70, signed: AI cars start at -1 behind the line) in 1B5, which
 	// starts at 0.
@@ -1745,7 +1781,7 @@ std::vector<game::replay_tiles> replay_car_panel_tiles(model1 &machine, uint32_t
 	}
 	game::replay_tiles name{ 44, 31, 12, 3, std::vector<uint16_t>(36) };
 	for (int i = 0; i < 36; i++) name.entries[size_t(i)] = uint16_t(0x8400 + (i / 12) * 2 + i % 2);
-	const auto glyphs = image(44, 31, rom_word(machine, 0xfd49a1 + color * 4, 4));
+	const auto glyphs = replay_rom_image(machine, 44, 31, rom_word(machine, 0xfd49a1 + color * 4, 4));
 	for (int y = 0; y < glyphs.h; y++)
 		for (int x = 0; x < glyphs.w; x++) name.entries[size_t(y * 12 + x)] = glyphs.entries[size_t(y * glyphs.w + x)];
 	panel.push_back(name);
@@ -1756,7 +1792,7 @@ std::vector<game::replay_tiles> replay_car_panel_tiles(model1 &machine, uint32_t
 	if (racers > 1 && rank < racers) {
 		panel.push_back(label(44, 38, "RANK"));
 		panel.push_back(number(54, 37, rank + 1, 1));
-		panel.push_back(image(56, 38, rom_word(machine, 0xfd42b1 + (rank + 1) * 4, 4)));
+		panel.push_back(replay_rom_image(machine, 56, 38, rom_word(machine, 0xfd42b1 + (rank + 1) * 4, 4)));
 	}
 	return panel;
 }

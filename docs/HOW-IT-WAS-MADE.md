@@ -602,8 +602,8 @@ launcher kept next to it); each package gets the shared `assets/ui` and `assets/
 made in Valve's Steam Runtime, so it runs on SteamOS on the Deck as well as on other current distributions. Whatever is only one game's sits under its own folders, even outside the program: VF's
 select-icon renders (`tools/games/vf/select_icons`, into `assets/games/vf/select_icons`), its hi-res skies and
 widescreen sides (`assets/games/vf/backgrounds`; the host only looks for skies when the game's `video_traits`
-lists some, and only shows the Background filter when those skies are also drawn live. VR's replay-only
-panoramas always keep their original pixels, matching the live tile sky they replace). Each game's `romset.cpp`
+lists some. VR normally draws its live tile sky, but uses its reconstructed panorama when
+Background filter is Smooth above 1x; replay uses the same filter). Each game's `romset.cpp`
 registers its set with the shared loader too, so `tests/romset_test` finds a game's set by name. The shared video code says "scenery" and "a moving model's shadow" for what VF calls stages
 and fighters (`video_traits::scenery_polys_end` sets where a game's scenery polygons end), and the build flags are
 `M1_NATIVE` and `M1_GPU3D_METAL` / `M1_GPU3D_SDL`.
@@ -2586,7 +2586,8 @@ exercises the session's pause, rewind, speed, restart, frame step, end and recor
 resumption while checking unchanged live RAM.
 
 Solo replay entry uses the normal pause controls: P or Start, including Android's
-touch Start. Completed recordings are opened through the root menu's Watch replay
+touch Start; pressing either again exits replay. A/Cross pauses replay playback,
+while B/Circle has no dedicated replay action. Completed recordings are opened through the root menu's Watch replay
 action and begin at the first recorded scene. The menu action is available only
 when all local players have completed recordings; it keeps other players running
 in multiplayer. F8 and the controller Share button are not replay shortcuts.
@@ -2987,8 +2988,8 @@ pictures were removed.
 Replay now supports Live Monitor-style followed-car selection without starting
 another linked emulated machine. It supports the four player-car camera presets,
 the native helicopter framing and the course-specific trackside camera tables.
-The automatic broadcast director, group framing, portrait/commentary and monitor
-HUD are not run. The added cameras need renderer metadata, not more geometry
+The automatic broadcast director, group framing and portrait/commentary are not
+run. The added cameras need renderer metadata, not more geometry
 capture or a storage-limit increase.
 
 With Full draw distance, the existing scenery callback retains the static track
@@ -3099,6 +3100,11 @@ player's name follows the 40DCA2 livery the car is drawn with. Each overlay grou
 pinned to its own edge, so the caption moves left and the panel moves right in
 widescreen. Nothing writes FF55E0's monotonic lap field 1B5 (the replay reads the
 lap byte directly).
+During multiplayer replay, the monitor's bottom-left position list is also drawn
+in all replay views. It sorts the recorded human car records by their linked-racer
+rank and uses the original position and color-name tiles. It is omitted for solo
+play and while the recorded racer records are incomplete; it reads captured RAM
+without running the simulation or changing the recording.
 This is deterministic per-car camera selection, not a reconstruction of the
 monitor's time-dependent director or multi-car framing.
 
@@ -3203,8 +3209,9 @@ panorama directly, rather than adding a relative 3D rotation to the recorded
 player's delayed tile scroll. This avoids inherited camera cuts, wrong-car sky
 motion and the tile fallback's 24-pixel clamp. The panorama path runs at native
 resolution too, and prepares immutable replay skies immediately when seeking.
-VR's three track panorama records are enabled only for replay cameras; live
-rendering retains its original tile path. In widescreen that live path stretches
+VR's three track panorama records are used for replay cameras and, when Background
+filter is Smooth above 1x, for live play; with the filter Off, live rendering retains its
+original tile path. In widescreen that live path stretches
 the 4:3 tile sky across the width, so replay draws the panorama with the same
 horizontal stretch: the picture's 4:3 span of panorama columns across the full
 width, in both the CPU copy and the GPU sky commands. Without it, pausing into a

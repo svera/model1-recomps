@@ -728,8 +728,7 @@ private:
 	std::vector<uint32_t> m_tile_coord;             // where each m_tile_tmp pixel came from
 	sky_art *m_sky_now = nullptr, *m_sky_last = nullptr;
 	bool m_sky_smooth = false;
-	// A sky drawn only in replay keeps the original pixels, like the live tile sky it stands in for.
-	bool sky_filter() const { return m_sky_smooth && !(m_video && m_video->sky_replay_only); }
+	bool sky_filter() const { return m_sky_smooth && (!(m_video && m_video->sky_replay_only) || m_scale > 1); }
 	bool m_blend_cut = false, m_replay_older = false;   // smooth motion at a cut: the older list shown
 	// The blended still world's camera turn (column-major), for replay cameras.
 	std::optional<std::array<float, 9>> m_replay_world_turn;

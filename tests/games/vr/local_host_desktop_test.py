@@ -26,6 +26,21 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         assert result.returncode == 0, result.stderr
         return result.stderr
 
+    if sys.argv[5:] == ["--background-filter"]:
+        steps = ",".join(f"{1516 + 4 * i}:down" for i in range(8 + (os.name == "nt")))
+        last = 1516 + 4 * (8 + (os.name == "nt"))
+        output = run(
+            "10:fourpads,20:tap1,100:tab,1500:p,1502:escape,1504:down,1506:return,"
+            f"1508:down,1510:return,{steps},{last}:right,{last + 2}:status,"
+            f"{last + 4}:escape,{last + 6}:escape,{last + 8}:escape,"
+            f"{last + 10}:p,{last + 12}:close",
+            frames=20000)
+        assert "replay player=1 " in output, output
+        assert re.search(r"^background_filter\s*=\s*1\s*$",
+                         (data / "settings.ini").read_text(encoding="utf-8"), re.MULTILINE), output
+        print("VR replay settings: Background filter can be enabled and saved")
+        sys.exit(0)
+
     removed_shortcuts = run(
         "10:fourpads,20:tap1,100:tab,1500:f8,1502:status,"
         "1504:share,1506:status,1508:tap1,1510:status,"
@@ -44,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         completed_replay = run(
             bootstrap + ",2500:escape,2502:status,2504:down,2506:return,2508:status,"
             "2510:f8,2512:share,2514:status,2516:escape,2518:return,2520:status,"
-            "2522:escape,2524:down,2526:return,2528:status,2530:p,2532:status,2534:close",
+            f"2522:escape,2524:down,2526:return,2528:status,2530:tap{players},2532:status,2534:close",
             frames=100000)
         states = [
             tuple(map(int, row)) for row in re.findall(
@@ -63,23 +78,26 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
             assert len(re.findall(r"two cabinets: replay player=2 ", completed_replay)) == 3, completed_replay
         assert int(live_states[3][0]) > int(live_states[2][0]), completed_replay
         assert int(live_states[5][0]) > int(live_states[4][0]), completed_replay
-    print("VR Watch replay: completed solo/multiplayer recordings start at the beginning; Resume/P exit; other players keep running")
+    print("VR Watch replay: completed solo/multiplayer recordings start at the beginning; Resume/Start exit; other players keep running")
     if sys.argv[5:] == ["--replay-entry"]:
         sys.exit(0)
 
     replay_controls = run(
         "10:fourpads,20:tap1,100:tab,1500:tap1,1502:status,"
         "1504:menu1,1506:status,1508:escape,1510:status,"
-        "1512:replayx,1514:status,1516:tap1,1518:status,"
-        "1520:menu1,1522:status,1524:escape,1526:status,1528:close",
+        "1512:replayend,1514:status,1516:replaypause,1518:status,"
+        "1520:menu1,1522:status,1524:escape,1526:status,"
+        "1528:tap1,1530:status,1532:tap1,1534:status,1536:tap1,1538:status,1540:close",
         frames=20000)
     states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", replay_controls)
     replay_states = re.findall(
         r"two cabinets: replay player=1 .*paused=(\d+)", replay_controls)
-    assert len(states) == 7 and all(frame == states[0][0] for frame, _ in states), replay_controls
-    assert [menu for _, menu in states] == ["0", "1", "0", "0", "0", "1", "0"], replay_controls
-    assert replay_states == ["1"] * 4 + ["0"] * 3, replay_controls
-    print("VR replay controller events: Start pauses/resumes, X is unused, Select opens settings, live race stays frozen")
+    assert len(states) == 10 and all(frame == states[0][0] for frame, _ in states[:7]), replay_controls
+    assert [menu for _, menu in states] == ["0", "1", "0", "0", "0", "1", "0", "0", "0", "0"], replay_controls
+    assert replay_states == ["1"] * 4 + ["0"] * 3 + ["1"], replay_controls
+    assert int(states[7][0]) > int(states[6][0]) and int(states[8][0]) >= int(states[7][0]), replay_controls
+    assert int(states[9][0]) > int(states[8][0]), replay_controls
+    print("VR replay controller events: Start toggles replay, A pauses playback, B is unused, Select opens settings")
 
     escape_menu = run(
         "10:fourpads,20:tap1,100:tab,1500:escape,1502:status,"
@@ -119,7 +137,7 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
             ("faster", ["up"], ["replayfaster"]),
             ("slower", ["down"], ["replayslower"]),
             ("unused-x", ["x"], ["replayx"]),
-            ("pause", ["return"], ["tap1"]),
+            ("pause", ["return"], ["replaypause"]),
             ("restart", ["home", "space"], ["replayrestart", "replaypause"]),
             ("live", ["l"], ["replaylive"]),
             ("view", [camera_key], ["replayview"]),
@@ -142,7 +160,7 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
             events.extend([f"{at + 4}:l", f"{at + 4}:{camera_key}", f"{at + 4}:x",
                            f"{at + 5}:up-{camera_key}"])
         events.extend([f"{at + 6}:status", f"{at + 8}:escape",
-                       f"{at + 10}:{'replayend' if controller else 'p'}",
+                       f"{at + 10}:{'tap1' if controller else 'p'}",
                        f"{at + 12}:status", f"{at + 14}:close"])
         output = run(",".join(events), frames=20000)
         states = [

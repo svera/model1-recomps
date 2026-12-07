@@ -43,7 +43,9 @@ bool model1::sync_replay_render_settings(const model1 &source)
 		m_rt_reflections_setting != source.m_rt_reflections_setting ||
 		m_rt_shadows_half != source.m_rt_shadows_half ||
 		m_rt_reflections_half != source.m_rt_reflections_half ||
+		m_sky_smooth != source.m_sky_smooth ||
 		m_gpu3d != source.m_gpu3d || m_gpu3d_on != source.m_gpu3d_on;
+	if (m_sky_smooth != source.m_sky_smooth) set_sky_filter(source.m_sky_smooth);
 	m_rt_shadows_setting = source.m_rt_shadows_setting;
 	m_rt_reflections_setting = source.m_rt_reflections_setting;
 	m_rt_shadows_half = source.m_rt_shadows_half;

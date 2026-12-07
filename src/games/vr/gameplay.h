@@ -73,8 +73,8 @@ bool cycle_replay_vr_view(model1 &machine);
 std::string replay_target_label(model1 &machine);
 // The LIVE monitor's camera caption for a trackside table entry, or HELICOPTER for 0.
 std::string broadcast_caption(model1 &machine, uint32_t trackside);
-// The followed broadcast view's monitor caption as tile entries ("FROM" and the place) plus its car
-// panel, or none.
+std::vector<game::replay_tiles> replay_standings_tiles(model1 &machine);
+// Multiplayer standings, plus the monitor caption and car panel in broadcast views.
 std::vector<game::replay_tiles> replay_caption_tiles(model1 &machine);
 // The LIVE monitor's car panel for a car record: lap and speed, plus color name, number and rank
 // (linked racers) for human drivers.

@@ -37,6 +37,26 @@ struct model1_video_test
 		machine.m_list_replay_camera_rigs[0] = {game::replay_camera_rig{0x400d00, {}}};
 	}
 
+	static void replay_filter_sync()
+	{
+		model1::regions live_regions;
+		live_regions.title = game::vr::ID;
+		model1 live(std::move(live_regions));
+		model1::regions viewer_regions;
+		viewer_regions.title = game::vr::ID;
+		viewer_regions.replay_presentation = true;
+		model1 viewer(std::move(viewer_regions));
+		live.set_render_scale(2);
+		viewer.set_render_scale(2);
+		live.set_sky_filter(true);
+		assert(viewer.sync_replay_render_settings(live));
+		assert(viewer.sky_filter());
+		assert(!viewer.sync_replay_render_settings(live));
+		live.set_sky_filter(false);
+		assert(viewer.sync_replay_render_settings(live));
+		assert(!viewer.sky_filter());
+	}
+
 	static bool game_over_rotation(model1 &machine, const char *pictures, int &samples, int &last_frame)
 	{
 		const auto &a = machine.m_logic[0], &b = machine.m_logic[1];
@@ -188,7 +208,7 @@ struct model1_video_test
 		if (machine.smooth()) machine.render_smooth(double(machine.frame_number()) - 1);
 		else machine.redraw();
 		machine.m_parts = nullptr;
-		// Only the broadcast views' monitor caption and car panel (replay_caption_tiles) are drawn.
+		// The presentation-only replay overlay replaces the recorded HUD.
 		const bool overlay = !game::vr::replay_caption_tiles(machine).empty();
 		assert(std::none_of(parts.ops.begin(), parts.ops.end(), [overlay](const auto &op) {
 			return op.tex == model1::TEX_MID || (op.tex == model1::TEX_TOP && !overlay) || op.tex == model1::TEX_OVERLAY;
@@ -977,15 +997,15 @@ static void replay_pad_layout()
 	using action = replay_pad_action;
 	// Nintendo labels: A is the east button.
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LABEL_A, false) == action::pause);
-	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_LABEL_B, false) == action::end);
+	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_LABEL_B, false) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_LABEL_X, false) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_LABEL_Y, false) == action::restart);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_LABEL_CROSS, false) == action::pause);
-	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LABEL_CIRCLE, false) == action::end);
+	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LABEL_CIRCLE, false) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_LABEL_SQUARE, false) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE, false) == action::restart);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::pause);
-	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::end);
+	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::restart);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::slower);
@@ -996,7 +1016,7 @@ static void replay_pad_layout()
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::forward);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::previous_car);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::next_car);
-	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::pause);
+	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::end);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, true) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_MISC1, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::none);
@@ -2522,19 +2542,26 @@ static void linked_replay_with_roms(const char *dir, bool native)
 		for (auto &machine : machines) machine->m_audio_out.clear();
 	}
 	assert(machines[0]->work_ram()[0x1138] == 0x14);
+	machines[0]->set_drawing(true);
+	inputs();
+	pair.run_frame();
+	for (auto &machine : machines) machine->m_audio_out.clear();
 	model1::simulation_state checkpoint;
 	assert(machines[0]->save_simulation_state(checkpoint, true));
 	auto live_game = std::dynamic_pointer_cast<game::vr::gameplay_state>(machines[0]->game_state());
 	assert(live_game);
 	const auto gameplay = *live_game;
-	race_replay::race_recorder recorder(*machines[0]);
+	race_replay::race_recorder recorder(*machines[0], race_replay::race_recording::MAX_BYTES, true);
 	assert(recorder.start().empty());
+	std::vector<std::vector<game::replay_tiles>> recorded_standings;
 	for (int i = 0; i < 180; i++) {
 		if (i == 90) assert(pair.retire(*machines[1], game::vr::retire_local_snapshot));
 		inputs();
 		assert(recorder.begin_frame().empty());
 		pair.run_frame();
 		assert(recorder.end_frame().empty());
+		if (i == 0 || i == 45 || i == 89)
+			recorded_standings.push_back(game::vr::replay_standings_tiles(*machines[0]));
 		if (i == 89) {
 			auto snapshot = std::make_shared<model1::simulation_state>();
 			assert(machines[0]->save_simulation_state(*snapshot, true));
@@ -2553,16 +2580,32 @@ static void linked_replay_with_roms(const char *dir, bool native)
 	const auto peer_hash = input_replay::ram_hash(*machines[1]);
 	const auto live_ticks = machines[0]->link()->ticks();
 	const auto peer_ticks = machines[1]->link()->ticks();
+	auto scene_regions = load_regions(dir, game::vr::ID);
+	scene_regions.replay_presentation = true;
+	model1 scene_viewer(std::move(scene_regions));
+	int scene_cpu_calls = 0;
+	scene_viewer.run_cpu = [&](int) { ++scene_cpu_calls; };
+	race_replay::race_player scene_player(scene_viewer, recorder.share(), race_replay::race_player::mode::scenes);
+	assert(scene_player.start(1).empty());
+	for (size_t i = 0; i < recorded_standings.size(); i++) {
+		const size_t position = std::array<size_t, 3>{1, 46, 90}[i];
+		assert(scene_player.seek(position).empty());
+		const auto hash = input_replay::ram_hash(scene_viewer);
+		assert(recorded_standings[i].size() == 5);
+		assert(game::vr::replay_standings_tiles(scene_viewer) == recorded_standings[i]);
+		assert(scene_cpu_calls == 0 && input_replay::ram_hash(scene_viewer) == hash);
+	}
 	auto replay_regions = load_regions(dir, game::vr::ID);
 	replay_regions.replay_presentation = true;
 	model1 replay(std::move(replay_regions));
 	replay.set_drawing(false);
 	replay.enable_link({}, true);
 	rec::context replay_runtime;
+	int cpu_calls = 0;
 	if (native) {
 		replay_runtime.attach(replay.cpu(), "vr");
 		assert(rec::build_native(replay.maincpu_rom(), map));
-		replay.run_cpu = [&](int cycles) { replay_runtime.run(cycles); };
+		replay.run_cpu = [&](int cycles) { ++cpu_calls; replay_runtime.run(cycles); };
 	}
 	assert(replay.load_simulation_state(checkpoint, true));
 	auto replay_game = std::dynamic_pointer_cast<game::vr::gameplay_state>(replay.game_state());
@@ -2576,6 +2619,22 @@ static void linked_replay_with_roms(const char *dir, bool native)
 		const auto error = race_replay::replay_race_frame(replay, recorded);
 		if (!error.empty()) fprintf(stderr, "VR linked replay: %s\n", error.c_str());
 		assert(error.empty());
+		if (index < 90) {
+			const auto hash = input_replay::ram_hash(replay);
+			const int before = cpu_calls;
+			const auto standings = game::vr::replay_standings_tiles(replay);
+			assert(standings.size() == 5);
+			for (uint32_t car : {0x400d00u, 0x400f80u}) {
+				const auto panel = game::vr::replay_car_panel_tiles(replay, car);
+				const auto name = std::find_if(panel.begin(), panel.end(), [](const auto &t) {
+					return t.col == 44 && t.row == 31;
+				});
+				const unsigned rank = replay.read8(car + 0x1b0) & 7;
+				assert(rank < 2 && name != panel.end());
+				assert(standings[2 + rank * 2].entries.front() == name->entries.front());
+			}
+			assert(cpu_calls == before && input_replay::ram_hash(replay) == hash);
+		}
 		++index;
 	}
 	race_replay::race_player player(replay, recorder.share(), [&] {
@@ -2923,6 +2982,10 @@ int main(int argc, char **argv)
 		replay_boats_with_roms(argv[1], argc == 4 ? argv[3] : nullptr);
 		return 0;
 	}
+	if (argc == 3 && std::string(argv[2]) == "--linked-replay-native") {
+		linked_replay_with_roms(argv[1], true);
+		return 0;
+	}
 	if ((argc == 5 || argc == 6) && std::string(argv[2]) == "--profile-replay") {
 		int frames = 0;
 		const std::string value = argv[4];
@@ -2936,6 +2999,7 @@ int main(int argc, char **argv)
 	replay_playback_timing();
 	replay_pad_layout();
 	replay_progress_display();
+	model1_video_test::replay_filter_sync();
 	if (argc == 2 && std::string(argv[1]) == "--replay-controls") return 0;
 	replay_checkpoint_retention();
 	if (argc == 2 || ((argc == 3 || (argc == 4 && std::string(argv[3]) == "--camera-pictures")) &&
@@ -2950,8 +3014,9 @@ int main(int argc, char **argv)
 		fprintf(stderr, "Usage: %s [regions-directory [--native [--camera-pictures]]]\n"
 			"       %s --replay-controls\n"
 			"       %s regions-directory --replay-boats [picture-directory]\n"
+			"       %s regions-directory --linked-replay-native\n"
 			"       %s regions-directory --game-over-rotation [picture-directory]\n"
-			"       %s regions-directory --profile-replay mode frames [scenario]\n", argv[0], argv[0], argv[0], argv[0], argv[0]);
+			"       %s regions-directory --profile-replay mode frames [scenario]\n", argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
 		return 1;
 	}
 	for (auto size : {SDL_Point{800, 600}, SDL_Point{801, 601}})

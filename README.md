@@ -128,7 +128,7 @@ On Android, hold the on-screen stick down to look back.
 During a solo race, **P** or **Start** (controller or Android touch button) pauses
 into replay at the current moment. After a race, open the menu and choose
 **Watch replay** to play the completed recording from the beginning. Multiplayer
-replay does not pause the other players.
+replay does not pause the other players and shows their positions and car colors.
 
 The solo race stays paused until you exit replay. Playback is silent and pauses
 at the end so you can watch again. **Esc / View / Select** opens settings;
@@ -139,10 +139,10 @@ normal pause.
 | --- | --- | --- |
 | Play backward / forward | Left / Right | D-pad Left / Right |
 | Speed (0.25x to 4x) | Down / Up | L / R (LB / RB) |
-| Pause / resume playback | Space / Enter | A (Cross) / Start |
+| Pause / resume playback | Space / Enter | A (Cross) |
 | Next frame while paused | Right | D-pad Right |
 | Restart from the beginning | Home | Y (Triangle) |
-| Exit replay | P | B (Circle) |
+| Exit replay | P | Start |
 | Switch game views / LIVE cameras | L | ZR (RT) |
 | Cycle views in the current group | C (your Camera key) | ZL (LT) |
 | Follow previous / next car | [ / ] | D-pad Up / Down |
@@ -152,7 +152,7 @@ other cars, set **Display > Quality > Rival cars** to **Player**. If a car is
 unavailable at an earlier moment, select your own car to rewind farther.
 
 On Android, the on-screen stick acts as the replay D-pad, **SHIFT+** pauses,
-**VIEW** changes camera, and **MENU > Resume** returns to live play.
+**VIEW** changes camera, and **Start** returns to live play.
 
 ### Game-specific settings
 
@@ -162,6 +162,8 @@ On Android, the on-screen stick acts as the replay D-pad, **SHIFT+** pauses,
   for more detail. CPU fallback can be very slow.
 - **Display > Quality > Rival cars:** choose the original Arcade models or more
   detailed Player models. Player models may reduce performance.
+- **Display > Quality > Background filter:** Smooth softens course backgrounds in
+  live play and replay at render scales above 1x; Off keeps their original pixels.
 - **Controls > Player 1 > Analog axes > Steering curve:** Standard smooths steering
   for sticks and keyboards; Arcade keeps the original response.
 - **Game:** choose your car color, language, course, and difficulty.

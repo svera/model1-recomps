@@ -2294,7 +2294,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			false;
 #endif
 		const game::video_traits *video = game::get_definition(host_game()).video;
-		actions.has_background_filter = video && !video->skies.empty() && !video->sky_replay_only;
+		actions.has_background_filter = video && !video->skies.empty();
 		actions.has_show_fps = true;
 		actions.has_free_camera = true;
 		auto add_game_items = [&](std::vector<menu_item> items) {
@@ -3997,6 +3997,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					const int player = int(replay_pad - pads);
 					const auto button = SDL_GamepadButton(event.gbutton.button);
 					if (replay_binding_pad(*replay_pad, touch_pad_id)) {
+						if (button == SDL_GAMEPAD_BUTTON_START) {
+							stop_race_replays();
+							continue;
+						}
 						if (button == SDL_GAMEPAD_BUTTON_SOUTH) {
 							pause_race_replays();
 							continue;
@@ -5491,7 +5495,7 @@ int main(int argc, char **argv)
 	};
 	const game::video_traits *traits = game::get_definition(host_game()).video;
 	const bool has_skies = traits && !traits->skies.empty();
-	const bool has_background_filter = has_skies && !traits->sky_replay_only;
+	const bool has_background_filter = has_skies;
 	if (has_skies) {   // hi-res stage skies: the game's, then the player's own, which win
 		load_backgrounds(m, find_assets() + "/games/" + std::string(host_game().name) + "/backgrounds");
 		load_backgrounds(m, dir + "/backgrounds");
@@ -7518,6 +7522,11 @@ int main(int argc, char **argv)
 					pause_race_replay();
 					continue;
 				}
+				if (race_replay_active && replay_binding_pad(pads[0], touch_pad_id) &&
+					e.gbutton.button == SDL_GAMEPAD_BUTTON_START) {
+					stop_race_replay();
+					continue;
+				}
 				if (race_replay_active && !replay_binding_pad(pads[0], touch_pad_id)) {
 					const auto button = SDL_GamepadButton(e.gbutton.button);
 					if (player_controls::pad_down(pads[0], SDL_GAMEPAD_BUTTON_BACK)) {
@@ -7543,7 +7552,8 @@ int main(int argc, char **argv)
 					case replay_pad_action::next_car: change_race_replay_target(1); continue;
 					}
 				}
-				if (race_replay_active && e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) {
+				if (race_replay_active && replay_binding_pad(pads[0], touch_pad_id) &&
+					e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) {
 					pause_race_replay();
 					continue;
 				}
@@ -7551,12 +7561,14 @@ int main(int argc, char **argv)
 					change_replay_speed(0);
 					continue;
 				}
-				if (race_replay_active && (e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT ||
+				if (race_replay_active && replay_binding_pad(pads[0], touch_pad_id) &&
+					(e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT ||
 					e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) {
 					change_replay_direction(e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT ? -1 : 1);
 					continue;
 				}
-				if (race_replay_active && (e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_UP ||
+				if (race_replay_active && replay_binding_pad(pads[0], touch_pad_id) &&
+					(e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_UP ||
 					e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_DOWN)) {
 					change_replay_speed(e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_UP ? 1 : -1);
 					continue;

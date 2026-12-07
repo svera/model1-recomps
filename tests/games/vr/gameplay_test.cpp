@@ -95,6 +95,63 @@ static void rear_camera_pivot()
 	assert(!callbacks.rear_view_pivot(0x400d00));
 }
 
+static void replay_standings()
+{
+	model1::regions regions;
+	regions.title = game::vr::ID;
+	regions.replay_presentation = true;
+	regions.maincpu.resize(0x1000000, 0);
+	auto put = [&](uint32_t address, uint32_t value) {
+		for (int b = 0; b < 4; b++) regions.maincpu[address + b] = uint8_t(value >> (8 * b));
+	};
+	for (uint32_t color = 0; color < 4; color++) {
+		const uint32_t image = 0x200000 + color * 32;
+		put(0xfd49a1 + color * 4, image);
+		put(image, 0x9000 + color * 16);
+		put(image + 4, 1);
+		put(image + 8, 1);
+		regions.maincpu[image + 12] = uint8_t(color);
+	}
+	model1 machine(std::move(regions));
+	machine.work_ram()[0x1138] = 0x14;
+	machine.write32(0x501320, 0x400d00);
+	machine.write8(0x40d833, 0x0f);
+	for (uint32_t i = 0; i < 4; i++) {
+		const uint32_t car = 0x400d00 + i * 0x280;
+		machine.write32(car, 0x80000000);
+		machine.write8(car + 4, i);
+		machine.write8(car + 0xb6, i);
+		machine.write8(car + 0x1b0, 3 - i);
+	}
+	machine.write8(0x40d826, 1);
+	assert(game::vr::replay_standings_tiles(machine).empty());
+	machine.write8(0x40d826, 4);
+	const auto hash = input_replay::ram_hash(machine);
+	const auto standings = game::vr::replay_standings_tiles(machine);
+	assert(input_replay::ram_hash(machine) == hash && standings.size() == 9);
+	assert(standings[0].col == 4 && standings[0].row == 31);
+	for (int i = 0; i < 4; i++) {
+		assert(standings[1 + i * 2].col == 1 && standings[1 + i * 2].row == 34 + i * 3);
+		assert(standings[1 + i * 2].entries.front() == 0x86e6 + i * 6);
+		assert(standings[2 + i * 2].entries.front() == 0x9000 + (3 - i) * 17);
+	}
+	assert(game::vr::replay_caption_tiles(machine) == standings);
+	machine.write8(0x400d00 + 0x1b0, 0);
+	machine.write8(0x401480 + 0x1b0, 3);
+	const auto reordered = game::vr::replay_standings_tiles(machine);
+	assert(reordered[2].entries.front() == 0x9000 && reordered[8].entries.front() == 0x9033);
+	machine.write8(0x40d833, 0x07);
+	assert(game::vr::replay_standings_tiles(machine).empty());
+	machine.write8(0x40d826, 2);
+	machine.write8(0x40d833, 0x03);
+	machine.write8(0x400f80 + 0x1b0, 1);
+	const auto two = game::vr::replay_standings_tiles(machine);
+	assert(two.size() == 5 && two[0].row == 37);
+	assert(two[2].entries.front() == 0x9000 && two[4].entries.front() == 0x9011);
+	machine.work_ram()[0x1138] = 0x10;
+	assert(game::vr::replay_standings_tiles(machine).empty());
+}
+
 static void replay_cockpit_parts()
 {
 	model1::regions regions;
@@ -1749,6 +1806,7 @@ int main(int argc, char **argv)
 	local_join_screens();
 	rear_sky_heading();
 	rear_camera_pivot();
+	replay_standings();
 	replay_cockpit_parts();
 	observed_race();
 	scripted_inputs();

@@ -155,9 +155,11 @@ struct model1_sky_test
 		m.draw_tiles(m.m_bitmap, m.m_bitmap.cliprect(), 4, segas24_tile::DRAW_OPAQUE);
 		assert(std::equal(arcade.begin(), arcade.end(), m.frame().data()));
 
-		// Smooth filtering applies to live hi-res skies, not to VR's replay-only panoramas.
+		// Smooth filtering applies to VR replay panoramas as well as live skies.
 		m.set_sky_filter(true);
-		assert(!m.sky_filter());
+		assert(!m.sky_filter()); // VR's original-resolution live tiles are not resampled.
+		m.set_render_scale(2);
+		assert(m.sky_filter());
 		m.m_video = &game::get_video(game::id{ "vf" });
 		assert(m.sky_filter());
 		m.set_sky_filter(false);
