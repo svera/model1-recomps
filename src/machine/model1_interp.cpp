@@ -295,16 +295,24 @@ std::shared_ptr<const scene_packet> capture_ram(const std::vector<uint8_t> &byte
 	return packet;
 }
 
-std::string decompress_packet(const scene_packet &packet, std::vector<uint8_t> &bytes)
+std::string decompress_packet(const scene_packet &packet, std::vector<uint8_t> &bytes,
+	const cached_scene *cache = nullptr)
 {
 	bytes.resize(packet.raw_size);
-	size_t offset = 0;
-	for (const auto &chunk : packet.chunks) {
+	const auto previous = cache ? cache->packet.lock() : nullptr;
+	size_t offset = 0, previous_offset = 0;
+	for (size_t i = 0; i < packet.chunks.size(); ++i) {
+		const auto &chunk = packet.chunks[i];
 		uLongf size = chunk->raw_size;
-		if (!size || size > SCENE_CHUNK_BYTES || size > bytes.size() - offset ||
-			uncompress(bytes.data() + offset, &size, chunk->bytes.data(), chunk->bytes.size()) != Z_OK ||
-			size != chunk->raw_size)
+		if (!size || size > SCENE_CHUNK_BYTES || size > bytes.size() - offset)
 			return "replay scene decompression failed";
+		if (previous && previous->raw_size == packet.raw_size &&
+			i < previous->chunks.size() && previous_offset == offset && previous->chunks[i] == chunk &&
+			offset <= cache->bytes.size() && size <= cache->bytes.size() - offset) {
+			std::memcpy(bytes.data() + offset, cache->bytes.data() + offset, size);
+		} else if (uncompress(bytes.data() + offset, &size, chunk->bytes.data(), chunk->bytes.size()) != Z_OK ||
+			size != chunk->raw_size) return "replay scene decompression failed";
+		if (previous && i < previous->chunks.size()) previous_offset += previous->chunks[i]->raw_size;
 		offset += size;
 	}
 	return offset == bytes.size() ? std::string{} : "replay scene packet is incomplete";
@@ -352,6 +360,15 @@ struct model1::render_scene {
 	std::shared_ptr<const scene_pages> polygons, textures, characters;
 };
 
+struct model1::replay_decode_cache {
+	struct logic_entry {
+		std::weak_ptr<const scene_packet> packet;
+		std::shared_ptr<const logic_frame> frame;
+	};
+	std::array<cached_scene, 2> ram;
+	std::array<logic_entry, 3> logic;
+};
+
 size_t model1::render_scene_3d_records(const render_scene &scene) { return scene.logic_records; }
 
 template <typename Archive> void model1::archive_render_scene(Archive &ar)
@@ -384,7 +401,7 @@ template <typename Archive> void model1::archive_render_scene(Archive &ar)
 	auto tiles = m_tiles.save_memory();
 	ar(tiles.tiles);
 	if constexpr (Archive::reading) {
-		if (ar.valid && !m_tiles.restore_memory(tiles)) ar.valid = false;
+		if (ar.valid && !m_tiles.restore_replay_memory(tiles)) ar.valid = false;
 	}
 	std::vector<uint8_t> gameplay;
 	if constexpr (!Archive::reading)
@@ -496,27 +513,50 @@ std::string model1::load_render_scene(const render_scene &scene)
 {
 	if (!m_regions.replay_presentation || scene.title != title())
 		return "replay scene requires a matching presentation machine";
+	if (!m_replay_decode_cache) m_replay_decode_cache = std::make_shared<replay_decode_cache>();
+	auto &cache = *m_replay_decode_cache;
 	std::vector<uint8_t> bytes;
 	for (size_t i = 0; i < scene.ram.size(); ++i) {
 		if (!scene.ram[i]) return "replay scene RAM is unavailable";
 		auto &ram = i ? m_ram_b : m_ram_a;
 		if (scene.ram[i]->raw_size != ram.size()) return "replay scene RAM size differs";
-		if (auto error = decompress_packet(*scene.ram[i], ram); !error.empty()) return error;
+		if (auto error = decompress_packet(*scene.ram[i], ram, &cache.ram[i]); !error.empty()) return error;
+		cache.ram[i].packet = scene.ram[i];
+		cache.ram[i].bytes = ram;
 	}
 	if (auto error = decompress_packet(scene.presentation, bytes); !error.empty()) return error;
+	std::array<uint32_t, 0x1000> tile_pens;
+	std::copy_n(m_pens, tile_pens.size(), tile_pens.begin());
 	auto tiles = m_tiles.save_memory();
 	restore_pages(tiles.chars.data(), *scene.characters);
-	if (!m_tiles.restore_memory(tiles)) return "replay scene characters could not be restored";
+	if (!m_tiles.restore_replay_memory(tiles)) return "replay scene characters could not be restored";
 	scene_reader reader{.bytes = bytes};
 	archive_render_scene(reader);
+	if (!std::equal(tile_pens.begin(), tile_pens.end(), m_pens)) ++m_tile_palette_revision;
 	if (!reader.valid || reader.offset != bytes.size()) return "replay scene state is invalid";
+	std::array<replay_decode_cache::logic_entry, 3> logic_cache;
 	for (size_t i = 0; i < scene.logic.size(); ++i) {
 		if (!scene.logic[i]) return "replay scene 3D state is unavailable";
-		if (auto error = decompress_packet(*scene.logic[i], bytes); !error.empty()) return error;
-		scene_reader logic_reader{.bytes = bytes};
-		scene_logic(logic_reader, i < 2 ? m_logic[i] : m_logic_prev);
-		if (!logic_reader.valid || logic_reader.offset != bytes.size()) return "replay scene 3D state is invalid";
+		auto reuse = [&](const auto &entries) {
+			for (const auto &entry : entries)
+				if (entry.packet.lock() == scene.logic[i]) return entry.frame;
+			return std::shared_ptr<const logic_frame>{};
+		};
+		auto decoded = reuse(cache.logic);
+		if (!decoded) decoded = reuse(logic_cache);
+		if (!decoded) {
+			if (auto error = decompress_packet(*scene.logic[i], bytes); !error.empty()) return error;
+			auto fresh = std::make_shared<logic_frame>();
+			scene_reader logic_reader{.bytes = bytes};
+			scene_logic(logic_reader, *fresh);
+			if (!logic_reader.valid || logic_reader.offset != bytes.size()) return "replay scene 3D state is invalid";
+			++m_work.replay_logic_decodes;
+			decoded = std::move(fresh);
+		}
+		(i < 2 ? m_logic[i] : m_logic_prev) = *decoded;
+		logic_cache[i] = {scene.logic[i], std::move(decoded)};
 	}
+	cache.logic = std::move(logic_cache);
 	restore_pages(m_poly_ram.get(), *scene.polygons);
 	restore_pages(m_tgp_ram.get(), *scene.textures);
 	m_scanline = 0;
@@ -527,10 +567,15 @@ std::string model1::load_render_scene(const render_scene &scene)
 	m_glist = nullptr;
 	m_last_parts = nullptr;
 	m_tiles_updated = ~0ull;
+	m_l4_frame = ~0ull;
 	m_sky_now = m_sky_last = nullptr;
-	m_sky_scaled_for = nullptr;
-	++m_tile_palette_revision;
-	for (auto &cache : m_layer_cache) cache.frame = ~0ull;
+	// prepare_sky validates the retained scaled art against restored palette and character data.
+	for (int layer = 0; layer < 8; ++layer) {
+		auto &layer_cache = m_layer_cache[layer];
+		const auto policy = m_gameplay.tile_cache ? m_gameplay.tile_cache(layer, layer_cache.wide) : game::tile_cache_policy::frame;
+		if (policy == game::tile_cache_policy::frame || !m_tile_slides[layer].empty())
+			layer_cache.frame = ~0ull;
+	}
 	if (m_replay_camera && m_replay_camera->native_view &&
 		m_logic[1].list.empty() && m_logic[1].slots.empty()) {
 		// An initial arcade snapshot may predate history capture; index its retained display list.

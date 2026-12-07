@@ -101,6 +101,8 @@ bool model1::load_sky(const std::string &name, std::vector<uint32_t> px, int w, 
 	if (w <= 0 || h <= 0 || px.size() < size_t(w) * h) return false;
 	for (sky_art &a : m_skies)
 		if (a.name == name) {
+			if (m_sky_job.valid() && m_sky_job_for == &a) (void)m_sky_job.get();
+			if (m_sky_scaled_for == &a) m_sky_scaled_for = nullptr;
 			a.px = std::move(px);
 			a.w = w;
 			a.h = h;

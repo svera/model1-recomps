@@ -3279,6 +3279,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			c.replay_player = nullptr;
 			c.replay_machine = nullptr;
 			c.replay_active = false;
+			if (was_active) {
+				c.compose.reset();
+				c.composed = false;
+			}
 		}
 		next_picture = {};
 		if (!replay_pauses_live) return;
@@ -3332,6 +3336,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				c.replay_player = c.replay_session->player();
 				c.replay_gpu_failed = 0;
 				c.replay_active = true;
+				c.compose.reset();
+				c.composed = false;
 				c.replay_camera_was = replay_action_down(c.game->controls(), bindings[p],
 					replay_binding_pad(pads[p], touch_pad_id), touch_pad_id);
 				c.replay_target_was = replay_target_direction(replay_binding_pad(pads[p], touch_pad_id));
@@ -4677,9 +4683,43 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			bool composed = false;
 			bool whole_picture = true;
 			if (replay_active) {
-				if (c.replay_machine->smooth())
-					c.replay_machine->render_smooth(double(c.replay_machine->frame_number() - 1) +
-						c.replay_session->clock().presentation_offset(), false);
+				if (c.replay_machine->smooth()) {
+					const double now = double(c.replay_machine->frame_number() - 1) +
+						c.replay_session->clock().presentation_offset();
+					if (c.compose_enabled) {
+						prepare_gpu_targets(c);
+						c.replay_machine->set_gpu3d_target(c.machine.gpu3d_target());
+						c.replay_machine->set_gpu_edge(c.machine.m_gpu_edge);
+						const int rendered = c.replay_machine->render_parts(now, c.parts, false);
+						if (c.machine.gpu3d_target() && !c.replay_machine->gpu3d_target()) {
+							c.machine.set_gpu3d_target(false);
+							unwrap_gpu_targets(c);
+						}
+						if (rendered == 0 && (c.texture || c.composed)) {
+							updated[p] = true;
+							continue;
+						}
+						if (rendered == 1) {
+							const int aa = c.replay_machine->render_scale() / std::max(1, c.config.scale);
+							composed = c.compose.draw(c.parts, c.replay_machine->frame_w(), c.replay_machine->frame_h(),
+								c.replay_machine->render_scale() > 1 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST) &&
+								(aa == 1 || c.compose.resolve(aa, c.replay_machine->frame_w() / aa, c.replay_machine->frame_h() / aa));
+							if (composed) whole_picture = false;
+							else {
+								fprintf(stderr, "two cabinets: replay GPU composition failed (%s); using whole pictures\n", SDL_GetError());
+								unwrap_gpu_targets(c);
+								c.machine.set_gpu3d_target(false);
+								c.machine.set_parts_mode(false);
+								c.machine.set_gpu_edge(false);
+								c.replay_machine->set_gpu3d_target(false);
+								c.replay_machine->set_gpu_edge(false);
+								c.compose_enabled = false;
+								c.compose.release();
+								c.replay_machine->render_smooth(now, false);
+							}
+						}
+					} else c.replay_machine->render_smooth(now, false);
+				}
 			} else if (c.machine.smooth() && c.compose_enabled) {
 				display_trace.log("GPU targets/parts begin", c.display->window);
 				prepare_gpu_targets(c);
@@ -5648,6 +5688,8 @@ int main(int argc, char **argv)
 	if (!ren) return fail("Couldn't start the graphics");
 	SDL_SetRenderVSync(ren, 1);          // one picture per refresh of the screen (smooth motion fills them)
 	SDL_Texture *tex = nullptr;
+	std::unique_ptr<replay_session> race_session;
+	model1 *race_replay_machine = nullptr;
 	auto aa_now = [&] { return m.render_scale() / std::max(1, cfg.scale); };   // the antialiasing in use
 	// Antialiasing: the picture is drawn cfg.aa times larger each way and each aa x aa block
 	// averaged into one pixel of what is shown.
@@ -5655,10 +5697,10 @@ int main(int argc, char **argv)
 	auto shown_h = [&] { return m.frame_h() / aa_now(); };
 	std::vector<uint32_t> aa_buf;
 	// the antialiased picture into dst (stride in pixels): a buffer, or the texture's own memory
-	auto aa_into = [&](uint32_t *dst, size_t stride) {
+	auto aa_into = [&](const model1 &picture, uint32_t *dst, size_t stride) {
 		const int k = aa_now();
-		const int w = shown_w(), h = shown_h(), sw = m.frame_w();
-		const uint32_t *src = m.frame().data();
+		const int w = shown_w(), h = shown_h(), sw = picture.frame_w();
+		const uint32_t *src = picture.frame().data();
 		// red and blue added together in one word (0x00ff00ff lanes), green in another: 9 pixels
 		// fit (9 x 255 < 4096), and the average is a multiply and a shift, not a divide
 		parallel_rows(h, [&](int y0, int y1) {
@@ -5700,10 +5742,10 @@ int main(int argc, char **argv)
 			}
 		});
 	};
-	auto shown_frame = [&]() -> const uint32_t * {
-		if (aa_now() == 1) return m.frame().data();
+	auto shown_frame = [&](const model1 &picture) -> const uint32_t * {
+		if (aa_now() == 1) return picture.frame().data();
 		aa_buf.resize(size_t(shown_w()) * shown_h());
-		aa_into(aa_buf.data(), shown_w());
+		aa_into(picture, aa_buf.data(), shown_w());
 		return aa_buf.data();
 	};
 	// the picture into the texture: antialiasing averages straight into its memory (no extra copy)
@@ -6056,19 +6098,33 @@ int main(int argc, char **argv)
 	int gpu_pictures = 0, gpu_checked = 0, gpu_differ = 0;
 	int gpu_check_from = 0;             // (the GPU's pictures counted from here for the checks: a new scale or antialiasing checks again)
 	// the picture on screen, for a file: put together by the GPU, it's drawn whole again first
-	auto saved_frame = [&] { if (m.frame_unshown()) m.redraw(); return shown_frame(); };
+	auto saved_frame = [&]() -> const uint32_t * {
+		if (race_replay_machine) {
+			if (race_replay_machine->frame_w() != m.frame_w() || race_replay_machine->frame_h() != m.frame_h()) {
+				fprintf(stderr, "replay screenshot: picture size differs from the live display\n");
+				return nullptr;
+			}
+			if (race_replay_machine->smooth())
+				race_replay_machine->render_smooth(double(race_replay_machine->frame_number() - 1) +
+					race_session->clock().presentation_offset(), false);
+			return shown_frame(*race_replay_machine);
+		}
+		if (m.frame_unshown()) m.redraw();
+		return shown_frame(m);
+	};
 	bool curtain = false;                // this pass: the frame to show is a curtain shown during a held scene change
 	auto upload = [&] {
 		show_target = false;
 		// frame() put together in parts holds only the 3D, or a held scene's unshown picture: the
 		// picture on show, drawn whole, is what goes up (but a curtain shown during a hold is
 		// frame() as it is: redrawn, it was the scene before the hold, at the cost of a whole picture)
-		if (m.frame_unshown() && !curtain) m.redraw();
+		if (m.frame_unshown() && !curtain &&
+			!(race_replay_machine && !race_session->player()->seeking())) m.redraw();
 		void *px; int pitch;
 		if (aa_now() > 1 && SDL_LockTexture(tex, nullptr, &px, &pitch)) {
-			aa_into(static_cast<uint32_t *>(px), size_t(pitch) / 4);
+			aa_into(m, static_cast<uint32_t *>(px), size_t(pitch) / 4);
 			SDL_UnlockTexture(tex);
-		} else SDL_UpdateTexture(tex, nullptr, shown_frame(), shown_w() * 4);
+		} else SDL_UpdateTexture(tex, nullptr, shown_frame(m), shown_w() * 4);
 	};
 	bool still_dirty = true;   // paused or in the menu: the picture changed since it was last uploaded
 	auto make_texture = [&] {
@@ -6958,8 +7014,6 @@ int main(int argc, char **argv)
 	// scene changes' hold, its sound
 	bool replay_manual_first = replay_mode;
 	bool controller_restart_pending = false;
-	std::unique_ptr<replay_session> race_session;
-	model1 *race_replay_machine = nullptr;
 	const race_replay::race_player *race_replay_player = nullptr;
 	uint64_t race_replay_gpu_failed = 0;
 	bool race_replay_was_paused = false;
@@ -6986,6 +7040,8 @@ int main(int argc, char **argv)
 		race_replay_player = nullptr;
 		race_replay_machine = nullptr;
 		race_replay_active = false;
+		gc.reset();
+		show_target = false;
 		paused = race_replay_was_paused;
 		m.redraw();
 		show_frame = true;
@@ -7027,6 +7083,8 @@ int main(int argc, char **argv)
 			race_replay_player = race_session->player();
 			race_replay_gpu_failed = 0;
 			race_replay_active = true;
+			gc.reset();
+			show_target = false;
 			race_replay_camera_was = replay_action_down(game_part.controls(), cfg.ctl[0],
 				replay_binding_pad(pads[0], touch_pad_id), touch_pad_id);
 			race_replay_target_was = replay_target_direction(replay_binding_pad(pads[0], touch_pad_id));
@@ -7413,6 +7471,8 @@ int main(int argc, char **argv)
 #endif
 		if (!started_at) { started_at = SDL_GetTicksNS(); log_state("the start"); }
 		bool in_texture = false;           // this pass's picture is on the GPU already (or the last one stays)
+		bool replay_composed = false;
+		bool replay_held = false;
 		curtain = carried_curtain;
 		carried_curtain = false;
 		bool cut_hold = false;             // this pass's picture stays on purpose (a camera cut's hold)
@@ -7426,7 +7486,8 @@ int main(int argc, char **argv)
 		tp = trace_pass{};
 		const int64_t pass = frames_run++;   // counted in every run: M1_MENU_KEYS and M1_SHOT_AT work without M1_QUIT_AFTER
 		if (quit_after >= 0 && pass >= quit_after) {
-			write_png("build/host_last.png", saved_frame(), shown_w(), shown_h());
+			if (const auto *picture = saved_frame())
+				write_png("build/host_last.png", picture, shown_w(), shown_h());
 			break;
 		}
 		if (frames_run >= 30 && (frames_run - 30) % 6 == 0 && size_t((frames_run - 30) / 6) < test_keys.size()) {
@@ -7697,7 +7758,9 @@ int main(int argc, char **argv)
 					char name[64];
 					do snprintf(name, sizeof name, "/%s_%04d.png", host_game().name.data(), ++shot);
 					while (std::filesystem::exists(shots + name, ec) && shot < 9999);
-					write_png((shots + name).c_str(), saved_frame(), shown_w(), shown_h());
+					if (const auto *picture = saved_frame())
+						write_png((shots + name).c_str(), picture, shown_w(), shown_h());
+					else menu.toast("Replay screenshot failed: picture size differs from the display");
 				} else if (e.key.scancode == SDL_SCANCODE_F11 || fullscreen_key(e.key))
 					set_fullscreen(!fullscreen_state.active(win));
 			}
@@ -7829,10 +7892,50 @@ int main(int argc, char **argv)
 				const bool rear_changed = race_replay_machine->rear_view() != rear;
 				race_replay_machine->set_rear_view(rear);
 				if (rear_changed && !race_replay_machine->smooth()) race_replay_machine->redraw();
-				if (race_replay_machine->smooth())
-					race_replay_machine->render_smooth(double(race_replay_machine->frame_number() - 1) +
-						race_session->clock().presentation_offset(), false);
-				if (!m.copy_picture_from(*race_replay_machine)) {
+				if (race_replay_machine->smooth()) {
+					const double now = double(race_replay_machine->frame_number() - 1) +
+						race_session->clock().presentation_offset();
+					if (on_gpu()) {
+						g3_prepare();
+						race_replay_machine->set_gpu3d_target(m.gpu3d_target());
+						race_replay_machine->set_gpu_edge(m.m_gpu_edge);
+						const int rendered = race_replay_machine->render_parts(now, parts, false);
+						if (m.gpu3d_target() && !race_replay_machine->gpu3d_target()) {
+							m.set_gpu3d_target(false);
+							g3_unwrap();
+						}
+						if (rendered == 0) replay_held = true;
+						if (rendered == 1) {
+							replay_composed = gc.draw(parts, race_replay_machine->frame_w(), race_replay_machine->frame_h(),
+								race_replay_machine->render_scale() > 1 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST) &&
+								(aa_now() == 1 || gc.resolve(aa_now(), shown_w(), shown_h()));
+							if (!replay_composed) {
+								fprintf(stderr, "replay GPU composition failed at %dx (%s); drawing whole pictures\n",
+									race_replay_machine->render_scale(), SDL_GetError());
+								gpu_failed.insert(m.render_scale());
+								if (cfg.renderer3d != 0)
+									on_cpu_because("the GPU couldn't put the replay together at this size",
+										m.render_scale() > 1 ? "A lower Display > Render scale puts it back on the GPU." : NEXT);
+								gc.reset();
+								race_replay_machine->set_gpu3d_target(false);
+								race_replay_machine->set_gpu_edge(false);
+								race_replay_machine->render_smooth(now, false);
+							}
+						}
+					} else race_replay_machine->render_smooth(now, false);
+				}
+				if (replay_held) {
+					in_texture = cut_hold = true;
+				} else if (replay_composed && (m.frame_w() != race_replay_machine->frame_w() ||
+					m.frame_h() != race_replay_machine->frame_h())) {
+					stop_race_replay();
+					menu.toast("Replay picture size differs from the live display");
+					replay_composed = false;
+				} else if (replay_composed) {
+					show_frame = true;
+					cut_hold = false;
+					show_target = in_texture = true;
+				} else if (!m.copy_picture_from(*race_replay_machine)) {
 					stop_race_replay();
 					menu.toast("Replay picture size differs from the live display");
 				} else {
@@ -8235,7 +8338,7 @@ int main(int argc, char **argv)
 		const uint64_t t1 = SDL_GetTicksNS();
 		const bool show_frame_was_new = show_frame && !paused && !menu.is_open();
 		display_trace.log("picture preparation returned", win);
-		if (race_replay_active && !race_replay_player->seeking()) {
+		if (race_replay_active && !race_replay_player->seeking() && !replay_composed && !replay_held) {
 			if (!m.copy_picture_from(*race_replay_machine)) {
 				stop_race_replay();
 			} else {
@@ -8267,8 +8370,10 @@ int main(int argc, char **argv)
 			if (cap && show_frame_was_new && g_plan_i >= g_rec_from && g_plan_i < g_rec_to) {
 				char path[512];
 				snprintf(path, sizeof path, "%s/%05d.png", cap, captured++);
-				write_png(path, saved_frame(), shown_w(), shown_h());
-				fprintf(stderr, "CAP %d frame %zu\n", captured - 1, g_plan_i);
+				if (const auto *picture = saved_frame()) {
+					write_png(path, picture, shown_w(), shown_h());
+					fprintf(stderr, "CAP %d frame %zu\n", captured - 1, g_plan_i);
+				}
 			}
 			if (cap && g_rec_to != SIZE_MAX && g_plan_i >= g_rec_to) running = false;
 			const uint64_t now = SDL_GetTicksNS();

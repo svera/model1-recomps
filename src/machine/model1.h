@@ -113,6 +113,7 @@ public:
 	// Testing (the host's M1_TRACE): the one-off work done since the counts were last cleared.
 	struct work_trace {
 		int tiles_full = 0, layers = 0, sky_build = 0, sky_scale = 0, sky_scale_sync = 0, padded = 0;
+		uint64_t replay_logic_decodes = 0;
 		uint64_t tiles_ns = 0, layers_ns = 0, sky_build_ns = 0, sky_scale_ns = 0, padded_ns = 0, edge_ns = 0;
 		uint64_t screen_ns = 0, scene_3d_ns = 0;
 	} m_work;
@@ -598,6 +599,8 @@ private:
 	};
 	logic_frame m_logic[2];                         // the game frame before, and the last
 	logic_frame m_logic_prev;                       // and the one before those (a cut's older view goes on from it)
+	struct replay_decode_cache;
+	std::shared_ptr<replay_decode_cache> m_replay_decode_cache;
 	bool m_replay_extra = false;                    // the older list drawn carried on past its frame (m_blend from the one before)
 	bool m_extra_crossed = false;                   // that picture carried the eye through a face (push_object)
 	bool m_probing = false;                         // a walk of the list for m_extra_crossed alone: nothing drawn

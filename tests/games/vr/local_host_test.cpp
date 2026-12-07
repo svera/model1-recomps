@@ -29,6 +29,12 @@
 
 struct model1_video_test
 {
+	static void disable_gpu_checks(model1 &machine)
+	{
+		machine.m_gpu3d_check = 0;
+		machine.m_gpu3d_verify = 0;
+	}
+
 	static void ready_replay_scene(model1 &machine)
 	{
 		machine.m_listctl[0] = 0;
@@ -1519,6 +1525,51 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 			}
 		}
 		assert(crossed_view_change);
+		{
+			struct fake_gpu : gpu3d {
+				int targets = 0, downloads = 0;
+				const char *name() const override { return "test"; }
+				bool make_targets(int, int, int) override { return true; }
+				bool draw_target(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
+					int, int, int, int, int) override { ++targets; return true; }
+				bool draw(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
+					uint32_t *, size_t, int, int, int, int, double *) override { ++downloads; return true; }
+			} gpu;
+			replay.set_smooth(true);
+			replay.set_render_scale(2);
+			replay.set_gpu3d(&gpu);
+			replay.set_gpu3d_on(true);
+			replay.set_gpu3d_target(true);
+			model1_video_test::disable_gpu_checks(replay);
+			const auto original = replay.replay_camera_override();
+			int composed = 0, overlays = 0;
+			for (size_t position : {300, 900, 1600}) {
+				assert(scenes.seek(position).empty());
+				const auto hash = input_replay::ram_hash(replay);
+				for (int view = 0; view < game::replay_camera_rig::VIEW_COUNT; ++view) {
+					auto camera = *original;
+					camera.view = view;
+					camera.cockpit = view == 1;
+					assert(replay.set_replay_camera(camera));
+					model1::gpu_parts parts;
+					const int result = replay.render_parts(double(replay.frame_number()) - 0.5, parts, false);
+					if (result == 1) {
+						++composed;
+						overlays += std::any_of(parts.ops.begin(), parts.ops.end(),
+							[](const auto &op) { return op.tex == model1::TEX_TOP; });
+					}
+					assert(result != 0 && input_replay::ram_hash(replay) == hash && cpu_calls == 0);
+				}
+			}
+			fprintf(stderr, "VR replay GPU parts: %d composed, %d overlays, %d direct targets, %d downloads\n",
+				composed, overlays, gpu.targets, gpu.downloads);
+			assert(composed && overlays && gpu.targets && !gpu.downloads);
+			assert(replay.set_replay_camera(original));
+			replay.set_gpu3d_target(false);
+			replay.set_gpu3d_on(false);
+			replay.set_gpu3d(nullptr);
+			replay.set_render_scale(1);
+		}
 		assert(scenes.seek(0).empty());
 		assert(scenes.step().empty() && scenes.position() == 1);
 		assert(input_replay::ram_hash(replay) == recorder.data().frames.front().ram_hash);

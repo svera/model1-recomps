@@ -507,6 +507,65 @@ struct model1_video_test
 		}
 	}
 
+	static void replay_gpu_parts()
+	{
+		struct fake_gpu : gpu3d {
+			int targets = 0, downloads = 0;
+			bool fail_target = false;
+			const char *name() const override { return "test"; }
+			bool make_targets(int, int, int) override { return true; }
+			bool draw_target(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
+				int, int, int, int, int) override {
+				++targets;
+				return !fail_target;
+			}
+			bool draw(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
+				uint32_t *, size_t, int, int, int, int, double *) override {
+				++downloads;
+				return true;
+			}
+		} gpu;
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		regions.replay_presentation = true;
+		model1 replay(std::move(regions));
+		replay.set_render_scale(2);
+		replay.set_smooth(true);
+		replay.set_gpu3d(&gpu);
+		replay.set_gpu3d_on(true);
+		replay.set_gpu3d_target(true);
+		replay.m_gpu3d_verify = 0;
+		replay.m_frame = 1;
+		replay.m_listctl[1] = 0x1f;
+		replay.m_display_list0[0] = 0xf;
+		replay.m_gameplay.replay_overlay = [] {
+			return std::vector<game::replay_tiles>{{7, 9, 1, 1, {0x8046}}};
+		};
+		const auto hash = input_replay::ram_hash(replay);
+		model1::gpu_parts parts;
+		assert(replay.render_parts(0, parts, false) == 1);
+		assert(parts.img[model1::TEX_TOP].px);
+		assert(std::any_of(parts.ops.begin(), parts.ops.end(), [](const auto &op) {
+			return op.tex == model1::TEX_TOP;
+		}));
+		assert(input_replay::ram_hash(replay) == hash);
+
+		auto submit = [&] {
+			parts.d3_target = -1;
+			replay.m_parts = &parts;
+			replay.gpu3d_begin(replay.m_bitmap);
+			replay.m_rec_polys.emplace_back();
+			replay.gpu3d_end(replay.m_bitmap);
+			replay.m_parts = nullptr;
+		};
+		submit();
+		assert(gpu.targets == 1 && gpu.downloads == 0 && parts.d3_target >= 0);
+		gpu.fail_target = true;
+		submit();
+		assert(gpu.targets == 2 && gpu.downloads == 1 && parts.d3_target < 0);
+		assert(!replay.gpu3d_target() && input_replay::ram_hash(replay) == hash);
+	}
+
 	static void replay_overlay_layout()
 	{
 		model1::regions regions{};
@@ -669,6 +728,123 @@ struct model1_video_test
 		printf("Replay camera world rotation: rigid scenery and stable bridge shadow rays, immutable RAM\n");
 	}
 
+	static void replay_scene_caches()
+	{
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		model1 source(std::move(regions));
+		source.set_drawing(false);
+		std::shared_ptr<const model1::render_scene> first;
+		size_t bytes = 0;
+		assert(source.capture_render_scene(first, bytes).empty());
+		source.m_pens[0x1000] = 0x234567;
+		auto other_palette = first;
+		assert(source.capture_render_scene(other_palette, bytes).empty());
+		source.m_pens[0x1000] = 0;
+		source.m_pens[0] = 0x123456;
+		auto palette = first;
+		assert(source.capture_render_scene(palette, bytes).empty());
+		source.m_tiles.char_w(0, 0x1234, 0xffff);
+		source.m_tiles.tile_w(0, 1, 0xffff);
+		source.m_tiles.tile_w(0x3000, 1, 0xffff);
+		auto changed = first;
+		assert(source.capture_render_scene(changed, bytes).empty());
+
+		model1::regions replay_regions{};
+		replay_regions.title = game::id{"vr"};
+		replay_regions.replay_presentation = true;
+		model1 replay(std::move(replay_regions));
+		replay.set_drawing(false);
+		replay.m_replay_camera_active = true;
+		replay.m_skies.emplace_back();
+		auto &sky = replay.m_skies.back();
+		sky.name = "cache-test";
+		sky.rows = 1;
+		sky.entries.resize(256);
+		sky.lines.push_back(0);
+		sky.codes.push_back(0);
+		bool warmed = false;
+		auto update = [&](const auto &scene) {
+			replay.m_l4_frame = replay.frame_number();
+			assert(replay.load_render_scene(*scene).empty());
+			assert(replay.m_l4_frame == ~0ull);
+			if (warmed) assert(!replay.m_tiles.all_to_decode());
+			replay.m_tiles.update(replay.m_pens);
+			assert(replay.prepare_sky(sky) && replay.sky_ready(sky));
+			replay.cached_layer(6, segas24_tile::DRAW_OPAQUE);
+			warmed = true;
+		};
+		update(first);
+		const auto first_layer_gen = replay.m_layer_cache[6].gen;
+		const auto first_sig = sky.pen_sig;
+		const auto first_gen = replay.m_sky_gen;
+		const auto first_char_gen = replay.m_tiles.char_gen;
+		const auto first_revision = replay.m_tiles.layer_revision(0);
+		assert(!replay.m_tiles.all_to_decode());
+		update(first);
+		assert(!replay.m_tiles.all_to_decode());
+		assert(replay.m_tiles.char_gen == first_char_gen);
+		assert(replay.m_tiles.layer_revision(0) == first_revision);
+		assert(sky.pen_sig == first_sig && replay.m_sky_gen == first_gen);
+		assert(replay.m_layer_cache[6].gen == first_layer_gen);
+		update(other_palette);
+		assert(replay.m_layer_cache[6].gen == first_layer_gen);
+		update(palette);
+		assert(replay.m_layer_cache[6].gen > first_layer_gen);
+		assert(sky.pen_sig != first_sig && replay.m_sky_gen > first_gen);
+		assert(replay.m_tiles.char_gen == first_char_gen);
+		const auto palette_sig = sky.pen_sig;
+		const auto palette_gen = replay.m_sky_gen;
+		const auto palette_layer_gen = replay.m_layer_cache[6].gen;
+		update(changed);
+		assert(replay.m_layer_cache[6].gen > palette_layer_gen);
+		assert(!replay.m_tiles.all_to_decode());
+		assert(replay.m_tiles.char_r(0) == 0x1234 && replay.m_tiles.tile_r(0) == 1);
+		assert(replay.m_tiles.char_gen > first_char_gen);
+		assert(replay.m_tiles.layer_revision(0) > first_revision);
+		assert(sky.pen_sig != palette_sig && replay.m_sky_gen > palette_gen);
+		const auto changed_gen = replay.m_sky_gen;
+		update(first);
+		assert(replay.m_tiles.char_r(0) == 0 && replay.m_tiles.tile_r(0) == 0);
+		assert(sky.pen_sig == first_sig && replay.m_sky_gen > changed_gen);
+		const auto tile_cache = replay.m_gameplay.tile_cache;
+		replay.m_gameplay.tile_cache = [](int, bool) { return game::tile_cache_policy::frame; };
+		const auto before_frame_policy = replay.m_layer_cache[6].gen;
+		update(first);
+		assert(replay.m_layer_cache[6].gen > before_frame_policy);
+		replay.m_gameplay.tile_cache = tile_cache;
+		source.m_tile_slides[6].emplace_back();
+		auto sliding = first;
+		assert(source.capture_render_scene(sliding, bytes).empty());
+		update(sliding);
+		const auto sliding_gen = replay.m_layer_cache[6].gen;
+		update(sliding);
+		assert(replay.m_layer_cache[6].gen > sliding_gen);
+		const auto restored_gen = replay.m_sky_gen;
+		replay.set_sky_filter(true);
+		assert(replay.sky_ready(sky) && replay.m_sky_gen > restored_gen);
+		const auto filtered_gen = replay.m_sky_gen;
+		assert(replay.load_sky("cache-test", std::vector<uint32_t>(2048 * 8, 0), 2048, 8));
+		update(first);
+		assert(!sky.original && replay.m_sky_gen > filtered_gen);
+		const auto replacement_gen = replay.m_sky_gen;
+		update(changed);
+		assert(replay.m_sky_gen == replacement_gen);
+		replay.set_sky_filter(false);
+		replay.m_replay_camera_active = false;
+		replay.m_stopped = false;
+		assert(!replay.sky_ready(sky) && replay.m_sky_job.valid());
+		assert(replay.load_sky("cache-test", std::vector<uint32_t>(2048 * 8, 1), 2048, 8));
+		assert(!replay.m_sky_job.valid());
+		replay.m_replay_camera_active = true;
+		update(first);
+		assert(replay.m_sky_gen > replacement_gen);
+		const auto before_aspect = replay.m_layer_cache[6].gen;
+		replay.set_aspect(16.0f / 9);
+		update(first);
+		assert(replay.m_layer_cache[6].gen > before_aspect);
+	}
+
 	static void replay_scenes()
 	{
 		model1::regions regions{};
@@ -684,6 +860,7 @@ struct model1_video_test
 			source.m_view->lightparams[3].a = float(value);
 			source.m_display_list0_ram[10] = uint16_t(value);
 			source.m_ram_b[0x1200] = uint8_t(value);
+			source.m_ram_a[0x100] = uint8_t(value);
 		};
 		populate(17);
 		std::shared_ptr<const model1::render_scene> first;
@@ -704,7 +881,9 @@ struct model1_video_test
 		replay.set_raytrace_reflections_half(true);
 		const auto pc = replay.cpu().pc();
 		for (const auto &[scene, value] : {
-			std::pair{second, 23u}, std::pair{first, 17u}, std::pair{second, 23u}}) {
+			std::pair{second, 23u}, std::pair{first, 17u}, std::pair{second, 23u},
+			std::pair{second, 23u}}) {
+			replay.m_ram_a[0x100] = replay.m_ram_b[0x1200] = 0xff;
 			assert(replay.load_render_scene(*scene).empty());
 			assert(replay.m_poly_ram[1025] == value);
 			assert(replay.texture_word(2049) == value);
@@ -714,10 +893,39 @@ struct model1_video_test
 			assert(replay.m_view->lightparams[3].a == float(value));
 			assert(replay.m_display_list0_ram[10] == value);
 			assert(replay.work_ram()[0x1200] == value);
+			assert(replay.nvram()[0x100] == value);
 			assert(replay.cpu().pc() == pc);
 			assert(replay.rt_shadows_enabled() && replay.rt_reflections_half());
 		}
 		assert(source.m_poly_ram[1025] == 31 && source.texture_word(2049) == 31);
+
+		source.m_logic[0].frame = 101;
+		source.m_logic[1].frame = 202;
+		source.m_logic_prev.frame = 303;
+		source.m_logic[0].list = {101};
+		source.m_logic[1].list = {202};
+		source.m_logic_prev.list = {303};
+		auto history = second;
+		size_t history_bytes = 0;
+		assert(source.capture_render_scene(history, history_bytes).empty());
+		std::swap(source.m_logic[0], source.m_logic[1]);
+		std::swap(source.m_logic[1], source.m_logic_prev);
+		auto rotated = history;
+		assert(source.capture_render_scene(rotated, history_bytes).empty());
+		const auto before_decodes = replay.m_work.replay_logic_decodes;
+		for (const auto &scene : {history, rotated, rotated, history}) {
+			assert(replay.load_render_scene(*scene).empty());
+			assert(replay.m_work.replay_logic_decodes == before_decodes + 3);
+			const std::array<int, 3> expected = scene == history
+				? std::array<int, 3>{101, 202, 303} : std::array<int, 3>{202, 303, 101};
+			model1::logic_frame *frames[] = {&replay.m_logic[0], &replay.m_logic[1], &replay.m_logic_prev};
+			for (size_t i = 0; i < expected.size(); ++i) {
+				assert(frames[i]->frame == expected[i] && frames[i]->list == std::vector<uint16_t>{uint16_t(expected[i])});
+				frames[i]->frame = -1;
+				frames[i]->list.clear();
+			}
+		}
+		source.m_logic[0] = source.m_logic[1] = source.m_logic_prev = {};
 
 		auto camera_baseline = second;
 		size_t baseline_bytes = 0;
@@ -845,13 +1053,14 @@ struct model1_video_test
 		assert(source.capture_render_scene(held, held_bytes).empty());
 		assert(model1::render_scene_3d_records(*held) == model1::render_scene_3d_records(*moved));
 		assert(held_bytes < 8 * 1024);
-		for (const auto &scene : {held, moved, held}) {
+		for (const auto &scene : {held, moved, held, held}) {
 			assert(replay.load_render_scene(*scene).empty());
 			assert(replay.frame_number() == (scene == held ? 1u : 0u));
 			assert(replay.work_ram()[0x1200] == (scene == held ? 41 : 31));
 			assert(replay.tile_word(0x5006) == (scene == held ? 42 : 0));
 			assert(replay.m_sky_hist[1].frame == (scene == held ? 1 : -1));
 			assert(replay.m_logic[0].slots.front().mat[9] == 1 && replay.m_logic[0].frame == 0);
+			replay.m_logic[0].slots.front().mat[9] = 99;
 		}
 		++source.m_frame;
 		slots.front().mat[9] = 2;
@@ -8756,8 +8965,10 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (argc == 2 && std::string(argv[1]) == "--replay-scenes") {
+		model1_video_test::replay_gpu_parts();
 		model1_video_test::replay_overlay_layout();
 		model1_video_test::replay_camera_world_rotation();
+		model1_video_test::replay_scene_caches();
 		model1_video_test::replay_scenes();
 		puts("Replay scenes: immutable geometry, textures, tiles, palettes and lights; shared storage and independent render settings passed");
 		return 0;
