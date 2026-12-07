@@ -850,6 +850,45 @@ struct model1_video_test
 	static void replay_scenes()
 	{
 		{
+			std::vector<std::shared_ptr<const model1::render_scene>> scenes;
+			size_t total_bytes = 0;
+			{
+				model1::regions regions{};
+				regions.title = game::id{"vr"};
+				model1 source(std::move(regions));
+				source.set_drawing(false);
+				std::shared_ptr<const model1::render_scene> current;
+				size_t allocated = 0;
+				assert(source.capture_render_scene(current, allocated).empty());
+				for (uint16_t i = 1; i <= 160; ++i) {
+					++source.m_frame;
+					source.m_display_list0_ram[10] = i;
+					assert(source.capture_render_scene(current, allocated).empty());
+					total_bytes += allocated;
+					scenes.push_back(current);
+				}
+			}
+			assert(total_bytes < 200 * 1024);
+			const auto first = scenes.front(), middle = scenes[79], last = scenes.back();
+			scenes.clear();
+			model1::regions regions{};
+			regions.title = game::id{"vr"};
+			regions.replay_presentation = true;
+			model1 replay(std::move(regions));
+			replay.set_drawing(false);
+			for (const auto &[scene, frame] : {
+				std::pair{last, 160u}, std::pair{first, 1u}, std::pair{middle, 80u}, std::pair{last, 160u}}) {
+				assert(replay.load_render_scene(*scene).empty());
+				assert(replay.frame_number() == frame && replay.m_display_list0_ram[10] == frame);
+			}
+			auto next = last;
+			size_t allocated = 0;
+			replay.m_display_list0_ram[10] = 999;
+			assert(replay.capture_render_scene(next, allocated).empty());
+			assert(replay.load_render_scene(*first).empty() && replay.m_display_list0_ram[10] == 1);
+			assert(replay.load_render_scene(*next).empty() && replay.m_display_list0_ram[10] == 999);
+		}
+		{
 			model1::regions regions{};
 			regions.title = game::id{"vr"};
 			model1 source(std::move(regions));

@@ -3086,6 +3086,27 @@ tests change camera and geometry records across reference refreshes, compare
 out-of-order restorations and check a meaningful allocation bound. Visual
 appearance was not manually checked.
 
+### Compact replay chunk references
+
+Presentation and 3D packets now store 32-bit chunk indices instead of shared
+pointers for each chunk. A per-recording segmented table owns the referenced
+chunks and counts packet references; empty blocks are reclaimed when their
+last reference is released. Packet lifetimes keep the table alive, so retained
+scenes still restore directly and independently of the source machine. Indices
+are not reused; exhausting the 2^28 index space reports a recording error.
+Table and reference-vector allocations are included in scene accounting.
+RAM-page references are unchanged.
+
+On the same 3,000-tick headless qualifying workload, accounted scene storage
+fell from 69.437 to 66.759 MiB (3.9%). The final RAM digest remained
+`4eabfa4dd520a987`; 129 direct seeks and all 3,000 reverse loads passed with
+zero simulation CPU calls. In separate unpaced runs, recording mean/p95 was
+2.496/3.198 ms before and 2.510/3.162 ms after; direct-seek mean/p95 was
+1.419/1.663 ms before and 1.388/1.467 ms after. These individual measurements
+are not guaranteed frame times. The focused nonvisual test checks retained
+scenes after source-machine destruction and release of other scenes, with
+out-of-order loads. Visual appearance was not manually checked.
+
 ### Presentation-only spectator replay prototype
 
 Replay now supports Live Monitor-style followed-car selection without starting

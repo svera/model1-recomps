@@ -14,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <type_traits>
@@ -212,10 +213,98 @@ struct scene_chunk {
 	size_t raw_size;
 	std::vector<uint8_t> bytes;
 	std::shared_ptr<const scene_chunk> base;
+	mutable uint32_t index = UINT32_MAX;
 };
 using scene_chunks = std::unordered_multimap<uLong, std::weak_ptr<const scene_chunk>>;
 using scene_records = std::unordered_multimap<uLong, std::weak_ptr<const scene_chunk>>;
 constexpr size_t SCENE_CHUNK_BYTES = 16 * 1024;
+
+class scene_chunk_table {
+	struct entry {
+		std::shared_ptr<const scene_chunk> chunk;
+		uint32_t references = 0;
+	};
+	struct block {
+		std::array<entry, 256> entries;
+		uint32_t used = 0;
+	};
+	struct node {
+		std::array<std::unique_ptr<block>, 1024> blocks;
+		uint32_t used = 0;
+	};
+	std::array<std::unique_ptr<node>, 1024> nodes;
+	uint32_t next = 0;
+	mutable std::mutex mutex;
+
+	entry *find(uint32_t index) const
+	{
+		const size_t a = index >> 18, b = (index >> 8) & 1023, c = index & 255;
+		if (a >= nodes.size() || !nodes[a] || !nodes[a]->blocks[b]) return nullptr;
+		return &nodes[a]->blocks[b]->entries[c];
+	}
+
+public:
+	std::string add(const std::shared_ptr<const scene_chunk> &chunk, uint32_t &index, size_t &allocated)
+	{
+		std::lock_guard lock(mutex);
+		if (chunk->index != UINT32_MAX) {
+			auto *existing = find(chunk->index);
+			if (!existing || existing->chunk != chunk || existing->references == UINT32_MAX)
+				return "replay scene chunk reference is invalid";
+			++existing->references;
+			index = chunk->index;
+			return {};
+		}
+		if (next >= (1u << 28)) return "replay scene chunk index limit reached";
+		const size_t a = next >> 18, b = (next >> 8) & 1023, c = next & 255;
+		if (!nodes[a]) {
+			auto fresh = std::make_unique<node>();
+			fresh->blocks[b] = std::make_unique<block>();
+			fresh->used = 1;
+			nodes[a] = std::move(fresh);
+			allocated += sizeof(node) + sizeof(block) + 4 * sizeof(void *);
+		} else if (!nodes[a]->blocks[b]) {
+			nodes[a]->blocks[b] = std::make_unique<block>();
+			++nodes[a]->used;
+			allocated += sizeof(block) + 2 * sizeof(void *);
+		}
+		auto &bucket = *nodes[a]->blocks[b];
+		auto &slot = bucket.entries[c];
+		slot.chunk = chunk;
+		slot.references = 1;
+		++bucket.used;
+		index = next++;
+		chunk->index = index;
+		return {};
+	}
+
+	const scene_chunk *get(uint32_t index) const
+	{
+		std::lock_guard lock(mutex);
+		const auto *slot = find(index);
+		// The calling packet retains this reference until decompression finishes.
+		return slot ? slot->chunk.get() : nullptr;
+	}
+
+	void release(uint32_t index)
+	{
+		std::lock_guard lock(mutex);
+		const size_t a = index >> 18, b = (index >> 8) & 1023;
+		auto *slot = find(index);
+		if (!slot || !slot->chunk || !slot->references) {
+			fprintf(stderr, "replay scene chunk reference release is invalid\n");
+			std::abort();
+		}
+		if (--slot->references) return;
+		slot->chunk->index = UINT32_MAX;
+		slot->chunk.reset();
+		auto &group = *nodes[a];
+		if (!--group.blocks[b]->used) {
+			group.blocks[b].reset();
+			if (!--group.used) nodes[a].reset();
+		}
+	}
+};
 
 struct scene_anchor {
 	std::shared_ptr<const scene_chunk> chunk;
@@ -226,7 +315,12 @@ using scene_anchors = std::vector<std::vector<scene_anchor>>;
 
 struct scene_packet {
 	size_t raw_size = 0;
-	std::vector<std::shared_ptr<const scene_chunk>> chunks;
+	std::shared_ptr<scene_chunk_table> table;
+	std::vector<uint32_t> chunks;
+	scene_packet() = default;
+	scene_packet(const scene_packet &) = delete;
+	scene_packet &operator=(const scene_packet &) = delete;
+	~scene_packet() { if (table) for (uint32_t index : chunks) table->release(index); }
 };
 
 struct cached_scene {
@@ -258,6 +352,7 @@ struct ram_capture_cache : cached_ram {
 };
 
 struct scene_storage {
+	std::shared_ptr<scene_chunk_table> table = std::make_shared<scene_chunk_table>();
 	scene_chunks chunks;
 	scene_records records;
 	scene_anchors anchors;
@@ -349,11 +444,12 @@ std::shared_ptr<const scene_chunk> capture_record(const uint8_t *data, size_t by
 	return chunk;
 }
 
-bool compress_packet(const scene_writer &writer, scene_packet &packet, scene_chunks &pool,
-	scene_records &records, scene_anchors *anchors, size_t &allocated,
+std::string compress_packet(const scene_writer &writer, scene_packet &packet, scene_chunks &pool,
+	scene_records &records, const std::shared_ptr<scene_chunk_table> &table, scene_anchors *anchors, size_t &allocated,
 	std::map<std::string, size_t> *sections, const char *category)
 {
 	packet.raw_size = writer.bytes.size();
+	packet.table = table;
 	if (anchors && anchors->size() < writer.sections.size()) anchors->resize(writer.sections.size());
 	for (size_t section = 0; section < writer.sections.size(); ++section) {
 		const size_t end = section + 1 < writer.sections.size() ? writer.sections[section + 1].first : writer.bytes.size();
@@ -372,15 +468,22 @@ bool compress_packet(const scene_writer &writer, scene_packet &packet, scene_chu
 			}
 			auto chunk = record ? capture_record(writer.bytes.data() + offset, count, pool, records, anchor, allocated)
 				: compress_chunk(writer.bytes.data() + offset, count, pool, allocated);
-			if (!chunk) return false;
-			packet.chunks.push_back(std::move(chunk));
+			if (!chunk) return "replay scene compression failed";
+			if (packet.chunks.size() == packet.chunks.capacity()) {
+				const size_t capacity = packet.chunks.capacity(), max = packet.chunks.max_size();
+				if (capacity == max) return "replay scene chunk reference limit reached";
+				packet.chunks.reserve(capacity ? (capacity > max / 2 ? max : capacity * 2) : 1);
+			}
+			uint32_t index;
+			if (auto error = table->add(chunk, index, allocated); !error.empty()) return error;
+			packet.chunks.push_back(index);
 			if (sections) (*sections)[std::string(category) + writer.sections[section].second] += allocated - before;
 		}
 	}
 	allocated += packet.chunks.capacity() * sizeof(decltype(packet.chunks)::value_type);
 	if (sections) (*sections)[std::string(category) + "references"] +=
 		packet.chunks.capacity() * sizeof(decltype(packet.chunks)::value_type);
-	return true;
+	return {};
 }
 
 std::shared_ptr<const ram_packet> capture_ram(const std::vector<uint8_t> &bytes,
@@ -469,8 +572,9 @@ std::string decompress_packet(const scene_packet &packet, std::vector<uint8_t> &
 {
 	bytes.resize(packet.raw_size);
 	size_t offset = 0;
-	for (size_t i = 0; i < packet.chunks.size(); ++i) {
-		const auto &chunk = packet.chunks[i];
+	for (uint32_t index : packet.chunks) {
+		const auto *chunk = packet.table ? packet.table->get(index) : nullptr;
+		if (!chunk) return "replay scene chunk reference is invalid";
 		const size_t size = chunk->raw_size;
 		if (!size || size > SCENE_CHUNK_BYTES || size > bytes.size() - offset)
 			return "replay scene decompression failed";
@@ -613,8 +717,9 @@ std::string model1::capture_render_scene(std::shared_ptr<const render_scene> &pr
 	auto scene = std::make_shared<render_scene>();
 	scene->title = title();
 	scene->storage = previous ? previous->storage : std::make_shared<scene_storage>();
-	if (!previous) allocated += sizeof(scene_storage) + 2 * sizeof(void *);
-	if (log && !previous) section_bytes["storage"] = sizeof(scene_storage) + 2 * sizeof(void *);
+	if (!previous) allocated += sizeof(scene_storage) + sizeof(scene_chunk_table) + 4 * sizeof(void *);
+	if (log && !previous)
+		section_bytes["storage"] = sizeof(scene_storage) + sizeof(scene_chunk_table) + 4 * sizeof(void *);
 	for (size_t i = 0; i < scene->ram.size(); ++i) {
 		const size_t before = allocated;
 		scene->ram[i] = capture_ram(i ? m_ram_b : m_ram_a, scene->storage->ram[i],
@@ -637,9 +742,9 @@ std::string model1::capture_render_scene(std::shared_ptr<const render_scene> &pr
 	if (log) section_bytes["character-pages"] = allocated - before;
 	scene_writer writer;
 	archive_render_scene(writer);
-	if (!compress_packet(writer, scene->presentation, scene->storage->chunks, scene->storage->records,
-		&scene->storage->anchors, allocated, sections, "presentation-"))
-		return "replay scene compression failed";
+	if (auto error = compress_packet(writer, scene->presentation, scene->storage->chunks, scene->storage->records,
+		scene->storage->table, &scene->storage->anchors, allocated, sections, "presentation-"); !error.empty())
+		return error;
 	std::array<cached_scene, 3> cache;
 	size_t cache_bytes = 0;
 	for (const auto &entry : scene->storage->ram)
@@ -665,9 +770,9 @@ std::string model1::capture_render_scene(std::shared_ptr<const render_scene> &pr
 			auto packet = std::make_shared<scene_packet>();
 			allocated += sizeof(scene_packet) + 2 * sizeof(void *);
 			if (log) section_bytes["3d-packets"] += sizeof(scene_packet) + 2 * sizeof(void *);
-			if (!compress_packet(logic_writer, *packet, scene->storage->chunks, scene->storage->records,
-				nullptr, allocated, sections, "3d-"))
-				return "replay scene compression failed";
+			if (auto error = compress_packet(logic_writer, *packet, scene->storage->chunks, scene->storage->records,
+				scene->storage->table, nullptr, allocated, sections, "3d-"); !error.empty())
+				return error;
 			scene->logic[i] = std::move(packet);
 			++scene->storage->logic_records;
 		}
