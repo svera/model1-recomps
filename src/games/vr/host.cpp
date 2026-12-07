@@ -128,13 +128,11 @@ public:
 		}
 		if (const auto it = settings.find("raytracing"); it != settings.end()) {
 			if (it->second == "off" || it->second == "half" || it->second == "full") {
-				raytrace = it->second != "off";
-				if (*raytrace) raytrace_half = it->second == "half";
+				rt_shadows = rt_reflections = it->second != "off";
+				if (*rt_shadows) shadows_half = reflections_half = it->second == "half";
 			} else fprintf(stderr, "VR: invalid raytracing '%s'; expected off, half or full\n", it->second.c_str());
 		} else {
-			std::optional<bool> shadows, reflections;
-			bool shadow_half = false, reflection_half = false;
-			const auto read_legacy = [&](const char *key, std::optional<bool> &value) {
+			const auto read_enabled = [&](const char *key, std::optional<bool> &value) {
 				if (const auto it = settings.find(key); it != settings.end()) {
 					if (it->second == "on" || it->second == "off") value = it->second == "on";
 					else fprintf(stderr, "VR: invalid %s '%s'; expected on or off\n", key, it->second.c_str());
@@ -146,15 +144,10 @@ public:
 					else fprintf(stderr, "VR: invalid %s '%s'; expected half or full\n", key, it->second.c_str());
 				}
 			};
-			read_legacy("raytrace_shadows", shadows);
-			read_legacy("raytrace_reflections", reflections);
-			read_resolution("shadow_resolution", shadow_half);
-			read_resolution("reflection_resolution", reflection_half);
-			if (shadows || reflections) {
-				raytrace = shadows.value_or(false) || reflections.value_or(false);
-				if (*raytrace) raytrace_half = (shadows.value_or(false) && shadow_half) ||
-					(reflections.value_or(false) && reflection_half);
-			}
+			read_enabled("raytrace_shadows", rt_shadows);
+			read_enabled("raytrace_reflections", rt_reflections);
+			read_resolution("shadow_resolution", shadows_half);
+			read_resolution("reflection_resolution", reflections_half);
 		}
 		if (const auto coins = settings.find("arcade_coins"); coins != settings.end()) {
 			int value;
@@ -181,7 +174,10 @@ public:
 	{
 		return {{"draw_distance", extended ? "extended" : "arcade"}, {"lod", lod ? "on" : "off"},
 			{"rival_cars", rival_player_model ? "player" : "arcade"},
-			{"raytracing", !raytrace.value_or(false) ? "off" : raytrace_half ? "half" : "full"}};
+			{"raytrace_shadows", rt_shadows.value_or(false) ? "on" : "off"},
+			{"shadow_resolution", shadows_half ? "half" : "full"},
+			{"raytrace_reflections", rt_reflections.value_or(false) ? "on" : "off"},
+			{"reflection_resolution", reflections_half ? "half" : "full"}};
 	}
 
 	void save_settings(FILE *f) const override
@@ -189,7 +185,10 @@ public:
 		fprintf(f, "draw_distance = %s\n", extended ? "extended" : "arcade");
 		fprintf(f, "lod = %s\n", lod ? "on" : "off");
 		fprintf(f, "rival_cars = %s\n", rival_player_model ? "player" : "arcade");
-		fprintf(f, "raytracing = %s\n", !raytrace.value_or(false) ? "off" : raytrace_half ? "half" : "full");
+		fprintf(f, "raytrace_shadows = %s\n", rt_shadows.value_or(false) ? "on" : "off");
+		fprintf(f, "shadow_resolution = %s\n", shadows_half ? "half" : "full");
+		fprintf(f, "raytrace_reflections = %s\n", rt_reflections.value_or(false) ? "on" : "off");
+		fprintf(f, "reflection_resolution = %s\n", reflections_half ? "half" : "full");
 		if (arcade_coin >= 0) fprintf(f, "arcade_coins = %d\n", arcade_coin);
 	}
 
@@ -205,7 +204,8 @@ public:
 		set_extended_draw_distance(context.machine, extended);
 		set_lod(context.machine, lod);
 		set_player_model_rivals(context.machine, rival_player_model);
-		if (!raytrace) raytrace = context.machine.rt_shadows_enabled() || context.machine.rt_reflections_enabled();
+		if (!rt_shadows) rt_shadows = context.machine.rt_shadows_enabled();
+		if (!rt_reflections) rt_reflections = context.machine.rt_reflections_enabled();
 		apply_raytrace(context.machine);
 	}
 
@@ -232,10 +232,17 @@ public:
 				set_player_model_rivals(ctx->machine, rival_player_model);
 				ctx->settings_changed();
 			} },
-			{ "Ray tracing", "Experimental shadows, reflections and local lighting. Half traces fewer rays with less detail. Uses the GPU when supported; the CPU fallback can be very slow.",
-			[this] { return raytrace_quality(raytrace, raytrace_half); },
+			{ "Ray-traced shadows", "Experimental hard shadows. Half traces fewer rays with less detail. Uses the GPU when supported; the CPU fallback can be very slow. Tunnel lighting also requires ray-traced reflections.",
+			[this] { return raytrace_quality(rt_shadows, shadows_half); },
 			[this](int d) {
-				change_raytrace_quality(raytrace, raytrace_half, d);
+				change_raytrace_quality(rt_shadows, shadows_half, d);
+				apply_raytrace(ctx->machine);
+				ctx->settings_changed();
+			} },
+			{ "Ray-traced reflections", "Experimental water and car-paint reflections. Half traces fewer rays with less detail. Tunnel lighting also requires ray-traced shadows. Uses the GPU when supported; the CPU fallback can be very slow.",
+			[this] { return raytrace_quality(rt_reflections, reflections_half); },
+			[this](int d) {
+				change_raytrace_quality(rt_reflections, reflections_half, d);
 				apply_raytrace(ctx->machine);
 				ctx->settings_changed();
 			} } };
@@ -503,19 +510,18 @@ private:
 
 	void apply_raytrace(model1 &machine) const
 	{
-		if (!raytrace) return;
-		machine.set_raytrace_shadows_half(raytrace_half);
-		machine.set_raytrace_reflections_half(raytrace_half);
-		machine.set_raytrace_shadows(*raytrace);
-		machine.set_raytrace_reflections(*raytrace);
+		machine.set_raytrace_shadows_half(shadows_half);
+		machine.set_raytrace_reflections_half(reflections_half);
+		if (rt_shadows) machine.set_raytrace_shadows(*rt_shadows);
+		if (rt_reflections) machine.set_raytrace_reflections(*rt_reflections);
 	}
 
 	host_context *ctx = nullptr;
 	bool extended = true;
 	bool lod = false;
 	bool rival_player_model = false;
-	std::optional<bool> raytrace;
-	bool raytrace_half = false;
+	std::optional<bool> rt_shadows, rt_reflections;
+	bool shadows_half = false, reflections_half = false;
 	bool default_blue_pending = false;
 	camera_cycle cameras;
 	int arcade_coin = -1;
