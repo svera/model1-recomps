@@ -3009,6 +3009,83 @@ manually inspected for car geometry, materials and HUD state. No automated
 screenshot or rendered-pixel comparisons were used, and all temporary inspection
 pictures were removed.
 
+### Deduplicating replay asset pages
+
+Polygon, texture and character RAM still retain every byte in immutable 4 KiB
+pages. A per-recording CRC32-indexed pool shares identical pages across positions,
+asset types and captures; a full byte comparison confirms every match, including
+hash collisions. Unchanged pages at the same position bypass hashing as before.
+Scene page tables retain direct references, so restoration needs neither a delta
+chain nor decompression. The pool uses weak references and is released with the
+recording. Accounting charges new pages and pool entries using the same overhead
+estimate as the existing compressed-chunk pool, in addition to page-table storage.
+
+On the same unpaced 3,000-tick headless qualifying workload, accounted initial
+scene storage fell from 18.517 to 1.782 MiB and final storage from 95.101 to
+78.366 MiB, a 16.735 MiB (17.6%) saving. This is a fixed initial saving for this
+workload, not a projected per-tick saving. The final RAM digest remained
+`4eabfa4dd520a987`; 129 direct seeks and all 3,000 reverse loads passed with zero
+simulation CPU calls. Capture mean/p95 was 2.890/3.417 ms before and
+2.790/3.247 ms after; individual runs are not a performance guarantee. The
+focused nonvisual test covers duplicate pages across types and captures,
+deliberate CRC32 collisions and out-of-order restoration. Visual appearance was
+not manually checked for this storage change.
+
+### Bounded RAM-page deltas
+
+NV and work RAM pages can now store a compressed XOR against a full compressed
+page, instead of compressing every changed page independently. Each delta refers
+directly to its full page, never to another delta; after at most 32 changed
+versions of a page its next change establishes a new full reference. A full
+page is also chosen whenever its compressed representation is no larger than
+the delta. Unchanged pages and identical compressed chunks remain shared.
+Capture keeps raw reference pages and their metadata in a bounded cache, whose
+capacity is charged to scene storage. Random access needs at most two
+decompressions per changed page and does not run the simulation or weaken the
+frame and RAM verification.
+
+For the same 3,000-tick headless qualifying profile, accounted scene storage
+fell from 78.364 to 72.240 MiB (7.8%); initial storage grew from 1.782 to
+2.100 MiB for the reference cache. Diagnostic section totals for RAM packets
+and chunks fell from 20.403 to 13.963 MiB, excluding the separately accounted
+raw cache. The final RAM digest remained `4eabfa4dd520a987`; 129 direct seeks
+and all 3,000 reverse loads passed with zero CPU calls. Recording mean/p95 was
+2.624/3.059 ms before and 2.719/3.152 ms after; direct-seek mean/p95 was
+1.244/1.464 ms and 1.225/1.295 ms, respectively. These individual unpaced runs
+are measurements, not guaranteed frame times.
+
+The focused nonvisual test checks full NV/work RAM contents through sparse
+changes, reference rollover, compressible replacements, page boundaries and
+out-of-order seeks. Visual appearance was not manually checked.
+
+### Sharing camera and geometry records
+
+Camera-rig and geometry sections retain their existing 16 KiB maximum chunks,
+but their uncompressed contents now have a per-recording CRC index. A candidate
+is decompressed and compared byte-for-byte before sharing, including across
+presentation and 3D sections. Changed presentation chunks can instead store a
+compressed XOR against an immutable full reference. References never point to
+other deltas, and a reference is refreshed after at most 32 newly encoded deltas;
+a full chunk is used when it compresses no larger. The reference cache, index,
+shared objects and chunk references are included in scene accounting.
+
+On the same 3,000-tick headless qualifying profile, total scene storage fell
+from 72.240 to 69.433 MiB (3.9%). Diagnostic presentation camera allocations
+fell from 13.340 to 12.005 MiB and presentation geometry from 7.286 to 4.825 MiB;
+other allocation and cache overhead offsets part of these savings. The final RAM
+digest remained `4eabfa4dd520a987`; 129 direct seeks and all 3,000 reverse loads
+passed with zero CPU calls. In separate unpaced runs, recording mean/p95 was
+2.883/3.448 ms before and 2.486/3.013 ms after, while direct-seek mean/p95 was
+1.261/1.365 ms before and 1.442/1.591 ms after. Deltas may require an extra
+decompression, and these individual timings are not guaranteed frame times.
+
+Splitting each camera rig into its own compressed chunk increased retention to
+80.357 MiB, and splitting presentation geometry into 4 KiB chunks increased it
+to 73.989 MiB, so those alternatives were not retained. Focused nonvisual
+tests change camera and geometry records across reference refreshes, compare
+out-of-order restorations and check a meaningful allocation bound. Visual
+appearance was not manually checked.
+
 ### Presentation-only spectator replay prototype
 
 Replay now supports Live Monitor-style followed-car selection without starting

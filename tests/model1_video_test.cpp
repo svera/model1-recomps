@@ -12,6 +12,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <cstring>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <cstdio>
@@ -21,6 +22,7 @@
 #include <sstream>
 #include <tuple>
 #include <glm/gtc/matrix_inverse.hpp>
+#include <zlib.h>
 
 struct model1_video_test
 {
@@ -847,6 +849,84 @@ struct model1_video_test
 
 	static void replay_scenes()
 	{
+		{
+			model1::regions regions{};
+			regions.title = game::id{"vr"};
+			model1 source(std::move(regions));
+			source.set_drawing(false);
+			constexpr size_t poly_words = 4096 / sizeof(uint32_t);
+			constexpr size_t short_words = 4096 / sizeof(uint16_t);
+			std::array<uint8_t, 4096> collision_a{}, collision_b{};
+			const std::array<uint8_t, 8> prefix_a{0x9e, 0xbe, 0x77, 0xee, 0xf7, 0xcd, 0x6c, 0x8e};
+			const std::array<uint8_t, 8> prefix_b{0xe9, 0x05, 0x6a, 0x61, 0x8e, 0xb6, 0xe4, 0x33};
+			std::copy(prefix_a.begin(), prefix_a.end(), collision_a.begin());
+			std::copy(prefix_b.begin(), prefix_b.end(), collision_b.begin());
+			assert(crc32(0, collision_a.data(), collision_a.size()) ==
+				crc32(0, collision_b.data(), collision_b.size()));
+			std::memcpy(&source.m_poly_ram[80 * poly_words], collision_a.data(), collision_a.size());
+			std::memcpy(&source.m_poly_ram[81 * poly_words], collision_b.data(), collision_b.size());
+			auto set_pages = [&](uint16_t value) {
+				const std::array<uint16_t, 2> words{value, uint16_t(value ^ 0xffff)};
+				uint32_t poly_word;
+				std::memcpy(&poly_word, words.data(), sizeof(poly_word));
+				for (size_t i = 0; i < 64; ++i) source.m_poly_ram[(i + 10) * poly_words] = poly_word;
+				for (size_t i = 0; i < 8; ++i) {
+					source.m_tgp_ram[(i + 10) * short_words] = words[0];
+					source.m_tgp_ram[(i + 10) * short_words + 1] = words[1];
+					source.m_tiles.char_w((i + 10) * short_words, words[0], 0xffff);
+					source.m_tiles.char_w((i + 10) * short_words + 1, words[1], 0xffff);
+				}
+			};
+			set_pages(17);
+			std::shared_ptr<const model1::render_scene> first;
+			size_t initial_bytes = 0;
+			assert(source.capture_render_scene(first, initial_bytes).empty());
+			assert(initial_bytes < 2 * 1024 * 1024);
+			set_pages(23);
+			auto second = first;
+			size_t changed_bytes = 0;
+			assert(source.capture_render_scene(second, changed_bytes).empty());
+			assert(changed_bytes < 88 * 1024);
+			set_pages(17);
+			auto third = second;
+			size_t restored_bytes = 0;
+			assert(source.capture_render_scene(third, restored_bytes).empty());
+			assert(restored_bytes < 84 * 1024);
+			model1::regions replay_regions{};
+			replay_regions.title = game::id{"vr"};
+			replay_regions.replay_presentation = true;
+			model1 replay(std::move(replay_regions));
+			replay.set_drawing(false);
+			for (const auto &[scene, value] : {
+				std::pair{third, uint16_t(17)}, std::pair{second, uint16_t(23)},
+				std::pair{first, uint16_t(17)}, std::pair{second, uint16_t(23)}}) {
+				assert(replay.load_render_scene(*scene).empty());
+				assert(!std::memcmp(&replay.m_poly_ram[80 * poly_words], collision_a.data(), collision_a.size()));
+				assert(!std::memcmp(&replay.m_poly_ram[81 * poly_words], collision_b.data(), collision_b.size()));
+				const std::array<uint16_t, 2> words{value, uint16_t(value ^ 0xffff)};
+				uint32_t poly_word;
+				std::memcpy(&poly_word, words.data(), sizeof(poly_word));
+				for (size_t i = 0; i < 64; ++i)
+					assert(replay.m_poly_ram[(i + 10) * poly_words] == poly_word);
+				for (size_t i = 0; i < 8; ++i) {
+					assert(replay.texture_word((i + 10) * short_words) == words[0]);
+					assert(replay.texture_word((i + 10) * short_words + 1) == words[1]);
+					assert(replay.m_tiles.char_r((i + 10) * short_words) == words[0]);
+					assert(replay.m_tiles.char_r((i + 10) * short_words + 1) == words[1]);
+				}
+			}
+			first.reset();
+			second.reset();
+			set_pages(23);
+			auto after_release = third;
+			size_t released_bytes = 0;
+			assert(source.capture_render_scene(after_release, released_bytes).empty());
+			assert(released_bytes < 88 * 1024);
+			assert(replay.load_render_scene(*after_release).empty());
+			assert(replay.m_tiles.char_r(10 * short_words) == 23);
+			assert(!std::memcmp(&replay.m_poly_ram[80 * poly_words], collision_a.data(), collision_a.size()));
+			assert(!std::memcmp(&replay.m_poly_ram[81 * poly_words], collision_b.data(), collision_b.size()));
+		}
 		model1::regions regions{};
 		regions.title = game::id{"vr"};
 		model1 source(std::move(regions));
@@ -955,7 +1035,7 @@ struct model1_video_test
 		auto camera_scene = camera_baseline;
 		size_t camera_bytes = 0;
 		assert(source.capture_render_scene(camera_scene, camera_bytes).empty());
-		assert(camera_bytes < 48 * 1024);
+		assert(camera_bytes < 72 * 1024);
 		for (const auto &scene : {camera_scene, second, camera_scene}) {
 			assert(replay.load_render_scene(*scene).empty());
 			for (const auto *restored : {&replay.m_list_replay_camera_rigs[0],
@@ -981,6 +1061,50 @@ struct model1_video_test
 				assert(replay.m_logic[0].replay_camera_rigs[0].views == rigs[0].views);
 			}
 		}
+		std::vector<game::render_object> objects;
+		for (int i = 0; i < 400; ++i) {
+			game::render_object object{.texture = uint32_t(camera_value() * 1000000),
+				.polygon = uint32_t(camera_value() * 1000000), .size = uint32_t(i), .owner = uint32_t(i + 1)};
+			object.transform.emplace();
+			for (auto &value : *object.transform) value = camera_value();
+			objects.push_back(object);
+		}
+		source.m_list_extra[0][0x1111] = objects;
+		source.m_list_extra[1][0x1111] = objects;
+		auto records = camera_scene;
+		size_t records_bytes = 0, total_records_bytes = 0;
+		assert(source.capture_render_scene(records, records_bytes).empty());
+		struct record_sample {
+			std::shared_ptr<const model1::render_scene> scene;
+			float view;
+			uint32_t texture;
+		};
+		std::vector<record_sample> record_samples;
+		for (int i = 0; i < 70; ++i) {
+			source.m_list_replay_camera_rigs[0][0].views[0][0] = float(i + 100);
+			source.m_list_extra[0][0x1111][0].texture = uint32_t(i + 200);
+			assert(source.capture_render_scene(records, records_bytes).empty());
+			total_records_bytes += records_bytes;
+			if (i == 0 || i == 30 || i == 31 || i == 32 || i == 33 || i == 64 || i == 69)
+				record_samples.push_back({records, float(i + 100), uint32_t(i + 200)});
+		}
+		assert(total_records_bytes < 600 * 1024);
+		for (size_t i : {6u, 2u, 0u, 4u, 1u, 5u, 3u, 6u}) {
+			const auto &sample = record_samples[i];
+			assert(replay.load_render_scene(*sample.scene).empty());
+			assert(replay.m_list_replay_camera_rigs[0][0].views[0][0] == sample.view);
+			assert(replay.m_list_replay_camera_rigs[1][0].views == rigs[0].views);
+			const auto &restored = replay.m_list_extra[0].at(0x1111);
+			assert(restored.size() == objects.size() && restored[0].texture == sample.texture);
+			for (size_t j = 0; j < restored.size(); ++j) {
+				assert(restored[j].polygon == objects[j].polygon && restored[j].size == objects[j].size &&
+					restored[j].owner == objects[j].owner && restored[j].transform == objects[j].transform);
+				if (j) assert(restored[j].texture == objects[j].texture);
+			}
+			assert(replay.m_list_extra[1].at(0x1111)[0].texture == objects[0].texture);
+		}
+		source.m_list_extra[0].clear();
+		source.m_list_extra[1].clear();
 		source.m_list_replay_camera_rigs[0].clear();
 		source.m_list_replay_camera_rigs[1].clear();
 		source.m_logic[0].replay_camera_rigs.clear();
@@ -1117,6 +1241,42 @@ struct model1_video_test
 				scene == sparse_ram ? sparse_work : original_ram));
 			assert(replay.nvram() == (scene == boundary_ram ? source.nvram() : original_nvram));
 		}
+		const auto boundary_work = source.work_ram(), boundary_nvram = source.nvram();
+		for (size_t i = 0; i < 4096; ++i) {
+			seed = seed * 1664525 + 1013904223;
+			source.nvram()[i] = uint8_t(seed >> 24);
+		}
+		struct ram_sample {
+			std::shared_ptr<const model1::render_scene> scene;
+			std::vector<uint8_t> work, nvram;
+		};
+		std::vector<ram_sample> samples;
+		auto rolling = boundary_ram;
+		size_t rolling_bytes = 0, total_rolling_bytes = 0, full_references = 0;
+		assert(source.capture_render_scene(rolling, rolling_bytes).empty());
+		samples.push_back({rolling, source.work_ram(), source.nvram()});
+		for (size_t i = 0; i < 70; ++i) {
+			source.work_ram()[0x8000 + i] ^= 0x5a;
+			source.nvram()[i] ^= 0xa5;
+			assert(source.capture_render_scene(rolling, rolling_bytes).empty());
+			if (rolling_bytes > 4 * 1024) ++full_references;
+			total_rolling_bytes += rolling_bytes;
+			if (i == 0 || i == 31 || i == 32 || i == 33 || i == 64 || i == 69)
+				samples.push_back({rolling, source.work_ram(), source.nvram()});
+		}
+		assert(total_rolling_bytes < 384 * 1024);
+		assert(full_references >= 4);
+		std::fill_n(source.work_ram().begin() + 0x8000, 4096, 0);
+		std::fill_n(source.nvram().begin(), 4096, 0);
+		assert(source.capture_render_scene(rolling, rolling_bytes).empty());
+		assert(rolling_bytes < 8 * 1024);
+		samples.push_back({rolling, source.work_ram(), source.nvram()});
+		for (size_t i : {7u, 3u, 0u, 6u, 2u, 5u, 1u, 4u, 7u}) {
+			assert(replay.load_render_scene(*samples[i].scene).empty());
+			assert(replay.work_ram() == samples[i].work && replay.nvram() == samples[i].nvram);
+		}
+		source.work_ram() = boundary_work;
+		source.nvram() = boundary_nvram;
 
 		model1::slot car;
 		car.owner = 0x400d00;

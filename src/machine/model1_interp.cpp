@@ -207,12 +207,22 @@ template <typename Archive, typename Frame> void scene_logic(Archive &ar, Frame 
 
 using scene_page = std::array<uint8_t, 4096>;
 using scene_pages = std::vector<std::shared_ptr<const scene_page>>;
+using scene_page_pool = std::unordered_multimap<uLong, std::weak_ptr<const scene_page>>;
 struct scene_chunk {
 	size_t raw_size;
 	std::vector<uint8_t> bytes;
+	std::shared_ptr<const scene_chunk> base;
 };
 using scene_chunks = std::unordered_multimap<uLong, std::weak_ptr<const scene_chunk>>;
+using scene_records = std::unordered_multimap<uLong, std::weak_ptr<const scene_chunk>>;
 constexpr size_t SCENE_CHUNK_BYTES = 16 * 1024;
+
+struct scene_anchor {
+	std::shared_ptr<const scene_chunk> chunk;
+	std::vector<uint8_t> bytes;
+	unsigned updates = 0;
+};
+using scene_anchors = std::vector<std::vector<scene_anchor>>;
 
 struct scene_packet {
 	size_t raw_size = 0;
@@ -224,20 +234,52 @@ struct cached_scene {
 	std::vector<uint8_t> bytes;
 };
 
+struct ram_page {
+	std::shared_ptr<const scene_chunk> base, delta;
+};
+
+struct ram_packet {
+	size_t raw_size = 0;
+	std::vector<std::shared_ptr<const ram_page>> pages;
+};
+
+struct cached_ram {
+	std::weak_ptr<const ram_packet> packet;
+	std::vector<uint8_t> bytes;
+};
+
+struct ram_capture_cache : cached_ram {
+	struct anchor {
+		std::shared_ptr<const scene_chunk> chunk;
+		unsigned updates = 0;
+	};
+	std::vector<uint8_t> anchor_bytes;
+	std::vector<anchor> anchors;
+};
+
 struct scene_storage {
 	scene_chunks chunks;
+	scene_records records;
+	scene_anchors anchors;
+	scene_page_pool pages;
 	std::array<cached_scene, 3> logic;
-	std::array<cached_scene, 2> ram;
+	std::array<ram_capture_cache, 2> ram;
 	size_t cache_bytes = 0, logic_records = 0;
 };
 
-std::shared_ptr<const scene_chunk> compress_chunk(const uint8_t *data, size_t bytes,
-	scene_chunks &pool, size_t &allocated)
+bool compress_bytes(const uint8_t *data, size_t bytes, std::vector<uint8_t> &compressed)
 {
 	uLongf size = compressBound(bytes);
-	std::vector<uint8_t> compressed(size);
-	if (compress2(compressed.data(), &size, data, bytes, Z_BEST_SPEED) != Z_OK) return {};
 	compressed.resize(size);
+	if (compress2(compressed.data(), &size, data, bytes, Z_BEST_SPEED) != Z_OK) return false;
+	compressed.resize(size);
+	return true;
+}
+
+std::shared_ptr<const scene_chunk> intern_chunk(size_t bytes, const std::vector<uint8_t> &compressed,
+	scene_chunks &pool, size_t &allocated)
+{
+	const size_t size = compressed.size();
 	const uLong hash = crc32(0, compressed.data(), size);
 	const auto [begin, end] = pool.equal_range(hash);
 	for (auto it = begin; it != end; ++it)
@@ -248,16 +290,88 @@ std::shared_ptr<const scene_chunk> compress_chunk(const uint8_t *data, size_t by
 	return chunk;
 }
 
+std::shared_ptr<const scene_chunk> compress_chunk(const uint8_t *data, size_t bytes,
+	scene_chunks &pool, size_t &allocated)
+{
+	std::vector<uint8_t> compressed;
+	if (!compress_bytes(data, bytes, compressed)) return {};
+	return intern_chunk(bytes, compressed, pool, allocated);
+}
+
+bool decompress_chunk(const scene_chunk &chunk, uint8_t *data, size_t bytes)
+{
+	if (chunk.raw_size != bytes) return false;
+	uLongf size = bytes;
+	if (!chunk.base)
+		return uncompress(data, &size, chunk.bytes.data(), chunk.bytes.size()) == Z_OK && size == bytes;
+	if (chunk.base->base || !decompress_chunk(*chunk.base, data, bytes)) return false;
+	std::array<uint8_t, SCENE_CHUNK_BYTES> delta;
+	if (bytes > delta.size() ||
+		uncompress(delta.data(), &size, chunk.bytes.data(), chunk.bytes.size()) != Z_OK || size != bytes)
+		return false;
+	for (size_t i = 0; i < bytes; ++i) data[i] ^= delta[i];
+	return true;
+}
+
+std::shared_ptr<const scene_chunk> capture_record(const uint8_t *data, size_t bytes,
+	scene_chunks &pool, scene_records &records, scene_anchor *anchor, size_t &allocated)
+{
+	const uLong hash = crc32(0, data, bytes);
+	const auto [begin, end] = records.equal_range(hash);
+	std::array<uint8_t, SCENE_CHUNK_BYTES> decoded;
+	for (auto it = begin; it != end; ++it)
+		if (auto chunk = it->second.lock(); chunk && chunk->raw_size == bytes) {
+			if (!decompress_chunk(*chunk, decoded.data(), bytes)) return {};
+			if (!std::memcmp(data, decoded.data(), bytes)) return chunk;
+		}
+	std::vector<uint8_t> full, delta;
+	if (!compress_bytes(data, bytes, full)) return {};
+	if (anchor && anchor->chunk && anchor->bytes.size() == bytes && anchor->updates < 32) {
+		for (size_t i = 0; i < bytes; ++i) decoded[i] = data[i] ^ anchor->bytes[i];
+		if (!compress_bytes(decoded.data(), bytes, delta)) return {};
+	}
+	std::shared_ptr<const scene_chunk> chunk;
+	if (!delta.empty() && delta.size() < full.size()) {
+		chunk = std::make_shared<scene_chunk>(scene_chunk{bytes, {delta.begin(), delta.end()}, anchor->chunk});
+		allocated += chunk->bytes.capacity() + sizeof(scene_chunk) + 2 * sizeof(void *);
+		++anchor->updates;
+	} else {
+		// Anchors are always full chunks, so restoring a delta requires at most two decompressions.
+		chunk = intern_chunk(bytes, full, pool, allocated);
+		if (anchor) {
+			anchor->chunk = chunk;
+			anchor->bytes.assign(data, data + bytes);
+			anchor->updates = 0;
+		}
+	}
+	records.emplace(hash, chunk);
+	allocated += sizeof(scene_records::value_type) + 4 * sizeof(void *);
+	return chunk;
+}
+
 bool compress_packet(const scene_writer &writer, scene_packet &packet, scene_chunks &pool,
-	size_t &allocated, std::map<std::string, size_t> *sections, const char *category)
+	scene_records &records, scene_anchors *anchors, size_t &allocated,
+	std::map<std::string, size_t> *sections, const char *category)
 {
 	packet.raw_size = writer.bytes.size();
+	if (anchors && anchors->size() < writer.sections.size()) anchors->resize(writer.sections.size());
 	for (size_t section = 0; section < writer.sections.size(); ++section) {
 		const size_t end = section + 1 < writer.sections.size() ? writer.sections[section + 1].first : writer.bytes.size();
+		const auto name = std::string_view(writer.sections[section].second);
+		const bool record = name == "list-geometry" || name == "logic-geometry" ||
+			name == "list-replay-cameras" || name == "logic-replay-cameras";
 		for (size_t offset = writer.sections[section].first; offset < end; offset += SCENE_CHUNK_BYTES) {
 			const size_t before = allocated;
-			auto chunk = compress_chunk(writer.bytes.data() + offset,
-				std::min(SCENE_CHUNK_BYTES, end - offset), pool, allocated);
+			const size_t count = std::min(SCENE_CHUNK_BYTES, end - offset);
+			scene_anchor *anchor = nullptr;
+			if (record && anchors) {
+				auto &entries = (*anchors)[section];
+				const size_t index = (offset - writer.sections[section].first) / SCENE_CHUNK_BYTES;
+				if (entries.size() <= index) entries.resize(index + 1);
+				anchor = &entries[index];
+			}
+			auto chunk = record ? capture_record(writer.bytes.data() + offset, count, pool, records, anchor, allocated)
+				: compress_chunk(writer.bytes.data() + offset, count, pool, allocated);
 			if (!chunk) return false;
 			packet.chunks.push_back(std::move(chunk));
 			if (sections) (*sections)[std::string(category) + writer.sections[section].second] += allocated - before;
@@ -269,25 +383,50 @@ bool compress_packet(const scene_writer &writer, scene_packet &packet, scene_chu
 	return true;
 }
 
-std::shared_ptr<const scene_packet> capture_ram(const std::vector<uint8_t> &bytes,
-	cached_scene &cache, scene_chunks &pool, size_t &allocated)
+std::shared_ptr<const ram_packet> capture_ram(const std::vector<uint8_t> &bytes,
+	ram_capture_cache &cache, scene_chunks &pool, size_t &allocated)
 {
 	auto previous = cache.packet.lock();
 	if (previous && cache.bytes == bytes) return previous;
-	auto packet = std::make_shared<scene_packet>();
+	auto packet = std::make_shared<ram_packet>();
 	packet->raw_size = bytes.size();
 	constexpr size_t page_bytes = sizeof(scene_page);
-	packet->chunks.resize((bytes.size() + page_bytes - 1) / page_bytes);
-	allocated += sizeof(scene_packet) + 2 * sizeof(void *) +
-		packet->chunks.capacity() * sizeof(decltype(packet->chunks)::value_type);
-	for (size_t i = 0; i < packet->chunks.size(); ++i) {
+	constexpr unsigned max_anchor_updates = 32;
+	packet->pages.resize((bytes.size() + page_bytes - 1) / page_bytes);
+	allocated += sizeof(ram_packet) + 2 * sizeof(void *) +
+		packet->pages.capacity() * sizeof(decltype(packet->pages)::value_type);
+	if (cache.anchor_bytes.size() != bytes.size() || cache.anchors.size() != packet->pages.size()) {
+		cache.anchor_bytes.resize(bytes.size());
+		cache.anchors.assign(packet->pages.size(), {});
+	}
+	for (size_t i = 0; i < packet->pages.size(); ++i) {
 		const size_t offset = i * page_bytes, size = std::min(page_bytes, bytes.size() - offset);
 		if (previous && cache.bytes.size() == bytes.size() &&
 			!std::memcmp(bytes.data() + offset, cache.bytes.data() + offset, size))
-			packet->chunks[i] = previous->chunks[i];
+			packet->pages[i] = previous->pages[i];
 		else {
-			packet->chunks[i] = compress_chunk(bytes.data() + offset, size, pool, allocated);
-			if (!packet->chunks[i]) return {};
+			std::vector<uint8_t> full, delta;
+			if (!compress_bytes(bytes.data() + offset, size, full)) return {};
+			auto &anchor = cache.anchors[i];
+			if (anchor.chunk && anchor.updates < max_anchor_updates) {
+				scene_page xor_bytes;
+				for (size_t j = 0; j < size; ++j)
+					xor_bytes[j] = bytes[offset + j] ^ cache.anchor_bytes[offset + j];
+				if (!compress_bytes(xor_bytes.data(), size, delta)) return {};
+			}
+			auto page = std::make_shared<ram_page>();
+			allocated += sizeof(ram_page) + 2 * sizeof(void *);
+			if (!delta.empty() && delta.size() < full.size()) {
+				page->base = anchor.chunk;
+				page->delta = intern_chunk(size, delta, pool, allocated);
+				++anchor.updates;
+			} else {
+				page->base = intern_chunk(size, full, pool, allocated);
+				anchor.chunk = page->base;
+				anchor.updates = 0;
+				std::memcpy(cache.anchor_bytes.data() + offset, bytes.data() + offset, size);
+			}
+			packet->pages[i] = std::move(page);
 		}
 	}
 	cache.packet = packet;
@@ -295,31 +434,55 @@ std::shared_ptr<const scene_packet> capture_ram(const std::vector<uint8_t> &byte
 	return packet;
 }
 
-std::string decompress_packet(const scene_packet &packet, std::vector<uint8_t> &bytes,
-	const cached_scene *cache = nullptr)
+std::string decompress_ram(const ram_packet &packet, std::vector<uint8_t> &bytes, const cached_ram &cache)
+{
+	constexpr size_t page_bytes = sizeof(scene_page);
+	if (packet.pages.size() != (bytes.size() + page_bytes - 1) / page_bytes)
+		return "replay scene RAM packet is incomplete";
+	const auto previous = cache.packet.lock();
+	for (size_t i = 0; i < packet.pages.size(); ++i) {
+		const size_t offset = i * page_bytes, count = std::min(page_bytes, bytes.size() - offset);
+		const auto &page = packet.pages[i];
+		if (!page || !page->base || page->base->raw_size != count)
+			return "replay scene RAM decompression failed";
+		if (previous && previous->raw_size == packet.raw_size && i < previous->pages.size() &&
+			previous->pages[i] == page && cache.bytes.size() == bytes.size()) {
+			std::memcpy(bytes.data() + offset, cache.bytes.data() + offset, count);
+			continue;
+		}
+		uLongf size = count;
+		if (uncompress(bytes.data() + offset, &size, page->base->bytes.data(), page->base->bytes.size()) != Z_OK ||
+			size != count) return "replay scene RAM decompression failed";
+		if (page->delta) {
+			scene_page delta;
+			size = count;
+			if (page->delta->raw_size != count ||
+				uncompress(delta.data(), &size, page->delta->bytes.data(), page->delta->bytes.size()) != Z_OK ||
+				size != count) return "replay scene RAM decompression failed";
+			for (size_t j = 0; j < count; ++j) bytes[offset + j] ^= delta[j];
+		}
+	}
+	return {};
+}
+
+std::string decompress_packet(const scene_packet &packet, std::vector<uint8_t> &bytes)
 {
 	bytes.resize(packet.raw_size);
-	const auto previous = cache ? cache->packet.lock() : nullptr;
-	size_t offset = 0, previous_offset = 0;
+	size_t offset = 0;
 	for (size_t i = 0; i < packet.chunks.size(); ++i) {
 		const auto &chunk = packet.chunks[i];
-		uLongf size = chunk->raw_size;
+		const size_t size = chunk->raw_size;
 		if (!size || size > SCENE_CHUNK_BYTES || size > bytes.size() - offset)
 			return "replay scene decompression failed";
-		if (previous && previous->raw_size == packet.raw_size &&
-			i < previous->chunks.size() && previous_offset == offset && previous->chunks[i] == chunk &&
-			offset <= cache->bytes.size() && size <= cache->bytes.size() - offset) {
-			std::memcpy(bytes.data() + offset, cache->bytes.data() + offset, size);
-		} else if (uncompress(bytes.data() + offset, &size, chunk->bytes.data(), chunk->bytes.size()) != Z_OK ||
-			size != chunk->raw_size) return "replay scene decompression failed";
-		if (previous && i < previous->chunks.size()) previous_offset += previous->chunks[i]->raw_size;
+		if (!decompress_chunk(*chunk, bytes.data() + offset, size))
+			return "replay scene decompression failed";
 		offset += size;
 	}
 	return offset == bytes.size() ? std::string{} : "replay scene packet is incomplete";
 }
 
 std::shared_ptr<const scene_pages> capture_pages(const void *source, size_t bytes,
-	const std::shared_ptr<const scene_pages> &previous, size_t &allocated)
+	const std::shared_ptr<const scene_pages> &previous, scene_page_pool &pool, size_t &allocated)
 {
 	const auto *data = static_cast<const uint8_t *>(source);
 	std::shared_ptr<scene_pages> result;
@@ -331,10 +494,23 @@ std::shared_ptr<const scene_pages> capture_pages(const void *source, size_t byte
 				: std::make_shared<scene_pages>(bytes / sizeof(scene_page));
 			allocated += sizeof(scene_pages) + result->capacity() * sizeof(scene_pages::value_type);
 		}
-		auto copy = std::make_shared<scene_page>();
-		std::memcpy(copy->data(), page, sizeof(scene_page));
-		(*result)[i] = std::move(copy);
-		allocated += sizeof(scene_page) + 2 * sizeof(void *);
+		const uLong hash = crc32(0, page, sizeof(scene_page));
+		const auto [begin, end] = pool.equal_range(hash);
+		std::shared_ptr<const scene_page> match;
+		for (auto it = begin; it != end; ++it)
+			if (auto candidate = it->second.lock(); candidate &&
+				!std::memcmp(candidate->data(), page, sizeof(scene_page))) {
+				match = std::move(candidate);
+				break;
+			}
+		if (!match) {
+			auto copy = std::make_shared<scene_page>();
+			std::memcpy(copy->data(), page, sizeof(scene_page));
+			match = std::move(copy);
+			pool.emplace(hash, match);
+			allocated += sizeof(scene_page) + sizeof(scene_page_pool::value_type) + 6 * sizeof(void *);
+		}
+		(*result)[i] = std::move(match);
 	}
 	return result ? result : previous;
 }
@@ -354,7 +530,7 @@ struct model1::render_scene {
 	game::id title;
 	scene_packet presentation;
 	std::array<std::shared_ptr<const scene_packet>, 3> logic;
-	std::array<std::shared_ptr<const scene_packet>, 2> ram;
+	std::array<std::shared_ptr<const ram_packet>, 2> ram;
 	std::shared_ptr<scene_storage> storage;
 	size_t logic_records = 0;
 	std::shared_ptr<const scene_pages> polygons, textures, characters;
@@ -365,7 +541,7 @@ struct model1::replay_decode_cache {
 		std::weak_ptr<const scene_packet> packet;
 		std::shared_ptr<const logic_frame> frame;
 	};
-	std::array<cached_scene, 2> ram;
+	std::array<cached_ram, 2> ram;
 	std::array<logic_entry, 3> logic;
 };
 
@@ -448,24 +624,32 @@ std::string model1::capture_render_scene(std::shared_ptr<const render_scene> &pr
 	}
 	size_t before = allocated;
 	scene->polygons = capture_pages(m_poly_ram.get(), 0x400000 * sizeof(uint32_t),
-		previous ? previous->polygons : nullptr, allocated);
+		previous ? previous->polygons : nullptr, scene->storage->pages, allocated);
 	if (log) section_bytes["polygon-pages"] = allocated - before;
 	before = allocated;
 	scene->textures = capture_pages(m_tgp_ram.get(), 0xc0000 * sizeof(uint16_t),
-		previous ? previous->textures : nullptr, allocated);
+		previous ? previous->textures : nullptr, scene->storage->pages, allocated);
 	if (log) section_bytes["texture-pages"] = allocated - before;
 	before = allocated;
 	const auto tiles = m_tiles.save_memory();
 	scene->characters = capture_pages(tiles.chars.data(), tiles.chars.size() * sizeof(uint16_t),
-		previous ? previous->characters : nullptr, allocated);
+		previous ? previous->characters : nullptr, scene->storage->pages, allocated);
 	if (log) section_bytes["character-pages"] = allocated - before;
 	scene_writer writer;
 	archive_render_scene(writer);
-	if (!compress_packet(writer, scene->presentation, scene->storage->chunks, allocated, sections, "presentation-"))
+	if (!compress_packet(writer, scene->presentation, scene->storage->chunks, scene->storage->records,
+		&scene->storage->anchors, allocated, sections, "presentation-"))
 		return "replay scene compression failed";
 	std::array<cached_scene, 3> cache;
 	size_t cache_bytes = 0;
-	for (const auto &entry : scene->storage->ram) cache_bytes += entry.bytes.capacity();
+	for (const auto &entry : scene->storage->ram)
+		cache_bytes += entry.bytes.capacity() + entry.anchor_bytes.capacity() +
+			entry.anchors.capacity() * sizeof(ram_capture_cache::anchor);
+	cache_bytes += scene->storage->anchors.capacity() * sizeof(scene_anchors::value_type);
+	for (const auto &entries : scene->storage->anchors) {
+		cache_bytes += entries.capacity() * sizeof(scene_anchor);
+		for (const auto &entry : entries) cache_bytes += entry.bytes.capacity();
+	}
 	for (size_t i = 0; i < scene->logic.size(); ++i) {
 		scene_writer logic_writer;
 		scene_logic(logic_writer, i < 2 ? m_logic[i] : m_logic_prev);
@@ -481,7 +665,8 @@ std::string model1::capture_render_scene(std::shared_ptr<const render_scene> &pr
 			auto packet = std::make_shared<scene_packet>();
 			allocated += sizeof(scene_packet) + 2 * sizeof(void *);
 			if (log) section_bytes["3d-packets"] += sizeof(scene_packet) + 2 * sizeof(void *);
-			if (!compress_packet(logic_writer, *packet, scene->storage->chunks, allocated, sections, "3d-"))
+			if (!compress_packet(logic_writer, *packet, scene->storage->chunks, scene->storage->records,
+				nullptr, allocated, sections, "3d-"))
 				return "replay scene compression failed";
 			scene->logic[i] = std::move(packet);
 			++scene->storage->logic_records;
@@ -520,7 +705,7 @@ std::string model1::load_render_scene(const render_scene &scene)
 		if (!scene.ram[i]) return "replay scene RAM is unavailable";
 		auto &ram = i ? m_ram_b : m_ram_a;
 		if (scene.ram[i]->raw_size != ram.size()) return "replay scene RAM size differs";
-		if (auto error = decompress_packet(*scene.ram[i], ram, &cache.ram[i]); !error.empty()) return error;
+		if (auto error = decompress_ram(*scene.ram[i], ram, cache.ram[i]); !error.empty()) return error;
 		cache.ram[i].packet = scene.ram[i];
 		cache.ram[i].bytes = ram;
 	}
