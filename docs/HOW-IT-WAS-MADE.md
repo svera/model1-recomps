@@ -259,13 +259,13 @@ of 9.991/12.449 and 10.025/12.835 ms before this change, versus 8.242/10.140
 and 8.138/10.361 ms after. These short runs include CPU work and exclude desktop
 presentation; the result is scene- and hardware-dependent.
 
-In the desktop game, set **Display > Quality > Ray tracing** to Half or
-Full to enable shadows, reflections and tunnel lighting (Off by default). The setting is saved and shared between local
-cabinets. It uses the GPU when the selected 3D renderer supports it. The environment variables
+In the desktop game, **Display > Quality > Ray-traced shadows** and **Ray-traced
+reflections** independently select Off, Half or Full. Both are needed for tunnel
+lighting. Settings are saved and shared between local cabinets. They use the GPU
+when the selected 3D renderer supports it. The environment variables
 `M1_RT_SHADOWS=1` and `M1_RT_GPU=1` remain available for headless tools; a saved
 desktop setting takes precedence.
-Older settings migrate to Off if both effects were off; otherwise both are enabled,
-using Half if either previously enabled effect used Half, and Full otherwise.
+Older combined ray-tracing settings migrate to both controls.
 
 Half reuses one
 shadow sample within a 2x2 pixel block of a single visible polygon, tracing
@@ -309,7 +309,7 @@ run here; appearance and performance are not established for every scene or plat
 
 ## Virtua Racing ray-traced reflections
 
-Reflections use the shared **Display > Quality > Ray tracing** setting.
+Reflections use the **Display > Quality > Ray-traced reflections** setting.
 In headless Virtua Racing tools, use `M1_RT_REFLECTIONS=1`;
 `M1_RT_GPU=1` selects GPU tracing, otherwise the CPU is used. A saved desktop
 setting takes precedence. If the selected GPU backend cannot trace, the CPU fallback

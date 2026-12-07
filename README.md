@@ -156,9 +156,10 @@ On Android, the on-screen stick acts as the replay D-pad, **SHIFT+** pauses,
 
 ### Game-specific settings
 
-- **Display > Quality > Ray tracing:** experimental shadows, reflections and tunnel
-  lighting. Off by default; choose Half for better performance or Full for more
-  detail. Requires a fast system.
+- **Display > Quality > Ray-traced shadows / Ray-traced reflections:** independently
+  control experimental shadows and water and car-paint reflections. Medium tunnel
+  lighting requires both. Off by default; choose Half for better performance or Full
+  for more detail. CPU fallback can be very slow.
 - **Display > Quality > Rival cars:** choose the original Arcade models or more
   detailed Player models. Player models may reduce performance.
 - **Controls > Player 1 > Analog axes > Steering curve:** Standard smooths steering
