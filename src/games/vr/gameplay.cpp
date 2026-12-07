@@ -803,8 +803,10 @@ gameplay_callbacks create_gameplay(model1 &machine)
 			machine.cpu().pc() == 0xff8500 && machine.read32(machine.cpu().reg(31)) == 0xfefb46;
 	};
 	callbacks.replay_camera_target = [&machine](uint32_t owner) {
-		return owner == machine.read32(0x501320) && machine.cpu().pc() == 0xff8500 &&
-			machine.read32(machine.cpu().reg(31)) == 0xfefb46;
+		if (owner != machine.read32(0x501320) || machine.cpu().pc() != 0xff8500) return false;
+		const uint32_t caller = machine.read32(machine.cpu().reg(31));
+		// Linked cars use the arcade car draw routine rather than the standalone driver.
+		return caller == 0xfefb46 || (machine.link() && caller == 0xfead29);
 	};
 	callbacks.replay_camera_rigs = [&machine] { return replay_camera_rigs(machine); };
 	callbacks.replay_sky = [state] { return state->replay_sky; };

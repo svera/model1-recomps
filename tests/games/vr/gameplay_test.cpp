@@ -83,10 +83,16 @@ static void rear_camera_pivot()
 		machine.write8(0x501d02, camera);
 		machine.write32(0x500100, 0xfefb46);
 		assert(callbacks.rear_view_pivot(0x400d00) == (camera != 1));
+		assert(callbacks.replay_camera_target(0x400d00));
 		assert(!callbacks.rear_view_pivot(0x400f80));
 		machine.write32(0x500100, 0xfead29);
 		assert(!callbacks.rear_view_pivot(0x400d00));
+		assert(!callbacks.replay_camera_target(0x400d00));
 	}
+	machine.enable_link({});
+	assert(callbacks.replay_camera_target(0x400d00));
+	assert(!callbacks.replay_camera_target(0x400f80));
+	assert(!callbacks.rear_view_pivot(0x400d00));
 }
 
 static void replay_cockpit_parts()

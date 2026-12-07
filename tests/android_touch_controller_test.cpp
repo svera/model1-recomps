@@ -1,5 +1,6 @@
 #include "../tools/android/app/src/main/cpp/touch_controller.h"
 #include "../src/games/vr/controls.h"
+#include "../src/games/vr/replay_controls.h"
 
 #include <SDL3/SDL.h>
 #include <cassert>

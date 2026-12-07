@@ -5,6 +5,7 @@
 #include "controls.h"
 #include "local_cabinet_link.h"
 #include "menu.h"
+#include "replay_session.h"
 #include "../machine/model1.h"
 #include "../machine/model1_romset.h"
 #include "../../third_party/arcade-lan/include/arcade_lan.h"
@@ -17,8 +18,6 @@
 #include <vector>
 
 using settings_map = std::map<std::string, std::string>;
-
-namespace race_replay { class race_recording; }
 
 struct local_multiplayer_info
 {
@@ -127,23 +126,10 @@ public:
 	// Before each game frame
 	virtual void before_frame() {}
 	virtual void after_frame() {}
-	virtual void begin_race_record_frame() {}
+	virtual replay_support *replay() { return nullptr; }
 	// Restore a game-owned in-memory snapshot to restart the active race, if supported.
 	virtual bool supports_quick_restart_race() const { return false; }
 	virtual bool quick_restart_race() { return false; }
-	virtual std::shared_ptr<const race_replay::race_recording> race_recording(bool) const { return {}; }
-	virtual void freeze_race_recording() {}
-	virtual void resume_race_recording() {}
-	virtual bool restore_race_recording(model1 &) const { return false; }
-	virtual bool initialize_replay_camera(model1 &) const { return false; }
-	virtual bool cycle_replay_camera(model1 &) const { return false; }
-	virtual bool cycle_replay_target(model1 &, int) const { return false; }
-	// Switches between the game screen views and the LIVE monitor cameras, restoring each side's last view.
-	virtual bool toggle_replay_live_camera(model1 &) const { return false; }
-	// The V.R. button: the next game screen view, or the other LIVE monitor camera.
-	virtual bool cycle_replay_vr_view(model1 &) const { return false; }
-	virtual std::string replay_target_label(model1 &) const { return {}; }
-	virtual const std::string &race_recording_error() const { static const std::string empty; return empty; }
 	virtual bool hide_frame() const { return false; }
 	// Whether a queued local multiplayer join can safely restart into linked play.
 	virtual bool can_join_local_cabinet() const { return false; }

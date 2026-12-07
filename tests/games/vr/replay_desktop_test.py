@@ -40,14 +40,14 @@ def run_session(events, bootstrap="10:resize,20:1,30:tab,300:1,600:up-tab"):
 
 
 samples, live, log = run_session(
-    "3500:f8,3700:status,"
+    "3500:p,3600:home,3700:status,"
     "35000:status,37000:status,37100:pageup,37500:status,"
-    "37600:space,42000:status,42100:f8,42500:status,43000:close")
+    "37600:home,42000:status,42100:p,42500:status,43000:close")
 assert len(samples) == 5, log
-for position, paused, length in samples[1:3] + samples[4:5]:
+for position, paused, length in samples[1:4]:
     assert length > 0 and position == length and paused == 1, log
-position, paused, length = samples[3]
-assert position < length and paused == 1, log
+position, paused, length = samples[4]
+assert 0 < position < length and paused == 0, log
 assert len(live) == 6 and live[0][0] == "14", log
 assert all(frame == live[0][1] for _, frame in live[:5]), log
 assert live[-1][1] > live[0][1], log
@@ -56,14 +56,16 @@ samples, live, log = run_session(
     "3500:p,6500:status,"
     "6600:menu1,6800:escape,7200:menu1,7300:escape,7500:status,"
     "8100:pageup,11500:status,11600:space,15500:status,15600:p,16000:status,"
-    "16200:escape,20500:status,20510:menu1,20600:return,21000:status,"
+    "16200:p,20500:status,20510:menu1,20600:return,21000:status,"
     "21200:escape,21300:escape,21400:return,22000:status,22500:close",
     bootstrap="10:resize,15:testpads,20:1,30:tab,300:1,600:up-tab")
 assert len(samples) == 5 and len(live) == 8, log
-for position, paused, length in samples[:2] + samples[3:]:
+for position, paused, length in samples[:2] + samples[4:]:
     assert length > 0 and position == length and paused == 1, log
 position, paused, length = samples[2]
-assert position == length - int(16000000 / (656 * 424)) and paused == 1, log
+assert position == length and paused == 1, log
+position, paused, length = samples[3]
+assert 0 < position < length and paused == 0, log
 assert all(frame == live[0][1] for _, frame in live[:4]), log
 assert live[4][1] > live[3][1], log
 assert samples[4][2] > samples[3][2], log
@@ -76,7 +78,7 @@ assert not samples and len(live) == 3, log
 assert live[1][1] > live[0][1] and live[2][1] > live[1][1], log
 
 samples, live, log = run_session(
-    "3500:escape,6000:status,6100:left,7100:status,10100:status,10200:space,11000:status,"
+    "3500:p,6000:status,6100:left,7100:status,10100:status,10200:space,11000:status,"
     "11100:down,11200:down,11300:down,11400:status,"
     "11500:up,11600:up,11700:up,11800:up,11900:up,12000:status,"
     "12100:left,12200:left,13000:status,13100:right,14500:status,"
@@ -89,22 +91,23 @@ timed = [(int(position), float(speed), int(paused), int(elapsed)) for position, 
 expected = (timed[2][3] - timed[1][3]) * (16000000 / (656 * 424)) / 1000
 assert 0.7 * expected <= timed[1][0] - timed[2][0] <= 1.3 * expected, log
 assert samples[3][1] == 1 and timed[4][1] == 0.25 and timed[5][1] == 4, log
-assert samples[6][0] == 0 and samples[6][1] == 1, log
+assert 0 < samples[6][0] < samples[5][0] and samples[6][1] == 0, log
 assert 0 < samples[7][0] < samples[7][2] and samples[7][1] == 0, log
 assert samples[8][0] == samples[8][2] and samples[8][1] == 1, log
 assert all(frame == live[0][1] for _, frame in live[:9]), log
 assert live[-1][1] > live[-2][1], log
 
 samples, live, log = run_session(
-    "3500:escape,6000:status,6100:dpadleft,8500:status,8600:dpadleft,9500:status,"
+    "3500:p,6000:status,6100:dpadleft,8500:status,8600:dpadleft,9500:status,"
     "9600:dpadright,11000:status,11100:dpadright,12500:status,"
-    "12600:dpaddown,12700:dpaddown,12800:status,12900:dpadup,13000:status,13500:close",
+    "12600:replayslower,12700:replayslower,12800:status,12900:replayfaster,13000:status,13500:close",
     bootstrap="10:resize,15:testpads,20:1,30:tab,300:1,600:up-tab")
 assert len(samples) == 7, log
 assert samples[1][0] < samples[0][0] and samples[1][1] == 0, log
-assert samples[2][0] == 0 and samples[2][1] == 1, log
+assert 0 < samples[2][0] < samples[1][0] and samples[2][1] == 0, log
 assert 0 < samples[3][0] < samples[3][2] and samples[3][1] == 0, log
-assert samples[4][0] == samples[4][2] and samples[4][1] == 1, log
+assert samples[3][0] < samples[4][0] <= samples[4][2], log
+assert samples[4][1] == int(samples[4][0] == samples[4][2]), log
 assert "speed=0.25" in log and "speed=0.50" in log, log
 assert all(frame == live[0][1] for _, frame in live), log
 
@@ -120,7 +123,7 @@ for first, last, speed in [(timed[0], timed[1], 0.25), (timed[2], timed[3], 4)]:
     assert 0.65 * expected <= first[0] - last[0] <= 1.35 * expected, log
 assert all(frame == live[0][1] for _, frame in live), log
 
-quality_down = ",".join(f"{6600 + 100 * i}:down" for i in range(5 + (os.name == "nt")))
+quality_down = ",".join(f"{6600 + 100 * i}:down" for i in range(6 + (os.name == "nt")))
 samples, live, log = run_session(
     "3500:p,6000:status,6100:escape,6200:down,6300:return,6400:down,6500:return,"
     f"{quality_down},7300:right,11000:status,11100:right,15000:status,"
@@ -133,8 +136,8 @@ assert [entry[:4] for entry in settings] == [
     ("1", "1", "0", "0"), ("0", "0", "0", "0")], log
 assert len(samples) == 4 and all(frame == live[0][1] for _, frame in live), log
 
-print("Instant replay: holds at end, seeks and plays again; live race resumes only on explicit exit")
-print("Pause replay: latest frame, seek/play and settings with live race frozen; P and menu Resume return live")
+print("Instant replay: holds at end, ignores Page Up and plays again after restart; explicit exit resumes live")
+print("Pause replay: latest frame, playback and settings with live race frozen; P and menu Resume return live")
 print("Pause without recording: normal pause/resume and settings Resume preserved")
-print("Replay: cursor keys and d-pad rewind, forward, jump to ends and select 0.25x-4x speed")
+print("Replay: cursor keys and d-pad keep playback direction; keyboard and bumpers select 0.25x-4x speed")
 print("Replay: ray-tracing quality changes apply while paused in settings")

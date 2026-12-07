@@ -19,7 +19,7 @@ final class TouchControls extends View {
     private static final int BACK = 4, START = 6, DPAD_UP = 11, DPAD_DOWN = 12;
     private static final int DPAD_LEFT = 13, DPAD_RIGHT = 14;
     private static final int STICK = -1, THROTTLE = -2, LEFT_TRIGGER = -3;
-    private static final int RIGHT_TRIGGER = -4, REPLAY = -5;
+    private static final int RIGHT_TRIGGER = -4;
     private static final String GAME = BuildConfig.GAME_ARCHIVE;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -141,10 +141,6 @@ final class TouchControls extends View {
         add("START", START, centre - utilityOffset, top + h * 0.09f, utilityRadius);
         if (!pcMode) add("COIN", DPAD_UP, centre, top + h * 0.09f, utilityRadius);
         add("MENU", BACK, centre + utilityOffset, top + h * 0.09f, utilityRadius);
-        if (GAME.equals("vr.zip")) {
-            float controlY = top + h * 0.20f;
-            if (!replay) add("REPLAY", REPLAY, centre, controlY, utilityRadius);
-        }
         add("VIEW", NORTH, right - h * 0.12f, top + h * 0.30f, r);
 
         if (GAME.equals("vr.zip")) {
@@ -272,7 +268,6 @@ final class TouchControls extends View {
                 if (c.action >= 0) buttons |= 1 << c.action;
                 else if (c.action == LEFT_TRIGGER) lt = 1;
                 else if (c.action == RIGHT_TRIGGER) rt = 1;
-                else if (c.action == REPLAY) buttons |= 1 << 15;
             }
         }
         nativeSetState(active, buttons, lx, ly, 0, ry, lt, rt, GAME.equals("vr.zip") && !replay);

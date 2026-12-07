@@ -6,6 +6,7 @@
 #include "gameplay.h"
 #include "link.h"
 #include "romset.h"
+#include "replay.h"
 #include "../../machine/linked_pair.h"
 #include <optional>
 #include <charconv>
@@ -52,9 +53,21 @@ private:
 	std::array<model1 *, 5> machines{};
 };
 
-class host final : public game_host
+class host final : public game_host, public replay_support
 {
 public:
+	replay_support *replay() override { return this; }
+	bool replay_enabled() const override { return ctx && ctx->race_replay_enabled; }
+	bool instant_replay_available() const override { return ctx && ctx->machine.work_ram()[0x1138] == 0x14; }
+	bool replay_available() const override
+	{
+		const auto recording = race_recording(!instant_replay_available());
+		return recording && !recording->frames.empty();
+	}
+	std::unique_ptr<replay_session> create_replay_session(model1 &machine) override
+	{
+		return game::vr::make_replay_session(machine, *this);
+	}
 	const romset::definition &romset() const override { return ROMSET; }
 	const control_profile &controls() const override { return CONTROLS; }
 	const local_multiplayer_info *local_multiplayer() const override
@@ -621,12 +634,6 @@ private:
 	}
 
 	const std::string &race_recording_error() const override { return recording_error; }
-	bool initialize_replay_camera(model1 &machine) const override { return game::vr::initialize_replay_camera(machine); }
-	bool cycle_replay_camera(model1 &machine) const override { return game::vr::cycle_replay_camera(machine); }
-	bool cycle_replay_target(model1 &machine, int direction) const override { return game::vr::cycle_replay_target(machine, direction); }
-	bool toggle_replay_live_camera(model1 &machine) const override { return game::vr::toggle_replay_live_camera(machine); }
-	bool cycle_replay_vr_view(model1 &machine) const override { return game::vr::cycle_replay_vr_view(machine); }
-	std::string replay_target_label(model1 &machine) const override { return game::vr::replay_target_label(machine); }
 
 	menu_steering menu_wheel;
 	std::optional<uint64_t> steering_frame;

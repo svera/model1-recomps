@@ -26,6 +26,47 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         assert result.returncode == 0, result.stderr
         return result.stderr
 
+    removed_shortcuts = run(
+        "10:fourpads,20:tap1,100:tab,1500:f8,1502:status,"
+        "1504:share,1506:status,1508:tap1,1510:status,"
+        "1512:f8,1514:status,1516:share,1518:status,1520:p,1522:status,1524:close",
+        frames=20000)
+    live_states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", removed_shortcuts)
+    replay_states = re.findall(r"two cabinets: replay player=1 .*paused=(\d+)", removed_shortcuts)
+    assert len(live_states) == 6 and replay_states == ["1"] * 3, removed_shortcuts
+    assert int(live_states[1][0]) > int(live_states[0][0]), removed_shortcuts
+    assert live_states[2][0] == live_states[3][0] == live_states[4][0], removed_shortcuts
+    assert int(live_states[5][0]) > int(live_states[4][0]), removed_shortcuts
+    print("VR replay entry: F8 and Share do nothing; Start pauses into replay and P exits")
+
+    for players in (1, 2):
+        bootstrap = "10:fourpads,20:tap1,100:tab" if players == 1 else "10:fourpads,20:tap1,100:tap2,300:tab"
+        completed_replay = run(
+            bootstrap + ",2500:escape,2502:status,2504:down,2506:return,2508:status,"
+            "2510:f8,2512:share,2514:status,2516:escape,2518:return,2520:status,"
+            "2522:escape,2524:down,2526:return,2528:status,2530:p,2532:status,2534:close",
+            frames=100000)
+        states = [
+            tuple(map(int, row)) for row in re.findall(
+                r"two cabinets: replay player=1 position=(\d+) .*paused=(\d+) .*length=(\d+)",
+                completed_replay)
+        ]
+        live_states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", completed_replay)
+        assert len(states) == 3 and len(live_states) == 6, completed_replay
+        assert all(paused == 0 and length > 60 for _, paused, length in states), completed_replay
+        assert states[0][0] < 60 and states[2][0] < 60, completed_replay
+        assert states[1][0] >= states[0][0] and states[0][2] == states[1][2] == states[2][2], completed_replay
+        if players == 1:
+            assert live_states[1][0] == live_states[2][0], completed_replay
+        else:
+            assert int(live_states[2][0]) > int(live_states[1][0]), completed_replay
+            assert len(re.findall(r"two cabinets: replay player=2 ", completed_replay)) == 3, completed_replay
+        assert int(live_states[3][0]) > int(live_states[2][0]), completed_replay
+        assert int(live_states[5][0]) > int(live_states[4][0]), completed_replay
+    print("VR Watch replay: completed solo/multiplayer recordings start at the beginning; Resume/P exit; other players keep running")
+    if sys.argv[5:] == ["--replay-entry"]:
+        sys.exit(0)
+
     replay_controls = run(
         "10:fourpads,20:tap1,100:tab,1500:tap1,1502:status,"
         "1504:menu1,1506:status,1508:escape,1510:status,"
@@ -69,7 +110,9 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
     def replay_actions(controller, camera_key="c"):
         actions = [
             ("end-step", ["right"], ["dpadright"]),
-            ("seek", ["pageup"], ["pageup"]),
+            ("unused-pageup", ["pageup"], ["pageup"]),
+            ("restart", ["home", "space"], ["replayrestart", "replaypause"]),
+            ("unused-pagedown", ["pagedown"], ["pagedown"]),
             ("step", ["right"], ["dpadright"]),
             ("step", ["right"], ["dpadright"]),
             ("restart", ["home", "space"], ["replayrestart", "replaypause"]),
@@ -116,10 +159,7 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         next_view = {0: 3, 3: 2, 2: 1, 1: 0, 4: 5, 5: 4}
         normalized = []
         for (action, _, _), state in zip(actions, states[1:]):
-            if action == "seek":
-                assert 0 <= int(state["position"]) < position, (action, state, output)
-                position = int(state["position"])
-            elif action == "step":
+            if action == "step":
                 position += 1
             elif action == "restart":
                 position, paused = 0, "1"
@@ -154,8 +194,8 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
     keyboard_actions = replay_actions(False)
     assert keyboard_actions == replay_actions(True)
     (data / "settings.ini").write_text(
-        "renderer_3d = 0\np1_key_camera = F7\n", encoding="utf-8")
-    assert keyboard_actions == replay_actions(False, "f7")
+        "renderer_3d = 0\np1_key_camera = F8\n", encoding="utf-8")
+    assert keyboard_actions == replay_actions(False, "f8")
     (data / "settings.ini").write_text("renderer_3d = 0\n", encoding="utf-8")
     print("VR replay keyboard/controller parity: frame steps, speed, restart, pause, camera groups, "
           "remapped Camera key and menu isolation; live race remains frozen until replay ends")

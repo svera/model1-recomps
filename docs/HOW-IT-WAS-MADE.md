@@ -2568,6 +2568,34 @@ These are nonvisual checks; the controller shortcut has not been tested on an An
 
 ## VR's scene replay and long-race profiling
 
+Replay is a VR-only host feature. The shared `game_host` exposes one optional
+`replay_support` capability; other games do not implement replay methods. VR's host
+owns recording policy and checkpoints, while `src/games/vr/replay.cpp` owns the
+isolated viewer, playback clock, pause/seek/restart state, camera actions and
+freeze/resume lifecycle. Both desktop host loops use that same session through
+`src/host/replay_session.h`, retaining their own window, audio, input-edge detection
+and picture scheduling. Replay input mappings live in `src/games/vr/replay_controls.h`,
+not the shared gameplay bindings. The session implementation is linked only into
+VR hosts and their tests, including the Android VR host.
+
+General input replay and Model 1 scene capture, interpolation and renderer settings
+remain shared mechanisms. Production viewing uses scene playback with unconditional
+frame/RAM verification and no simulation CPU calls; verified simulation replay stays
+available for the deterministic regressions. The ROM-backed local-host test also
+exercises the session's pause, rewind, speed, restart, frame step, end and recording
+resumption while checking unchanged live RAM.
+
+Solo replay entry uses the normal pause controls: P or Start, including Android's
+touch Start. Completed recordings are opened through the root menu's Watch replay
+action and begin at the first recorded scene. The menu action is available only
+when all local players have completed recordings; it keeps other players running
+in multiplayer. F8 and the controller Share button are not replay shortcuts.
+Page Up and Page Down have no dedicated replay action; timeline seeking, Home
+restart and paused frame stepping remain available.
+Linked recordings recognize the arcade car anchor submitted from FEAD29 as well
+as the standalone driver anchor from FEFB46; the linked anchor is not a rear-view
+pivot. Without it, the linked countdown never became ready for recording.
+
 Replay presentation now records renderable scenes instead of reconstructing the
 simulation for each seek. Scenes retain display lists, dynamic geometry, materials,
 lights, tiles and interpolation history. Unchanged 4 KiB memory pages and compressed

@@ -2,6 +2,7 @@
 #include "../../../src/games/vr/profile.h"
 #include "../../../src/games/vr/controls.h"
 #include "../../../src/games/vr/gameplay.h"
+#include "../../../src/games/vr/replay_controls.h"
 #include "../../../src/games/vr/link.h"
 #include "../../../src/host/race_replay.h"
 #include "../../../src/games/script.h"
@@ -1122,7 +1123,7 @@ static void replay_boats_with_roms(const char *dir, const char *pictures)
 		return std::string("unexpected reconstruction");
 	}, {}, race_replay::race_player::mode::scenes);
 	assert(player.start(player.length()).empty());
-	assert(host->initialize_replay_camera(replay));
+	assert(game::vr::initialize_replay_camera(replay));
 	auto selected = *replay.replay_camera_override();
 	selected.owner = replay.read32(0x501320);
 	assert(replay.set_replay_camera(selected));
@@ -1306,7 +1307,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 	replay.set_smooth(true);
 	for (int view = 0; view < 4; ++view) {
 		assert(replay.load_render_scene(*camera_scenes[view]).empty());
-		assert(host->initialize_replay_camera(replay));
+		assert(game::vr::initialize_replay_camera(replay));
 		const auto hash = input_replay::ram_hash(replay);
 		const double frame = double(replay.frame_number()) - 1;
 		race_replay::playback_clock clock(60);
@@ -1356,7 +1357,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 				};
 				draw();
 				picture("live");
-				for (int i = 0; i < game::replay_camera_rig::VIEW_COUNT; ++i) assert(host->cycle_replay_camera(replay));
+				for (int i = 0; i < game::replay_camera_rig::VIEW_COUNT; ++i) assert(game::vr::cycle_replay_camera(replay));
 				assert(replay.replay_camera_override()->view == view);
 				const auto hash = input_replay::ram_hash(replay);
 				draw();
@@ -1385,7 +1386,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 			if (pass && index % 240 == 0) {
 				const auto ram = input_replay::ram_hash(replay);
 				const auto inputs = input_replay::capture(replay);
-				assert(host->cycle_replay_camera(replay));
+				assert(game::vr::cycle_replay_camera(replay));
 				assert(input_replay::ram_hash(replay) == ram);
 				assert(input_replay::capture(replay).pressed == inputs.pressed);
 			}
@@ -1443,7 +1444,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 		assert(scenes.start(1800).empty() && !scenes.seeking());
 		assert(replay.set_replay_camera(std::nullopt));
 		const auto entry_hash = input_replay::ram_hash(replay);
-		assert(host->initialize_replay_camera(replay));
+		assert(game::vr::initialize_replay_camera(replay));
 		assert(input_replay::ram_hash(replay) == entry_hash);
 		const auto selected = replay.replay_camera_override()->view;
 		assert(selected == (replay.read8(0x501d02) & 3));
@@ -1552,18 +1553,18 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 			const auto camera_before = replay.replay_camera_override();
 			const auto hash = input_replay::ram_hash(replay);
 			auto view = [&] { return replay.replay_camera_override()->view; };
-			assert(host->initialize_replay_camera(replay));
+			assert(game::vr::initialize_replay_camera(replay));
 			const int initial = view();
 			assert(initial >= 0 && initial < 4);
-			assert(host->toggle_replay_live_camera(replay) && view() == 5);
-			assert(host->cycle_replay_vr_view(replay) && view() == 4);
-			assert(host->toggle_replay_live_camera(replay) && view() == initial);
-			assert(host->toggle_replay_live_camera(replay) && view() == 4);
-			assert(host->toggle_replay_live_camera(replay) && view() == initial);
+			assert(game::vr::toggle_replay_live_camera(replay) && view() == 5);
+			assert(game::vr::cycle_replay_vr_view(replay) && view() == 4);
+			assert(game::vr::toggle_replay_live_camera(replay) && view() == initial);
+			assert(game::vr::toggle_replay_live_camera(replay) && view() == 4);
+			assert(game::vr::toggle_replay_live_camera(replay) && view() == initial);
 			constexpr int next_game_view[]{3, 0, 1, 2};
 			for (int i = 0, expected = initial; i < 4; i++) {
 				expected = next_game_view[expected];
-				assert(host->cycle_replay_vr_view(replay) && view() == expected);
+				assert(game::vr::cycle_replay_vr_view(replay) && view() == expected);
 				assert(replay.replay_camera_override()->cockpit == (expected == 1));
 			}
 			assert(view() == initial && input_replay::ram_hash(replay) == hash);
@@ -1577,11 +1578,11 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 		printf("VR replay spectator coverage: %zu captured targets / %zu active cars (%s)\n",
 			targets.size(), active_cars, native ? "native" : "interpreter");
 		assert(targets.size() == active_cars && targets.size() == 16);
-		assert(!host->cycle_replay_target(live, 1) && input_replay::ram_hash(live) == live_hash);
+		assert(!game::vr::cycle_replay_target(live, 1) && input_replay::ram_hash(live) == live_hash);
 		for (int view = 0; view < game::replay_camera_rig::VIEW_COUNT && !replay.replay_camera_override()->cockpit; ++view)
-			assert(host->cycle_replay_camera(replay));
+			assert(game::vr::cycle_replay_camera(replay));
 		assert(replay.replay_camera_override()->cockpit);
-		assert(host->cycle_replay_target(replay, 1));
+		assert(game::vr::cycle_replay_target(replay, 1));
 		assert(replay.replay_camera_override()->view == 0 && !replay.replay_camera_override()->cockpit);
 		const uint32_t followed = replay.replay_camera_override()->owner;
 		assert(followed && followed != replay.read32(0x501320));
@@ -1795,17 +1796,17 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 						const auto selected = replay.replay_camera_override();
 						const auto baseline = model1_video_test::capture_replay_geometry(replay, now);
 						picture("before");
-						assert(host->cycle_replay_target(replay, 1));
+						assert(game::vr::cycle_replay_target(replay, 1));
 						model1_video_test::capture_replay_geometry(replay, now);
 						picture("other");
-						assert(host->cycle_replay_target(replay, -1));
+						assert(game::vr::cycle_replay_target(replay, -1));
 						const auto returned = model1_video_test::capture_replay_geometry(replay, now);
 						picture("returned");
 						assert(replay.replay_camera_override()->owner == selected->owner);
 						assert(replay.replay_camera_override()->view == view);
 						assert(returned == baseline);
 						assert(input_replay::ram_hash(replay) == hash && cpu_calls == 0);
-						assert(host->cycle_replay_target(replay, 1));
+						assert(game::vr::cycle_replay_target(replay, 1));
 						const auto direct = model1_video_test::capture_replay_geometry(replay, now);
 						const auto fresh = replay.replay_camera_override();
 						assert(replay.set_replay_camera(std::nullopt));
@@ -2101,7 +2102,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 				assert(scenes.seek(position).empty());
 				assert(replay.replay_camera_override()->owner == followed);
 				for (int view = 0; view < game::replay_camera_rig::VIEW_COUNT - 1; ++view) {
-					assert(host->cycle_replay_camera(replay));
+					assert(game::vr::cycle_replay_camera(replay));
 					assert(!replay.replay_camera_override()->cockpit);
 					const auto hash = input_replay::ram_hash(replay);
 					if (smooth) replay.render_smooth(double(replay.frame_number()) - 1);
@@ -2111,15 +2112,15 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 			}
 		}
 		for (size_t target = 1; target < targets.size(); ++target)
-			assert(host->cycle_replay_target(replay, 1));
+			assert(game::vr::cycle_replay_target(replay, 1));
 		assert(replay.replay_camera_override()->owner == 0);
 		bool player_cockpit = false;
 		for (int view = 0; view < game::replay_camera_rig::VIEW_COUNT; ++view) {
-			assert(host->cycle_replay_camera(replay));
+			assert(game::vr::cycle_replay_camera(replay));
 			player_cockpit |= replay.replay_camera_override()->cockpit;
 		}
 		assert(player_cockpit);
-		assert(host->cycle_replay_target(replay, -1));
+		assert(game::vr::cycle_replay_target(replay, -1));
 		assert(replay.replay_camera_override()->owner == targets.back());
 		game::vr::set_player_model_rivals(live, true);
 		assert(replay.sync_replay_render_settings(live));
@@ -2135,7 +2136,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 				bool rival_cockpit = false;
 				const auto hash = input_replay::ram_hash(replay);
 				for (int view = 0; view < game::replay_camera_rig::VIEW_COUNT; ++view) {
-					assert(host->cycle_replay_camera(replay));
+					assert(game::vr::cycle_replay_camera(replay));
 					rival_cockpit |= replay.replay_camera_override()->cockpit;
 					assert(replay.replay_camera_override()->owner == targets.back());
 					if (smooth) replay.render_smooth(double(replay.frame_number()) - 1);
@@ -2207,18 +2208,18 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 		printf("VR replay sky: player/rival, cockpit/external/rear, 1x/2x, 4:3/wide panorama commands passed (%s)\n",
 			native ? "native" : "interpreter");
 		for (int view = 0; view < game::replay_camera_rig::VIEW_COUNT && !replay.replay_camera_override()->cockpit; ++view)
-			assert(host->cycle_replay_camera(replay));
+			assert(game::vr::cycle_replay_camera(replay));
 		assert(replay.replay_camera_override()->cockpit);
-		assert(host->cycle_replay_target(replay, 1));
+		assert(game::vr::cycle_replay_target(replay, 1));
 		assert(!replay.replay_camera_override()->owner && replay.replay_camera_override()->cockpit);
-		assert(host->cycle_replay_target(replay, 1));
+		assert(game::vr::cycle_replay_target(replay, 1));
 		assert(replay.replay_camera_override()->owner == targets[1] && replay.replay_camera_override()->cockpit);
 		game::vr::set_player_model_rivals(live, false);
 		assert(replay.sync_replay_render_settings(live));
 		assert(!replay.replay_camera_override()->cockpit && replay.replay_camera_override()->view == 0);
 		assert(!replay.sync_replay_render_settings(live));
 		const auto reopen_hash = input_replay::ram_hash(replay);
-		assert(host->initialize_replay_camera(replay));
+		assert(game::vr::initialize_replay_camera(replay));
 		assert(replay.replay_camera_override()->view == (replay.read8(0x501d02) & 3));
 		assert(replay.replay_camera_override()->cockpit && !replay.replay_camera_override()->owner);
 		assert(input_replay::ram_hash(replay) == reopen_hash);
@@ -2231,7 +2232,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 			for (bool smooth : {false, true}) {
 				replay.set_smooth(smooth);
 				for (int step = 0; step < game::replay_camera_rig::VIEW_COUNT; ++step) {
-					assert(host->cycle_replay_camera(replay));
+					assert(game::vr::cycle_replay_camera(replay));
 					if (replay.replay_camera_override()->cockpit) continue;
 					assert(scenes.seek(900).empty());
 					assert(replay.read32(0x501a28) == 2);
@@ -2269,7 +2270,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 				cockpit.owner = 0;
 				assert(replay.set_replay_camera(cockpit));
 				for (int i = 0; i < game::replay_camera_rig::VIEW_COUNT && !replay.replay_camera_override()->cockpit; ++i)
-					assert(host->cycle_replay_camera(replay));
+					assert(game::vr::cycle_replay_camera(replay));
 				assert(replay.replay_camera_override()->cockpit);
 				for (bool smooth : {false, true}) {
 					replay.set_smooth(smooth);
@@ -2296,7 +2297,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 				assert(scenes.seek(900).empty());
 			}
 			for (int camera = 0; camera < game::replay_camera_rig::VIEW_COUNT; ++camera) {
-				assert(host->cycle_replay_camera(replay));
+				assert(game::vr::cycle_replay_camera(replay));
 				assert(scenes.seek(900).empty());
 				replay.render_smooth(double(replay.frame_number()) - 1);
 				const std::string path = std::string(dir) + "/replay-scene-" + std::to_string(camera) + ".png";
@@ -2305,10 +2306,10 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 			const auto player_camera = replay.replay_camera_override();
 			for (int direction : {1, -1}) {
 				assert(replay.set_replay_camera(player_camera));
-				assert(host->cycle_replay_target(replay, direction));
+				assert(game::vr::cycle_replay_target(replay, direction));
 				const auto car = (replay.replay_camera_override()->owner - 0x400d00) / 0x280 + 1;
 				for (int view = 0; view < game::replay_camera_rig::VIEW_COUNT - 1; ++view) {
-					assert(host->cycle_replay_camera(replay));
+					assert(game::vr::cycle_replay_camera(replay));
 					assert(scenes.seek(900).empty());
 					replay.render_smooth(double(replay.frame_number()) - 1);
 					const std::string path = std::string(dir) + "/replay-follow-car-" + std::to_string(car) +
@@ -2341,10 +2342,10 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 			assert(replay.sync_replay_render_settings(live));
 			for (int direction : {1, -1}) {
 				assert(replay.set_replay_camera(player_camera));
-				assert(host->cycle_replay_target(replay, direction));
+				assert(game::vr::cycle_replay_target(replay, direction));
 				const auto car = (replay.replay_camera_override()->owner - 0x400d00) / 0x280 + 1;
 				for (int view = 0; view < game::replay_camera_rig::VIEW_COUNT; ++view) {
-					assert(host->cycle_replay_camera(replay));
+					assert(game::vr::cycle_replay_camera(replay));
 					assert(scenes.seek(900).empty());
 					replay.render_smooth(double(replay.frame_number()) - 1);
 					const std::string path = std::string(dir) + "/replay-follow-player-car-" + std::to_string(car) +
@@ -2352,7 +2353,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 					assert(write_png(path.c_str(), replay.frame().data(), replay.frame_w(), replay.frame_h()));
 				}
 				for (int view = 0; view < game::replay_camera_rig::VIEW_COUNT && !replay.replay_camera_override()->cockpit; ++view)
-					assert(host->cycle_replay_camera(replay));
+					assert(game::vr::cycle_replay_camera(replay));
 				assert(replay.replay_camera_override()->cockpit);
 				replay.set_smooth(false);
 				assert(scenes.seek(900).empty());
@@ -2385,7 +2386,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 					assert(replay.load_render_scene(*turning).empty());
 					for (int view : {0, 1, 3}) {
 						for (int i = 0; i < game::replay_camera_rig::VIEW_COUNT && replay.replay_camera_override()->view != view; ++i)
-							assert(host->cycle_replay_camera(replay));
+							assert(game::vr::cycle_replay_camera(replay));
 						assert(replay.replay_camera_override()->view == view);
 						for (bool rear : {false, true}) {
 							replay.set_rear_view(rear);
@@ -2586,6 +2587,51 @@ static void linked_replay_with_roms(const char *dir, bool native)
 	printf("VR replay: 180 linked race frames with peer retirement passed (%s)\n", native ? "native" : "interpreter");
 }
 
+static void replay_session_checks(model1 &live, replay_support &source)
+{
+	const auto recording = source.race_recording(false);
+	assert(recording && !recording->frames.empty());
+	const auto hash = input_replay::ram_hash(live);
+	const auto number = live.frame_number();
+	const size_t length = recording->frames.size();
+	auto session = source.create_replay_session(live);
+	assert(!source.race_recording(true));
+	assert(!session->start(false, false, 0, false, true).empty());
+	assert(!session->machine() && !session->player());
+	assert(live.replay_sound_observer);
+	assert(!session->update(0, 0).empty());
+	assert(session->start(true, true, 0, false, true).empty());
+	assert(session->instant() && session->paused());
+	assert(session->player()->position() == length);
+	assert(session->start(false, true, 0, false, true) == "replay is already active");
+	session->machine()->run_cpu = [](int) { assert(false && "replay session must not run the CPU"); };
+	assert(!live.replay_sound_observer);
+	assert(session->set_direction(-1, 0).empty());
+	assert(session->update(100000000, 0).empty());
+	assert(session->player()->position() < length);
+	session->change_speed(-1, 100000000);
+	assert(session->clock().speed() == 0.5);
+	assert(session->restart(100000000).empty());
+	assert(!session->paused() && session->player()->position() == 0);
+	assert(session->clock().speed() == 0.5);
+	session->pause(100000000);
+	assert(session->step(100000000).empty());
+	assert(session->paused() && session->player()->position() == 1);
+	assert(session->toggle_pause(100000000).empty());
+	assert(session->update(1000100000000ull, 0).empty());
+	assert(session->paused() && session->player()->position() == length);
+	session->stop();
+	assert(!session->machine() && !session->player());
+	assert(live.replay_sound_observer);
+	assert(session->start(false, true, 0, false, true).empty());
+	assert(session->instant() && !session->paused() && session->player()->position() == 0);
+	session->stop();
+	session->stop();
+	assert(input_replay::ram_hash(live) == hash && live.frame_number() == number);
+	assert(recording->frames.size() == length);
+	puts("VR replay session: pause, rewind, speed, restart, step, end and recording resumption; unchanged live RAM");
+}
+
 static void race_restart_with_roms(const char *dir, bool native, bool camera_pictures)
 {
 	model1 machine(load_regions(dir, game::vr::ID));
@@ -2620,16 +2666,17 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 			if (input.analog[channel] >= 0)
 				assert(machine.set_analog_input(int(channel), uint8_t(input.analog[channel])));
 		host->before_frame();
-		host->begin_race_record_frame();
+		host->replay()->begin_race_record_frame();
 		machine.run_frame();
 		host->after_frame();
 		const int phase = machine.work_ram()[0x1138];
 		if (phase == 0x13) saw_transition = true;
 		if (restarts < 2 && phase == 0x14 && ++racing == 60) {
 			assert(saw_transition);
-			const auto recording = host->race_recording(false);
+			const auto recording = host->replay()->race_recording(false);
 			assert(recording && !recording->frames.empty());
 			if (!restarts) {
+				replay_session_checks(machine, *host->replay());
 				model1 shadow(load_regions(dir, game::vr::ID));
 				shadow.set_drawing(false);
 				rec::context shadow_runtime;
@@ -2640,7 +2687,7 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 					assert(rec::build_native(shadow.maincpu_rom(), map));
 					shadow.run_cpu = [&](int cycles) { shadow_runtime.run(cycles); };
 				}
-				assert(host->restore_race_recording(shadow));
+				assert(host->replay()->restore_race_recording(shadow));
 				if (native) shadow_runtime.reset_run_state();
 				for (const auto &recorded : recording->frames) {
 					const auto error = race_replay::replay_race_frame(shadow, recorded);
@@ -2649,7 +2696,7 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 				}
 			}
 			assert(host->quick_restart_race());
-			assert(!host->race_recording(false));
+			assert(!host->replay()->race_recording(false));
 			assert(machine.work_ram()[0x1138] == 0x12);
 			if (++restarts == 2) {
 				printf("VR real-ROM countdown and repeated race restart passed (%s)\n",
@@ -2659,7 +2706,7 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 			saw_transition = false;
 		}
 		if (!restarts && phase == 0x14 && racing == 30) {
-			const auto recording = host->race_recording(false);
+			const auto recording = host->replay()->race_recording(false);
 			assert(recording && !recording->frames.empty());
 			frozen_frames = recording->frames.size();
 			{
@@ -2719,15 +2766,15 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 			}
 			const auto hash = input_replay::ram_hash(machine);
 			const auto frame_number = machine.frame_number();
-			host->freeze_race_recording();
-			host->resume_race_recording();
+			host->replay()->freeze_race_recording();
+			host->replay()->resume_race_recording();
 			assert(input_replay::ram_hash(machine) == hash && machine.frame_number() == frame_number);
 		} else if (!restarts && phase == 0x14 && racing == 31) {
-			const auto recording = host->race_recording(false);
+			const auto recording = host->replay()->race_recording(false);
 			assert(frozen_frames && recording && recording->frames.size() == frozen_frames + 1);
 		}
-		if (restarts == 2 && !completed && host->race_recording(true)) {
-			const auto recording = host->race_recording(true);
+		if (restarts == 2 && !completed && host->replay()->race_recording(true)) {
+			const auto recording = host->replay()->race_recording(true);
 			assert(recording && !recording->frames.empty());
 			assert(machine.recorded_scene_has_model(0x100ede));
 			assert(recording->frames.back().number + 2 == machine.frame_number());
@@ -2737,7 +2784,22 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 			printf("VR replay full-race scenes: %zu frames, %.2f MiB (%s)\n",
 				recording->frames.size(), recording->scene_bytes / (1024.0 * 1024.0),
 				native ? "native" : "interpreter");
-			assert(!host->race_recording(false));
+			assert(!host->replay()->race_recording(false));
+			{
+				const auto hash = input_replay::ram_hash(machine);
+				const auto number = machine.frame_number();
+				auto session = host->replay()->create_replay_session(machine);
+				assert(session->start(false, false, 0, false, true).empty());
+				assert(!session->instant() && !session->paused());
+				assert(session->player()->position() == 0);
+				session->machine()->run_cpu = [](int) { assert(false && "replay session must not run the CPU"); };
+				assert(session->update(100000000, 0).empty());
+				assert(session->player()->position() > 0);
+				session->stop();
+				assert(input_replay::ram_hash(machine) == hash && machine.frame_number() == number);
+				assert(host->replay()->race_recording(true) == recording);
+				puts("VR replay session: completed-only startup and playback, unchanged live RAM and recording");
+			}
 			auto regions = load_regions(dir, game::vr::ID);
 			regions.replay_presentation = true;
 			model1 shadow(std::move(regions));
@@ -2750,7 +2812,7 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 				assert(rec::build_native(shadow.maincpu_rom(), map));
 				shadow.run_cpu = [&](int cycles) { shadow_runtime.run(cycles); };
 			}
-			assert(host->restore_race_recording(shadow));
+			assert(host->replay()->restore_race_recording(shadow));
 			if (native) shadow_runtime.reset_run_state();
 			for (const auto &recorded : recording->frames) {
 				const auto error = race_replay::replay_race_frame(shadow, recorded);
@@ -2813,12 +2875,12 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 			assert(bad.step() == "replay has not started");
 			completed = true;
 		} else if (completed && phase == 0x10) {
-			assert(host->race_recording(true));
+			assert(host->replay()->race_recording(true));
 			retained = true;
 		} else if (completed && phase == 0x12) {
 			assert(retained);
-			assert(!host->race_recording(true));
-			if (next_race && host->race_recording(false)) {
+			assert(!host->replay()->race_recording(true));
+			if (next_race && host->replay()->race_recording(false)) {
 				model1 shadow(load_regions(dir, game::vr::ID));
 				shadow.set_drawing(false);
 				rec::context shadow_runtime;
@@ -3106,17 +3168,17 @@ int main(int argc, char **argv)
 	context.race_replay_enabled = true;
 	machine.replay_sound_observer = [](uint64_t, int, uint8_t) {};
 	machine.work_ram()[0x1138] = 0x12;
-	host->begin_race_record_frame();
-	assert(host->race_recording_error() == "replay recording hooks are already in use");
-	assert(machine.replay_sound_observer && !host->race_recording(false));
-	assert(!host->restore_race_recording(replay_machine));
+	host->replay()->begin_race_record_frame();
+	assert(host->replay()->race_recording_error() == "replay recording hooks are already in use");
+	assert(machine.replay_sound_observer && !host->replay()->race_recording(false));
+	assert(!host->replay()->restore_race_recording(replay_machine));
 	machine.replay_sound_observer = {};
 	machine.work_ram()[0x1138] = 0x10;
-	host->begin_race_record_frame();
+	host->replay()->begin_race_record_frame();
 	machine.work_ram()[0x1138] = 0x12;
-	host->begin_race_record_frame();
-	assert(host->race_recording_error().empty());
-	assert(host->race_recording(false));
+	host->replay()->begin_race_record_frame();
+	assert(host->replay()->race_recording_error().empty());
+	assert(host->replay()->race_recording(false));
 	host.reset();
 	puts("VR local multiplayer host capabilities and diagnostics passed");
 }

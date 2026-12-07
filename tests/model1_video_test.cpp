@@ -6943,6 +6943,8 @@ struct model1_video_test
 		model1::regions regions;
 		regions.title = game::id{ "vr" };
 		model1 m(std::move(regions));
+		// No ROM boot runs here to clear the battery-backed car records.
+		std::fill(m.nvram().begin(), m.nvram().end(), 0);
 		m.set_smooth(true);
 		m.cpu().pc_ref() = 0xff8500;
 		m.cpu().reg_ptr()[19] = 0x401700;
