@@ -149,7 +149,7 @@ automatically migrate to Standard. Saved Linear settings remain Arcade.
 
 ### Game-specific settings
 
-- **Display > Quality > Ray tracing:** experimental hard shadows, water and car-paint reflections, and Medium tunnel lighting. Off by default; Half trades detail for fewer rays, while Full traces at full resolution. Uses the GPU when supported; CPU fallback can be very slow.
+- **Display > Quality > Ray-traced shadows / Ray-traced reflections:** independently control experimental hard shadows and water and car-paint reflections. Medium tunnel lighting requires both. Both are off by default; Half trades detail for fewer rays, while Full traces at full resolution. Uses the GPU when supported; CPU fallback can be very slow. Existing combined ray-tracing settings migrate to both controls.
 - **Game:** choose your car color, language, course, and difficulty.
   With two players, Language is directly under Game and applies to both players
   and the Live Monitor. Player submenus keep car color, difficulty and service settings.
