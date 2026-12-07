@@ -659,10 +659,13 @@ static int profile_race_replay(const char *dir, const std::string &mode, int req
 {
 	const bool drawn = mode.ends_with("-drawn");
 	const std::string recording_mode = drawn ? mode.substr(0, mode.size() - 6) : mode;
-	if (recording_mode != "off" && recording_mode != "inputs" && recording_mode != "scenes") {
-		fprintf(stderr, "Replay profile mode must be off, inputs or scenes, optionally suffixed with -drawn\n");
+	if (recording_mode != "off" && recording_mode != "inputs" && recording_mode != "scenes" &&
+		recording_mode != "scenes-only") {
+		fprintf(stderr, "Replay profile mode must be off, inputs, scenes or scenes-only, optionally suffixed with -drawn\n");
 		return 2;
 	}
+	const bool scenes = recording_mode == "scenes" || recording_mode == "scenes-only";
+	const bool capture_simulation = recording_mode != "scenes-only";
 	if (scenario != "views" && scenario != "qualifying") {
 		fprintf(stderr, "Replay profile scenario must be views or qualifying\n");
 		return 2;
@@ -727,18 +730,22 @@ static int profile_race_replay(const char *dir, const std::string &mode, int req
 	};
 	const auto initial_started = model1::trace_ns();
 	if (recording_mode != "off") {
-		auto restore = capture_checkpoint();
-		if (!restore) {
-			fprintf(stderr, "Replay profile could not capture the initial checkpoint\n");
-			return 1;
+		std::function<bool(model1 &)> restore;
+		if (capture_simulation) {
+			restore = capture_checkpoint();
+			if (!restore) {
+				fprintf(stderr, "Replay profile could not capture the initial checkpoint\n");
+				return 1;
+			}
 		}
 		recorder = std::make_unique<race_replay::race_recorder>(machine,
-			race_replay::race_recording::MAX_BYTES, recording_mode == "scenes");
+			race_replay::race_recording::MAX_BYTES, !scenes ? race_replay::recording_mode::simulation :
+				capture_simulation ? race_replay::recording_mode::scenes_and_simulation : race_replay::recording_mode::scenes);
 		if (const auto error = recorder->start(); !error.empty()) {
 			fprintf(stderr, "Replay profile recording: %s\n", error.c_str());
 			return 1;
 		}
-		recorder->set_restore(std::move(restore));
+		if (restore) recorder->set_restore(std::move(restore));
 	}
 	const double initial_ms = double(model1::trace_ns() - initial_started) / 1e6;
 	machine.set_drawing(drawn);
@@ -757,9 +764,11 @@ static int profile_race_replay(const char *dir, const std::string &mode, int req
 		if (recorder) {
 			input_bytes = recorder->data().frames.capacity() * sizeof(race_replay::replay_frame);
 			for (const auto &f : recorder->data().frames)
-				input_bytes += f.sound.capacity() * sizeof(race_replay::replay_sound_event) +
-					(f.link ? sizeof(m1comm::state) : 0);
-			if (recording_mode == "scenes") {
+				if (f.simulation)
+					input_bytes += sizeof(race_replay::replay_simulation_frame) +
+						f.simulation->sound.capacity() * sizeof(race_replay::replay_sound_event) +
+						(f.simulation->link ? sizeof(m1comm::state) : 0);
+			if (scenes) {
 				const auto &scene = frame ? recorder->data().frames[size_t(frame) - 1].scene : recorder->data().initial_scene;
 				if (!scene) {
 					fprintf(stderr, "Replay profile retained scene is unavailable\n");
@@ -845,7 +854,7 @@ static int profile_race_replay(const char *dir, const std::string &mode, int req
 		mode.c_str(), scenario.c_str(), completed, work.size(), requested, error.empty() ? "complete" : error.c_str(),
 		initial_ms, 1000 / hz, w[0], w[1], w[2], w[3], w[4], late, s[0], r[0], r[2], v[0], c[0], c[4]);
 	if (!print_memory("end", completed)) return 1;
-	if (recording_mode == "scenes" && completed) {
+	if (scenes && completed) {
 		auto regions = load_regions(dir, game::vr::ID);
 		regions.replay_presentation = true;
 		model1 presentation(std::move(regions));
@@ -1127,7 +1136,8 @@ static void replay_boats_with_roms(const char *dir, const char *pictures)
 	assert(live.work_ram()[0x1138] == 0x14);
 	auto driver = game::make_auto_play(game::vr::ID, "qualifying", 12345, false);
 	assert(driver);
-	race_replay::race_recorder recorder(live, race_replay::race_recording::MAX_BYTES, true);
+	race_replay::race_recorder recorder(live, race_replay::race_recording::MAX_BYTES,
+		race_replay::recording_mode::scenes_and_simulation);
 	assert(recorder.start().empty());
 	for (int i = 0; i < 3000; ++i) {
 		assert(input_replay::apply(live, driver->frame(6130 + i, live)).empty());
@@ -1248,7 +1258,8 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 	assert(live_game);
 	const auto gameplay = *live_game;
 	const auto initial_hash = input_replay::ram_hash(live);
-	race_replay::race_recorder recorder(live, race_replay::race_recording::MAX_BYTES, true);
+	race_replay::race_recorder recorder(live, race_replay::race_recording::MAX_BYTES,
+		race_replay::recording_mode::scenes_and_simulation);
 	assert(recorder.start().empty());
 	const auto initial_view = live.read8(0x501d02);
 	bool changed_view = false;
@@ -1326,7 +1337,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 		native ? "native" : "interpreter");
 	bool captured_reply = false;
 	for (const auto &recorded : recorder.data().frames)
-		for (const auto &event : recorded.sound) captured_reply |= event.value == 0xa5;
+		for (const auto &event : recorded.simulation->sound) captured_reply |= event.value == 0xa5;
 	assert(captured_reply);
 	auto replay_regions = load_regions(dir, game::vr::ID);
 	replay_regions.replay_presentation = true;
@@ -1441,7 +1452,7 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 					}
 				}
 			}
-			assert(input_replay::capture(replay).pressed == recorded.input.pressed);
+			assert(input_replay::capture(replay).pressed == recorded.simulation->input.pressed);
 			++index;
 		}
 	}
@@ -1450,11 +1461,14 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 	*replay_game = gameplay;
 	if (native) replay_runtime.reset_run_state();
 	const auto &first = recorder.data().frames.front();
-	assert(!first.link);
+	assert(first.simulation && !first.simulation->link);
 	race_replay::replay_frame corrupted{
-		.number = first.number, .input = first.input, .rear_view = first.rear_view,
-		.sound = first.sound, .ram_hash = first.ram_hash ^ 1
+		.number = first.number, .ram_hash = first.ram_hash ^ 1,
+		.simulation = std::make_unique<race_replay::replay_simulation_frame>()
 	};
+	corrupted.simulation->input = first.simulation->input;
+	corrupted.simulation->rear_view = first.simulation->rear_view;
+	corrupted.simulation->sound = first.simulation->sound;
 	assert(race_replay::replay_race_frame(replay, corrupted) == "replay simulation diverged");
 	assert(input_replay::ram_hash(live) == live_hash);
 	assert(input_replay::capture(live).pressed == live_inputs.pressed);
@@ -2551,15 +2565,21 @@ static void linked_replay_with_roms(const char *dir, bool native)
 	auto live_game = std::dynamic_pointer_cast<game::vr::gameplay_state>(machines[0]->game_state());
 	assert(live_game);
 	const auto gameplay = *live_game;
-	race_replay::race_recorder recorder(*machines[0], race_replay::race_recording::MAX_BYTES, true);
+	race_replay::race_recorder recorder(*machines[0], race_replay::race_recording::MAX_BYTES,
+		race_replay::recording_mode::scenes_and_simulation);
 	assert(recorder.start().empty());
+	race_replay::race_recorder scenes_only(*machines[0], race_replay::race_recording::MAX_BYTES,
+		race_replay::recording_mode::scenes);
+	assert(scenes_only.start().empty());
 	std::vector<std::vector<game::replay_tiles>> recorded_standings;
 	for (int i = 0; i < 180; i++) {
 		if (i == 90) assert(pair.retire(*machines[1], game::vr::retire_local_snapshot));
 		inputs();
 		assert(recorder.begin_frame().empty());
+		assert(scenes_only.begin_frame().empty());
 		pair.run_frame();
 		assert(recorder.end_frame().empty());
+		assert(scenes_only.end_frame().empty());
 		if (i == 0 || i == 45 || i == 89)
 			recorded_standings.push_back(game::vr::replay_standings_tiles(*machines[0]));
 		if (i == 89) {
@@ -2575,7 +2595,11 @@ static void linked_replay_with_roms(const char *dir, bool native)
 		}
 		for (auto &machine : machines) machine->m_audio_out.clear();
 	}
+	scenes_only.stop();
+	assert(machines[0]->replay_link_observer && machines[0]->replay_sound_observer);
 	recorder.stop();
+	assert(!scenes_only.data().restore && scenes_only.data().checkpoints.empty());
+	for (const auto &recorded : scenes_only.data().frames) assert(!recorded.simulation);
 	const auto live_hash = input_replay::ram_hash(*machines[0]);
 	const auto peer_hash = input_replay::ram_hash(*machines[1]);
 	const auto live_ticks = machines[0]->link()->ticks();
@@ -2585,7 +2609,7 @@ static void linked_replay_with_roms(const char *dir, bool native)
 	model1 scene_viewer(std::move(scene_regions));
 	int scene_cpu_calls = 0;
 	scene_viewer.run_cpu = [&](int) { ++scene_cpu_calls; };
-	race_replay::race_player scene_player(scene_viewer, recorder.share(), race_replay::race_player::mode::scenes);
+	race_replay::race_player scene_player(scene_viewer, scenes_only.share(), race_replay::race_player::mode::scenes);
 	assert(scene_player.start(1).empty());
 	for (size_t i = 0; i < recorded_standings.size(); i++) {
 		const size_t position = std::array<size_t, 3>{1, 46, 90}[i];
@@ -2654,7 +2678,7 @@ static void linked_replay_with_roms(const char *dir, bool native)
 	printf("VR replay: 180 linked race frames with peer retirement passed (%s)\n", native ? "native" : "interpreter");
 }
 
-static void replay_session_checks(model1 &live, replay_support &source)
+static void replay_session_checks(model1 &live, replay_support &source, bool simulation)
 {
 	const auto recording = source.race_recording(false);
 	assert(recording && !recording->frames.empty());
@@ -2665,7 +2689,7 @@ static void replay_session_checks(model1 &live, replay_support &source)
 	assert(!source.race_recording(true));
 	assert(!session->start(false, false, 0, false, true).empty());
 	assert(!session->machine() && !session->player());
-	assert(live.replay_sound_observer);
+	assert(bool(live.replay_sound_observer) == simulation);
 	assert(!session->update(0, 0).empty());
 	assert(session->start(true, true, 0, false, true).empty());
 	assert(session->instant() && session->paused());
@@ -2689,7 +2713,7 @@ static void replay_session_checks(model1 &live, replay_support &source)
 	assert(session->paused() && session->player()->position() == length);
 	session->stop();
 	assert(!session->machine() && !session->player());
-	assert(live.replay_sound_observer);
+	assert(bool(live.replay_sound_observer) == simulation);
 	assert(session->start(false, true, 0, false, true).empty());
 	assert(session->instant() && !session->paused() && session->player()->position() == 0);
 	session->stop();
@@ -2699,7 +2723,7 @@ static void replay_session_checks(model1 &live, replay_support &source)
 	puts("VR replay session: pause, rewind, speed, restart, step, end and recording resumption; unchanged live RAM");
 }
 
-static void race_restart_with_roms(const char *dir, bool native, bool camera_pictures)
+static void race_restart_with_roms(const char *dir, bool native, bool camera_pictures, bool simulation = true)
 {
 	model1 machine(load_regions(dir, game::vr::ID));
 	rec::context runtime;
@@ -2708,6 +2732,7 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 	bool pc_mode = true;
 	host_context context{.machine = machine, .pc_mode = pc_mode};
 	context.race_replay_enabled = true;
+	context.race_replay_verify_simulation = simulation;
 	host->start(context);
 	machine.reset();
 	if (native) {
@@ -2743,25 +2768,53 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 			const auto recording = host->replay()->race_recording(false);
 			assert(recording && !recording->frames.empty());
 			if (!restarts) {
-				replay_session_checks(machine, *host->replay());
-				model1 shadow(load_regions(dir, game::vr::ID));
-				shadow.set_drawing(false);
-				rec::context shadow_runtime;
-				if (native) {
-					rec::hints map;
-					assert(map.read("assets/games/vr/vr_map.txt"));
-					shadow_runtime.attach(shadow.cpu(), "vr");
-					assert(rec::build_native(shadow.maincpu_rom(), map));
-					shadow.run_cpu = [&](int cycles) { shadow_runtime.run(cycles); };
-				}
-				assert(host->replay()->restore_race_recording(shadow));
-				if (native) shadow_runtime.reset_run_state();
-				for (const auto &recorded : recording->frames) {
-					const auto error = race_replay::replay_race_frame(shadow, recorded);
-					if (!error.empty()) fprintf(stderr, "VR host replay: %s\n", error.c_str());
-					assert(error.empty());
+				replay_session_checks(machine, *host->replay(), simulation);
+				if (!simulation) {
+					assert(!recording->restore && recording->checkpoints.empty());
+					for (const auto &recorded : recording->frames) assert(!recorded.simulation);
+					assert(!machine.replay_sound_observer && !machine.replay_link_observer);
+					auto regions = load_regions(dir, game::vr::ID);
+					regions.replay_presentation = true;
+					model1 viewer(std::move(regions));
+					assert(!host->replay()->restore_race_recording(viewer));
+					race_replay::race_player player(viewer, recording, race_replay::race_player::mode::verified_simulation);
+					assert(player.start(0) == "replay simulation data is unavailable");
+					assert(race_replay::replay_race_frame(viewer, recording->frames.front()) ==
+						"replay simulation data is unavailable");
+					auto corrupted = std::make_shared<race_replay::race_recording>();
+					corrupted->initial_scene = recording->initial_scene;
+					corrupted->frames.emplace_back();
+					auto &bad = corrupted->frames.back();
+					bad.number = recording->frames.front().number;
+					bad.scene = recording->frames.front().scene;
+					bad.ram_hash = recording->frames.front().ram_hash ^ 1;
+					race_replay::race_player scene_player(viewer, corrupted, race_replay::race_player::mode::scenes);
+					assert(scene_player.start(1) == "replay scene differs from the recording");
+					bad.ram_hash ^= 1;
+					++bad.number;
+					assert(scene_player.start(1) == "replay scene differs from the recording");
+					frozen_frames = recording->frames.size();
+				} else {
+					model1 shadow(load_regions(dir, game::vr::ID));
+					shadow.set_drawing(false);
+					rec::context shadow_runtime;
+					if (native) {
+						rec::hints map;
+						assert(map.read("assets/games/vr/vr_map.txt"));
+						shadow_runtime.attach(shadow.cpu(), "vr");
+						assert(rec::build_native(shadow.maincpu_rom(), map));
+						shadow.run_cpu = [&](int cycles) { shadow_runtime.run(cycles); };
+					}
+					assert(host->replay()->restore_race_recording(shadow));
+					if (native) shadow_runtime.reset_run_state();
+					for (const auto &recorded : recording->frames) {
+						const auto error = race_replay::replay_race_frame(shadow, recorded);
+						if (!error.empty()) fprintf(stderr, "VR host replay: %s\n", error.c_str());
+						assert(error.empty());
+					}
 				}
 			}
+			if (!simulation) continue;
 			assert(host->quick_restart_race());
 			assert(!host->replay()->race_recording(false));
 			assert(machine.work_ram()[0x1138] == 0x12);
@@ -2771,6 +2824,15 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 			}
 			racing = 0;
 			saw_transition = false;
+		}
+		if (!simulation && racing == 400) {
+			const auto recording = host->replay()->race_recording(false);
+			assert(recording && recording->frames.size() > frozen_frames);
+			assert(!recording->restore && recording->checkpoints.empty());
+			for (const auto &recorded : recording->frames) assert(!recorded.simulation);
+			assert(!machine.replay_sound_observer && !machine.replay_link_observer);
+			puts("VR host scene-only recording: playback, integrity and resume passed");
+			return;
 		}
 		if (!restarts && phase == 0x14 && racing == 30) {
 			const auto recording = host->replay()->race_recording(false);
@@ -2934,6 +2996,7 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 			assert(player.position() == recording->frames.size() && !player.seeking());
 			auto corrupted = std::make_shared<race_replay::race_recording>();
 			corrupted->frames.resize(latest + 1);
+			corrupted->frames.front().simulation = std::make_unique<race_replay::replay_simulation_frame>();
 			corrupted->checkpoints.push_back(recording->checkpoints[last_index]);
 			corrupted->frames[latest - 1].number = recording->frames[latest - 1].number;
 			corrupted->frames[latest - 1].ram_hash = recording->frames[latest - 1].ram_hash ^ 1;
@@ -2986,6 +3049,10 @@ int main(int argc, char **argv)
 		linked_replay_with_roms(argv[1], true);
 		return 0;
 	}
+	if (argc == 3 && std::string(argv[2]) == "--scene-recording-native") {
+		race_restart_with_roms(argv[1], true, false, false);
+		return 0;
+	}
 	if ((argc == 5 || argc == 6) && std::string(argv[2]) == "--profile-replay") {
 		int frames = 0;
 		const std::string value = argv[4];
@@ -3015,8 +3082,10 @@ int main(int argc, char **argv)
 			"       %s --replay-controls\n"
 			"       %s regions-directory --replay-boats [picture-directory]\n"
 			"       %s regions-directory --linked-replay-native\n"
+			"       %s regions-directory --scene-recording-native\n"
 			"       %s regions-directory --game-over-rotation [picture-directory]\n"
-			"       %s regions-directory --profile-replay mode frames [scenario]\n", argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+			"       %s regions-directory --profile-replay mode frames [scenario]\n",
+			argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
 		return 1;
 	}
 	for (auto size : {SDL_Point{800, 600}, SDL_Point{801, 601}})
@@ -3063,7 +3132,7 @@ int main(int argc, char **argv)
 	host->start(context);
 	{
 		race_replay::race_recorder limited(machine, sizeof(race_replay::replay_frame) +
-			sizeof(race_replay::replay_sound_event));
+			sizeof(race_replay::replay_simulation_frame) + sizeof(race_replay::replay_sound_event));
 		assert(limited.start().empty());
 		assert(limited.begin_frame().empty());
 		machine.replay_sound_observer(machine.frame_number(), 0, 0x11);
@@ -3243,6 +3312,7 @@ int main(int argc, char **argv)
 	assert(!machine.load_simulation_state(linked, true));
 	context.link_player = 0;
 	context.race_replay_enabled = true;
+	context.race_replay_verify_simulation = true;
 	machine.replay_sound_observer = [](uint64_t, int, uint8_t) {};
 	machine.work_ram()[0x1138] = 0x12;
 	host->replay()->begin_race_record_frame();

@@ -544,15 +544,20 @@ private:
 			// Phase 12 begins before the first race display list has been submitted.
 			if (!ctx->machine.replay_scene_ready()) return;
 			try {
-				auto restore = capture_replay_checkpoint();
-				if (!restore) {
-					fail_recording("Could not capture the race replay checkpoint.");
-					return;
+				std::function<bool(model1 &)> restore;
+				if (ctx->race_replay_verify_simulation) {
+					restore = capture_replay_checkpoint();
+					if (!restore) {
+						fail_recording("Could not capture the race replay checkpoint.");
+						return;
+					}
 				}
 				recorder = std::make_unique<race_replay::race_recorder>(
-					ctx->machine, race_replay::race_recording::MAX_BYTES, true);
+					ctx->machine, race_replay::race_recording::MAX_BYTES,
+					ctx->race_replay_verify_simulation ? race_replay::recording_mode::scenes_and_simulation :
+						race_replay::recording_mode::scenes);
 				recording_error = recorder->start();
-				if (recording_error.empty()) recorder->set_restore(std::move(restore));
+				if (recording_error.empty() && restore) recorder->set_restore(std::move(restore));
 			} catch (const std::bad_alloc &) {
 				fail_recording("Could not allocate the race replay recording.");
 				return;

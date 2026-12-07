@@ -376,6 +376,7 @@ template <typename Archive> void model1::archive_render_scene(Archive &ar)
 		ar.section("list-camera");
 		ar(m_list_camera[b],
 			m_list_has_camera[b], m_list_rear_target[b], m_list_replay_camera_target[b]);
+		ar.section("list-replay-cameras");
 		ar(m_list_replay_camera_rigs[b]);
 	}
 	ar.section("tiles");

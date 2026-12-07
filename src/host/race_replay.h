@@ -154,16 +154,23 @@ struct replay_sound_event
 	uint8_t value = 0;
 };
 
-struct replay_frame
+struct replay_simulation_frame
 {
-	uint64_t number = 0;
 	game::script_inputs input;
 	bool rear_view = false;
 	std::unique_ptr<m1comm::state> link;
 	std::vector<replay_sound_event> sound;
+};
+
+struct replay_frame
+{
+	uint64_t number = 0;
 	uint64_t ram_hash = 0;
 	std::shared_ptr<const model1::render_scene> scene;
+	std::unique_ptr<replay_simulation_frame> simulation;
 };
+
+enum class recording_mode { simulation, scenes, scenes_and_simulation };
 
 class race_recording
 {
@@ -203,16 +210,18 @@ public:
 class race_recorder
 {
 public:
-	explicit race_recorder(model1 &machine, size_t max_bytes = race_recording::MAX_BYTES, bool scenes = false)
-		: m_machine(machine), m_max_bytes(std::min(max_bytes, race_recording::MAX_BYTES)), m_scenes(scenes) {}
+	explicit race_recorder(model1 &machine, size_t max_bytes = race_recording::MAX_BYTES,
+		recording_mode mode = recording_mode::simulation)
+		: m_machine(machine), m_max_bytes(std::min(max_bytes, race_recording::MAX_BYTES)),
+		  m_scenes(mode != recording_mode::simulation), m_simulation(mode != recording_mode::scenes) {}
 	race_recorder(const race_recorder &) = delete;
 	race_recorder &operator=(const race_recorder &) = delete;
 	~race_recorder() { stop(); }
 
 	std::string start()
 	{
-		if (m_active || m_machine.replay_link_observer || m_machine.replay_link_override ||
-			m_machine.replay_sound_observer || m_machine.replay_sound_reply)
+		if (m_active || (m_simulation && (m_machine.replay_link_observer || m_machine.replay_link_override ||
+			m_machine.replay_sound_observer || m_machine.replay_sound_reply)))
 			return "replay recording hooks are already in use";
 		m_data.reset();
 		m_bytes = 0;
@@ -234,8 +243,8 @@ public:
 	std::string resume()
 	{
 		if (!m_data) return "replay recording has no data to resume";
-		if (m_active || m_machine.replay_link_observer || m_machine.replay_link_override ||
-			m_machine.replay_sound_observer || m_machine.replay_sound_reply)
+		if (m_active || (m_simulation && (m_machine.replay_link_observer || m_machine.replay_link_override ||
+			m_machine.replay_sound_observer || m_machine.replay_sound_reply)))
 			return "replay recording hooks are already in use";
 		m_error.clear();
 		m_in_frame = false;
@@ -249,8 +258,17 @@ public:
 		m_data->frames.emplace_back();
 		auto &frame = m_data->frames.back();
 		frame.number = m_machine.frame_number();
-		frame.input = input_replay::capture(m_machine);
-		frame.rear_view = m_machine.rear_view();
+		if (m_simulation) {
+			if (!can_allocate(sizeof(replay_simulation_frame))) return m_error;
+			try {
+				frame.simulation = std::make_unique<replay_simulation_frame>();
+			} catch (const std::bad_alloc &) {
+				return m_error = "replay recording allocation failed";
+			}
+			m_bytes += sizeof(replay_simulation_frame);
+			frame.simulation->input = input_replay::capture(m_machine);
+			frame.simulation->rear_view = m_machine.rear_view();
+		}
 		m_in_frame = true;
 		return {};
 	}
@@ -261,7 +279,8 @@ public:
 			m_machine.frame_number() != m_data->frames.back().number + 1)
 			return "invalid replay frame completion";
 		m_in_frame = false;
-		if (m_error.empty() && bool(m_machine.link()) != bool(m_data->frames.back().link))
+		if (m_error.empty() && m_simulation &&
+			bool(m_machine.link()) != bool(m_data->frames.back().simulation->link))
 			m_error = "replay link event was not captured";
 		if (m_error.empty()) m_data->frames.back().ram_hash = input_replay::ram_hash(m_machine);
 		if (m_error.empty() && m_scenes) {
@@ -291,6 +310,11 @@ public:
 			m_machine.frame_number() != m_data->frames.back().number + 1)
 			return "invalid replay frame completion";
 		if (!m_error.empty()) return m_error;
+		if (const auto &simulation = m_data->frames.back().simulation) {
+			m_bytes -= sizeof(replay_simulation_frame) +
+				simulation->sound.capacity() * sizeof(replay_sound_event) +
+				(simulation->link ? sizeof(m1comm::state) : 0);
+		}
 		m_data->frames.pop_back();
 		stop();
 		return {};
@@ -299,8 +323,10 @@ public:
 	void stop()
 	{
 		if (!m_active) return;
-		m_machine.replay_link_observer = {};
-		m_machine.replay_sound_observer = {};
+		if (m_simulation) {
+			m_machine.replay_link_observer = {};
+			m_machine.replay_sound_observer = {};
+		}
 		if (m_scenes) m_machine.set_scene_recording(false);
 		m_active = false;
 		m_in_frame = false;
@@ -311,7 +337,7 @@ public:
 	void set_restore(std::function<bool(model1 &)> restore) { m_data->restore = std::move(restore); }
 	bool checkpoint_due() const
 	{
-		return m_data && !m_in_frame && !m_data->frames.empty() &&
+		return m_simulation && m_data && !m_in_frame && !m_data->frames.empty() &&
 			m_data->frames.size() % race_recording::CHECKPOINT_INTERVAL == 0;
 	}
 	void add_checkpoint(std::function<bool(model1 &)> restore)
@@ -326,23 +352,26 @@ private:
 		try {
 			m_active = true;
 			if (m_scenes) m_machine.set_scene_recording(true);
+			if (!m_simulation) return {};
 			m_machine.replay_link_observer = [this](uint64_t number, const m1comm &link) {
 				if (!current(number)) return;
-				if (m_data->frames.back().link) {
+				auto &simulation = *m_data->frames.back().simulation;
+				if (simulation.link) {
 					m_error = "duplicate replay link event";
 					return;
 				}
 				if (!can_allocate(sizeof(m1comm::state))) return;
 				try {
-					m_data->frames.back().link = std::make_unique<m1comm::state>(link.save_state());
+					simulation.link = std::make_unique<m1comm::state>(link.save_state());
 					m_bytes += sizeof(m1comm::state);
 				} catch (const std::bad_alloc &) {
 					m_error = "replay recording allocation failed";
 				}
 			};
 			m_machine.replay_sound_observer = [this](uint64_t number, int line, uint8_t value) {
-				if (!current(number) || !grow(m_data->frames.back().sound)) return;
-				m_data->frames.back().sound.push_back({line, value});
+				if (!current(number)) return;
+				auto &sound = m_data->frames.back().simulation->sound;
+				if (grow(sound)) sound.push_back({line, value});
 			};
 		} catch (const std::bad_alloc &) {
 			stop();
@@ -395,6 +424,7 @@ private:
 	std::shared_ptr<race_recording> m_data;
 	const size_t m_max_bytes;
 	const bool m_scenes;
+	const bool m_simulation;
 	size_t m_bytes = 0;
 	bool m_active = false, m_in_frame = false;
 	std::string m_error;
@@ -402,15 +432,17 @@ private:
 
 inline std::string replay_race_frame(model1 &machine, const replay_frame &frame)
 {
+	if (!frame.simulation) return "replay simulation data is unavailable";
+	const auto &simulation = *frame.simulation;
 	if (machine.scanline() || machine.frame_number() != frame.number)
 		return "replay frame does not match the checkpoint";
 	if (machine.replay_link_observer || machine.replay_link_override ||
 		machine.replay_sound_observer || machine.replay_sound_reply)
 		return "replay playback hooks are already in use";
 	if (machine.audio()) return "replay playback requires an isolated silent sound board";
-	if (bool(machine.link()) != bool(frame.link)) return "replay link configuration differs";
-	if (const auto error = input_replay::apply(machine, frame.input); !error.empty()) return error;
-	machine.set_rear_view(frame.rear_view);
+	if (bool(machine.link()) != bool(simulation.link)) return "replay link configuration differs";
+	if (const auto error = input_replay::apply(machine, simulation.input); !error.empty()) return error;
+	machine.set_rear_view(simulation.rear_view);
 	size_t sound_index = 0;
 	bool link_seen = false;
 	struct clear_hooks {
@@ -420,18 +452,18 @@ inline std::string replay_race_frame(model1 &machine, const replay_frame &frame)
 	try {
 		machine.replay_link_override = [&](uint64_t, m1comm &link) {
 			link_seen = true;
-			link.load_state(*frame.link);
+			link.load_state(*simulation.link);
 		};
 		machine.replay_sound_reply = [&](uint64_t, int line) -> std::optional<uint8_t> {
-			if (sound_index < frame.sound.size() && frame.sound[sound_index].scanline == line)
-				return frame.sound[sound_index++].value;
+			if (sound_index < simulation.sound.size() && simulation.sound[sound_index].scanline == line)
+				return simulation.sound[sound_index++].value;
 			return std::nullopt;
 		};
 	} catch (const std::bad_alloc &) {
 		return "replay playback allocation failed";
 	}
 	machine.run_frame();
-	if (link_seen != bool(frame.link) || sound_index != frame.sound.size())
+	if (link_seen != bool(simulation.link) || sound_index != simulation.sound.size())
 		return "replay external events diverged";
 	if (input_replay::ram_hash(machine) != frame.ram_hash) return "replay simulation diverged";
 	return {};
@@ -459,6 +491,8 @@ public:
 			m_started = error.empty();
 			return error;
 		}
+		if (!m_recording->frames.empty() && !m_recording->frames.front().simulation)
+			return "replay simulation data is unavailable";
 		if (const auto error = restore_for(target); !error.empty()) return error;
 		m_target = target;
 		m_started = true;

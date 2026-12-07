@@ -53,6 +53,7 @@ struct host_context
 	std::function<void()> restart_cpu_runtime;
 	bool replay = false;                     // --replay-inputs (and its recording): reproduction settings, until a reset ends them
 	bool race_replay_enabled = false;
+	bool race_replay_verify_simulation = false; // retain deterministic replay data for diagnostics
 	int link_player = 0;                     // 0 standalone, 1 first cabinet, 2 other linked cabinet, 3 receive-only monitor
 	bool standalone_cabinet = false;         // force standalone instead of restoring a saved link role
 };

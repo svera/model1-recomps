@@ -2570,7 +2570,7 @@ These are nonvisual checks; the controller shortcut has not been tested on an An
 
 Replay is a VR-only host feature. The shared `game_host` exposes one optional
 `replay_support` capability; other games do not implement replay methods. VR's host
-owns recording policy and checkpoints, while `src/games/vr/replay.cpp` owns the
+owns recording policy, while `src/games/vr/replay.cpp` owns the
 isolated viewer, playback clock, pause/seek/restart state, camera actions and
 freeze/resume lifecycle. Both desktop host loops use that same session through
 `src/host/replay_session.h`, retaining their own window, audio, input-edge detection
@@ -2601,10 +2601,12 @@ Replay presentation now records renderable scenes instead of reconstructing the
 simulation for each seek. Scenes retain display lists, dynamic geometry, materials,
 lights, tiles and interpolation history. Unchanged 4 KiB memory pages and compressed
 archive chunks of up to 16 KiB are shared across the recording. Each frame references its
-own retained data, without a chain of deltas. Inputs, external events, RAM hashes
-and bounded machine checkpoints remain available for separate deterministic
-simulation replay. Scene viewing checks captured frame/RAM integrity; it does not
-re-execute the simulation.
+own retained data, without a chain of deltas. Normal recording retains frame
+numbers and RAM hashes, but not simulation inputs, external events or checkpoints.
+Scene viewing checks captured frame/RAM integrity; it does not re-execute the
+simulation. Tests and diagnostics can set `host_context::race_replay_verify_simulation`
+to retain the additional data and bounded checkpoints needed for verified
+deterministic simulation replay.
 
 The next check was whether background capture and retained storage could sustain
 a long race. `tests/games/vr/local_host_test.cpp` has a native profiling mode:
@@ -2614,9 +2616,12 @@ make build/bin/vr_local_host_test
 build/bin/vr_local_host_test build/vr --profile-replay off 18000 qualifying
 build/bin/vr_local_host_test build/vr --profile-replay inputs 18000 qualifying
 build/bin/vr_local_host_test build/vr --profile-replay scenes 18000 qualifying
+build/bin/vr_local_host_test build/vr --profile-replay scenes-only 18000 qualifying
 ```
 
-Repeat with `off-drawn`, `inputs-drawn` and `scenes-drawn` to include CPU 1x smooth
+`scenes` retains simulation data for comparison with the historical profiles below;
+`scenes-only` matches production recording. Repeat with `off-drawn`, `inputs-drawn`,
+`scenes-drawn` and `scenes-only-drawn` to include CPU 1x smooth
 rendering, with ray tracing disabled. Run workloads sequentially, not concurrently,
 to avoid CPU contention. The default scenario is `views` in PC mode; `qualifying`
 uses the existing automatic driver with arcade rules. The harness starts at race
@@ -2638,6 +2643,27 @@ peak RSS. macOS also reports physical footprint and compressed memory; those two
 fields are `null` on Linux. Scene accounting excludes checkpoints, temporary
 compression buffers and allocator overhead, so its limit is not a process-memory
 limit.
+
+On the same machine, sequential 3,000-frame qualifying runs measured the previous
+combined recording against scene-only recording, before the camera-sharing change
+described below. The RAM digest was identical
+(`4eabfa4dd520a987`), and scene playback used zero simulation CPU calls.
+Estimated retained scene/checkpoint/frame allocations fell from 293.782 MiB
+(121.444 + 171.900 + 0.438) to 121.602 MiB (121.446 + 0 + 0.156),
+approximately 172.180 MiB or 58.6%. Process RSS at the end of recording fell
+from 875.672 to 685.391 MiB; RSS also includes non-recording allocations and
+allocator effects. Mean recording work was 2.803 versus 2.822 ms/frame in these
+individual runs, so this measurement does not establish a speed improvement.
+The frame-allocation figure includes the frame vector even in scene-only mode.
+
+Spectator camera rigs occur in both presentation-list metadata and logical 3D
+history. Giving each rig vector its own compression section aligns its chunks
+with the existing logical-history camera section, allowing the same exact bytes
+to share storage. The serialized data and independent scene loading are unchanged.
+In sequential 3,000-frame qualifying runs, scene-only retention fell from
+121.445 to 95.100 MiB (21.7%); the RAM digest remained `4eabfa4dd520a987`,
+and 129 direct seeks and all 3,000 reverse loads used zero simulation CPU calls.
+Recording times in individual runs varied, so they do not establish a speed change.
 
 ### Baseline capture costs and memory limit
 
@@ -3127,15 +3153,15 @@ retained display list on the isolated presentation machine, so visible cars are
 recognized too. No simulation reconstruction or RAM writes are needed.
 
 Automatic recording waits for the countdown's first submitted car-camera display
-list before capturing its initial scene and matching simulation checkpoint.
+list before capturing its initial scene and, in diagnostic mode, its matching simulation checkpoint.
 Entering phase 12 alone is too early: the preceding sky-only picture has no
-car-camera rig. Starting both captures at the usable frame keeps rewind-to-start
+car-camera rig. Starting capture at the usable frame keeps rewind-to-start
 on the selected rival while preserving every subsequent recorded RAM hash.
 
 Recording ends immediately before the first display list containing the GAME OVER
 model (`0x100ede`), rather than waiting for results phase `0x1c`. The pending frame
 is discarded before scene capture; all retained frames keep their original RAM
-hashes and checkpoints. The live game continues normally. The ROM-backed local-host
+hashes and any diagnostic checkpoints. The live game continues normally. The ROM-backed local-host
 regression verifies the exact preceding frame and checks every recorded scene for
 absence of the lettering with zero simulation CPU calls during scene playback.
 

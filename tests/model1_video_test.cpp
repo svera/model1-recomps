@@ -719,6 +719,64 @@ struct model1_video_test
 		}
 		assert(source.m_poly_ram[1025] == 31 && source.texture_word(2049) == 31);
 
+		auto camera_baseline = second;
+		size_t baseline_bytes = 0;
+		assert(source.capture_render_scene(camera_baseline, baseline_bytes).empty());
+		uint32_t camera_seed = 12345;
+		auto camera_value = [&] {
+			camera_seed = camera_seed * 1664525 + 1013904223;
+			return std::bit_cast<float>((camera_seed & 0x007fffff) | 0x3f800000);
+		};
+		std::vector<game::replay_camera_rig> rigs;
+		for (int i = 0; i < 16; ++i) {
+			game::replay_camera_rig rig{uint32_t(0x400d00 + i * 0x280), {}};
+			rig.eye_turns.emplace();
+			rig.anchor.emplace();
+			for (auto &view : rig.views) for (auto &v : view) v = camera_value();
+			for (auto &view : *rig.eye_turns) for (auto &v : view) v = camera_value();
+			for (auto &view : rig.sky_scroll) for (auto &v : view) v = camera_value();
+			for (auto &view : rig.zoom) for (auto &v : view) v = camera_value();
+			for (auto &v : rig.cut) v = uint32_t(camera_value() * 1000000);
+			for (auto &v : *rig.anchor) v = camera_value();
+			rig.texture = uint32_t(camera_value() * 1000000);
+			rig.polygon = uint32_t(camera_value() * 1000000);
+			rigs.push_back(rig);
+		}
+		source.m_list_replay_camera_rigs[0] = source.m_list_replay_camera_rigs[1] = rigs;
+		source.m_logic[0].replay_camera_rigs = rigs;
+		auto camera_scene = camera_baseline;
+		size_t camera_bytes = 0;
+		assert(source.capture_render_scene(camera_scene, camera_bytes).empty());
+		assert(camera_bytes < 48 * 1024);
+		for (const auto &scene : {camera_scene, second, camera_scene}) {
+			assert(replay.load_render_scene(*scene).empty());
+			for (const auto *restored : {&replay.m_list_replay_camera_rigs[0],
+				&replay.m_list_replay_camera_rigs[1], &replay.m_logic[0].replay_camera_rigs}) {
+				assert(restored->size() == (scene == camera_scene ? rigs.size() : 0));
+				if (restored->empty()) continue;
+				for (size_t i = 0; i < rigs.size(); ++i) {
+					const auto &a = (*restored)[i], &b = rigs[i];
+					assert(a.owner == b.owner && a.views == b.views && a.eye_turns == b.eye_turns &&
+						a.sky_scroll == b.sky_scroll && a.zoom == b.zoom && a.cut == b.cut &&
+						a.anchor == b.anchor && a.texture == b.texture && a.polygon == b.polygon);
+				}
+			}
+			source.m_list_replay_camera_rigs[0][0].views[0][0] = 9;
+			auto changed_camera = camera_scene;
+			size_t changed_camera_bytes = 0;
+			assert(source.capture_render_scene(changed_camera, changed_camera_bytes).empty());
+			for (const auto &scene : {changed_camera, camera_scene, changed_camera}) {
+				assert(replay.load_render_scene(*scene).empty());
+				assert(replay.m_list_replay_camera_rigs[0][0].views[0][0] ==
+					(scene == changed_camera ? 9 : rigs[0].views[0][0]));
+				assert(replay.m_list_replay_camera_rigs[1][0].views == rigs[0].views);
+				assert(replay.m_logic[0].replay_camera_rigs[0].views == rigs[0].views);
+			}
+		}
+		source.m_list_replay_camera_rigs[0].clear();
+		source.m_list_replay_camera_rigs[1].clear();
+		source.m_logic[0].replay_camera_rigs.clear();
+
 		auto &slots = source.m_logic[0].slots;
 		slots.resize(24);
 		uint32_t seed = 12345;
