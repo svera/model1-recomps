@@ -124,11 +124,6 @@ To see or change your actual controller bindings, open **Esc > Controls > Player
 Pad buttons**.
 On Android, hold the on-screen stick down to look back.
 
-In Virtua Racing's attract mode, the menu leaves the demonstration running
-silently; choose **Close menu** or use Esc or the controller's back button.
-A race or an already paused game remains paused while the menu is open; LAN
-sessions retain their normal pause behavior.
-
 ### Replays
 
 During a solo race, **P**, **Esc**, **Start** or **View / Select** opens the
