@@ -31,7 +31,7 @@ public:
 	virtual std::string step(uint64_t now) = 0;
 	virtual std::string change_camera(camera_action action) = 0;
 	virtual std::string change_target(int direction) = 0;
-	virtual std::string update(uint64_t now, double refresh_hz, bool picture_due = true) = 0;
+	virtual std::string update(uint64_t now, double refresh_hz, bool picture_due = true, bool suspended = false) = 0;
 };
 
 class replay_support

@@ -59,6 +59,13 @@ public:
 	replay_support *replay() override { return this; }
 	bool replay_enabled() const override { return ctx && ctx->race_replay_enabled; }
 	bool instant_replay_available() const override { return ctx && ctx->machine.work_ram()[0x1138] == 0x14; }
+	bool in_active_race() const override
+	{
+		if (!ctx) return false;
+		const auto phase = ctx->machine.work_ram()[0x1138];
+		return phase >= 0x12 && phase <= 0x14;
+	}
+	bool in_attract_mode() const override { return ctx && game::vr::in_attract_mode(ctx->machine); }
 	bool replay_available() const override
 	{
 		const auto recording = race_recording(!instant_replay_available());
@@ -454,7 +461,7 @@ public:
 
 	bool can_join_local_cabinet() const override
 	{
-		return in_attract_mode(ctx->machine) || in_course_selection(ctx->machine);
+		return game::vr::in_attract_mode(ctx->machine) || in_course_selection(ctx->machine);
 	}
 
 	bool booted() override

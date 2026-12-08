@@ -128,6 +128,9 @@ public:
 	virtual void before_frame() {}
 	virtual void after_frame() {}
 	virtual replay_support *replay() { return nullptr; }
+	// Whether race-disrupting menu options should be hidden.
+	virtual bool in_active_race() const { return false; }
+	virtual bool in_attract_mode() const { return false; }
 	// Restore a game-owned in-memory snapshot to restart the active race, if supported.
 	virtual bool supports_quick_restart_race() const { return false; }
 	virtual bool quick_restart_race() { return false; }

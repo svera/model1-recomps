@@ -42,6 +42,7 @@ Every game includes:
 Open the menu with **Esc**, **View / Select**, or the Android **Menu** touch button.
 Higher graphics settings need a faster system;
 if play feels slow, lower the render scale or frame rate.
+During a VR race, game and multiplayer settings are available after the race.
 
 Each game's section below lists what is specific to that game.
 
@@ -123,17 +124,29 @@ To see or change your actual controller bindings, open **Esc > Controls > Player
 Pad buttons**.
 On Android, hold the on-screen stick down to look back.
 
+In Virtua Racing's attract mode, the menu leaves the demonstration running
+silently; choose **Close menu** or use Esc or the controller's back button.
+A race or an already paused game remains paused while the menu is open; LAN
+sessions retain their normal pause behavior.
+
 ### Replays
 
-During a solo race, **P** or **Start** (controller or Android touch button) pauses
-into replay at the current moment. After a race, open the menu and choose
-**Watch replay** to play the completed recording from the beginning. Multiplayer
-replay does not pause the other players and shows their positions and car colors.
+During a solo race, **P**, **Esc**, **Start** or **View / Select** opens the
+pause menu. Choose **Replay** when a recording is available to view the race at
+the current moment. After a race, choose **Watch replay** from the menu to play
+the completed recording from the beginning.
+Multiplayer replay does not pause the other players and shows their positions
+and car colors.
 
 The solo race stays paused until you exit replay. Playback is silent and pauses
-at the end so you can watch again. **Esc / View / Select** opens settings;
-choose **Resume** to return to live play. Before a recording exists, **P** is a
-normal pause.
+at the end so you can watch again. During a solo-race replay, **P / Esc / Start /
+View / Select** opens the menu and holds playback; closing the menu returns to
+its previous playback state.
+Choose **Back to replay** to continue watching or **Resume race** to return to
+a paused solo race. The solo race and its replay share Display, Sound and
+Controls settings; replay itself remains silent. Completed and multiplayer
+replays offer **Exit replay**, Display and Controls. Before a recording exists,
+the pause menu does not offer Replay.
 
 | Replay action | Keyboard | Gamepad |
 | --- | --- | --- |
@@ -142,7 +155,7 @@ normal pause.
 | Pause / resume playback | Space / Enter | A (Cross) |
 | Next frame while paused | Right | D-pad Right |
 | Restart from the beginning | Home | Y (Triangle) |
-| Exit replay | P | Start |
+| Exit completed / multiplayer replay | P | Start |
 | Switch game views / LIVE cameras | L | ZR (RT) |
 | Cycle views in the current group | C (your Camera key) | ZL (LT) |
 | Follow previous / next car | [ / ] | D-pad Up / Down |
@@ -152,7 +165,8 @@ other cars, set **Display > Quality > Rival cars** to **Player**. If a car is
 unavailable at an earlier moment, select your own car to rewind farther.
 
 On Android, the on-screen stick acts as the replay D-pad, **SHIFT+** pauses,
-**VIEW** changes camera, and **Start** returns to live play.
+**VIEW** changes camera, and **Start** opens the menu during a solo-race replay
+or returns to live play in other replays.
 
 ### Game-specific settings
 

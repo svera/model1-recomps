@@ -40,9 +40,9 @@ def run_session(events, bootstrap="10:resize,20:1,30:tab,300:1,600:up-tab"):
 
 
 samples, live, log = run_session(
-    "3500:p,3600:home,3700:status,"
+    "3500:p,3520:down,3540:return,3600:home,3700:status,"
     "35000:status,37000:status,37100:pageup,37500:status,"
-    "37600:home,42000:status,42100:p,42500:status,43000:close")
+    "37600:home,42000:status,42100:p,42150:return,42500:status,43000:close")
 assert len(samples) == 5, log
 for position, paused, length in samples[1:4]:
     assert length > 0 and position == length and paused == 1, log
@@ -53,10 +53,10 @@ assert all(frame == live[0][1] for _, frame in live[:5]), log
 assert live[-1][1] > live[0][1], log
 
 samples, live, log = run_session(
-    "3500:p,6500:status,"
+    "3500:p,3520:down,3540:return,6500:status,"
     "6600:menu1,6800:escape,7200:menu1,7300:escape,7500:status,"
-    "8100:pageup,11500:status,11600:space,15500:status,15600:p,16000:status,"
-    "16200:p,20500:status,20510:menu1,20600:return,21000:status,"
+    "8100:pageup,11500:status,11600:space,15500:status,15600:p,15650:return,16000:status,"
+    "16200:p,16220:down,16240:return,20500:status,20510:menu1,20600:return,21000:status,"
     "21200:escape,21300:escape,21400:return,22000:status,22500:close",
     bootstrap="10:resize,15:testpads,20:1,30:tab,300:1,600:up-tab")
 assert len(samples) == 5 and len(live) == 8, log
@@ -78,11 +78,11 @@ assert not samples and len(live) == 3, log
 assert live[1][1] > live[0][1] and live[2][1] > live[1][1], log
 
 samples, live, log = run_session(
-    "3500:p,6000:status,6100:left,7100:status,10100:status,10200:space,11000:status,"
+    "3500:p,3520:down,3540:return,6000:status,6100:left,7100:status,10100:status,10200:space,11000:status,"
     "11100:down,11200:down,11300:down,11400:status,"
     "11500:up,11600:up,11700:up,11800:up,11900:up,12000:status,"
     "12100:left,12200:left,13000:status,13100:right,14500:status,"
-    "14600:right,16000:status,16100:p,16500:status,17000:close")
+    "14600:right,16000:status,16100:p,16150:return,16500:status,17000:close")
 assert len(samples) == 9 and len(live) == 10, log
 assert samples[0][0] == samples[0][2] and samples[0][1] == 1, log
 assert samples[1][1] == samples[2][1] == 0, log
@@ -98,7 +98,7 @@ assert all(frame == live[0][1] for _, frame in live[:9]), log
 assert live[-1][1] > live[-2][1], log
 
 samples, live, log = run_session(
-    "3500:p,6000:status,6100:dpadleft,8500:status,8600:dpadleft,9500:status,"
+    "3500:p,3520:down,3540:return,6000:status,6100:dpadleft,8500:status,8600:dpadleft,9500:status,"
     "9600:dpadright,11000:status,11100:dpadright,12500:status,"
     "12600:replayslower,12700:replayslower,12800:status,12900:replayfaster,13000:status,13500:close",
     bootstrap="10:resize,15:testpads,20:1,30:tab,300:1,600:up-tab")
@@ -112,7 +112,7 @@ assert "speed=0.25" in log and "speed=0.50" in log, log
 assert all(frame == live[0][1] for _, frame in live), log
 
 samples, live, log = run_session(
-    "3500:p,6000:down,6100:down,6200:left,7200:status,10200:status,"
+    "3500:p,3520:down,3540:return,6000:down,6100:down,6200:left,7200:status,10200:status,"
     "10300:up,10400:up,10500:up,10600:up,11000:status,13000:status,13200:close")
 timed = [(int(position), float(speed), int(elapsed)) for position, speed, elapsed in re.findall(
     r"replay player=1 position=(\d+) speed=([\d.]+) paused=0 elapsed_ms=(\d+)", log)]
@@ -125,7 +125,7 @@ assert all(frame == live[0][1] for _, frame in live), log
 
 quality_down = ",".join(f"{6600 + 100 * i}:down" for i in range(6 + (os.name == "nt")))
 samples, live, log = run_session(
-    "3500:p,6000:status,6100:escape,6200:down,6300:return,6400:down,6500:return,"
+    "3500:p,3520:down,3540:return,6000:status,6100:escape,6200:down,6250:down,6300:return,6400:down,6500:return,"
     f"{quality_down},7300:right,11000:status,11100:right,15000:status,"
     "15100:down,15200:right,19000:status,19500:close")
 settings = re.findall(
@@ -137,7 +137,7 @@ assert [entry[:4] for entry in settings] == [
 assert len(samples) == 4 and all(frame == live[0][1] for _, frame in live), log
 
 print("Instant replay: holds at end, ignores Page Up and plays again after restart; explicit exit resumes live")
-print("Pause replay: latest frame, playback and settings with live race frozen; P and menu Resume return live")
+print("Pause replay: latest frame, playback and settings with live race frozen; menu Resume race returns live")
 print("Pause without recording: normal pause/resume and settings Resume preserved")
 print("Replay: cursor keys and d-pad keep playback direction; keyboard and bumpers select 0.25x-4x speed")
 print("Replay: ray-tracing quality changes apply while paused in settings")

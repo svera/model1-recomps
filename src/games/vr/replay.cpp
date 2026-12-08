@@ -122,9 +122,13 @@ public:
 		if (!viewer->smooth()) viewer->redraw();
 		return {};
 	}
-	std::string update(uint64_t now, double refresh_hz, bool picture_due) override
+	std::string update(uint64_t now, double refresh_hz, bool picture_due, bool suspended) override
 	{
 		if (!playback) return "replay has not started";
+		if (suspended) {
+			playback_clock.update(now, true);
+			return {};
+		}
 		std::string error;
 		if (playback_clock.direction() < 0 && !is_paused) {
 			if (picture_due) {

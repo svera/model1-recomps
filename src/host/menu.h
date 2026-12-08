@@ -20,6 +20,7 @@ struct menu_item
 	bool heading = false;                 // a section's title (with info: not selectable)
 	bool sub = false;                     // a row belonging to the one above it (indented)
 	std::function<std::string()> below;   // a line under the row when not empty (a mistake to put right)
+	bool separated = false;               // extra space before this row
 };
 
 struct menu_page
@@ -49,7 +50,7 @@ public:
 
 	bool is_open() const { return m_open; }
 	bool capturing() const { return bool(m_capture); }   // (a key or a seed being typed: every key its)
-	void open(menu_page root);            // opens at this page
+	void open(menu_page root, bool paused = true); // opens at this page
 	void close();
 	void push(menu_page p);               // a sub-page
 	void pop();                           // back a page; closes at the top

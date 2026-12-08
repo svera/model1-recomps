@@ -2585,12 +2585,28 @@ available for the deterministic regressions. The ROM-backed local-host test also
 exercises the session's pause, rewind, speed, restart, frame step, end and recording
 resumption while checking unchanged live RAM.
 
-Solo replay entry uses the normal pause controls: P or Start, including Android's
-touch Start; pressing either again exits replay. A/Cross pauses replay playback,
+During a solo race and its instant replay P, Start (including Android's touch
+Start), and the menu controls open the same pause menu; Replay enters the
+current recording, and Resume race exits it. P or Start exits completed and
+multiplayer replays. A/Cross pauses replay playback,
 while B/Circle has no dedicated replay action. Completed recordings are opened through the root menu's Watch replay
 action and begin at the first recorded scene. The menu action is available only
 when all local players have completed recordings; it keeps other players running
-in multiplayer. F8 and the controller Share button are not replay shortcuts.
+in multiplayer. Opening settings holds replay playback without changing its
+play/pause state; closing settings restores that state without catching up elapsed
+menu time. During a solo race, the pause menu offers Resume race, Replay when
+the current recording is available, Display, Sound, Controls and Quit. Entering
+replay replaces Replay with Back to replay; Resume race exits replay and restores
+the live race. Sound settings remain available but playback stays silent.
+Completed and multiplayer replay menus offer Back to replay, Exit replay, Display,
+Controls and Quit. Live Monitor and free camera are hidden during replay, and
+race-disrupting choices remain unavailable during a race.
+Opening the menu during an unpaused, non-LAN Virtua Racing attract sequence
+instead leaves the simulation running with game inputs suppressed and audio
+silenced until the menu closes. The running attract menu offers Close menu
+instead of Resume. This applies only when all local cabinets are in attract
+mode when the menu opens; explicitly paused games stay paused.
+F8 and the controller Share button are not replay shortcuts.
 Page Up and Page Down have no dedicated replay action; timeline seeking, Home
 restart and paused frame stepping remain available.
 Linked recordings recognize the arcade car anchor submitted from FEAD29 as well

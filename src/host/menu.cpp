@@ -189,7 +189,7 @@ bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &asse
 	return true;
 }
 
-void game_menu::open(menu_page root)
+void game_menu::open(menu_page root, bool paused)
 {
 	// (a notice up: hidden with the overlay while the menu is open, the rest of its time counted from when it closes)
 	if (m_toast_until) {
@@ -198,6 +198,7 @@ void game_menu::open(menu_page root)
 		else toast("");
 	}
 	if (!ready()) return;
+	m->doc->GetElementById("title")->SetInnerRML(paused ? "PAUSED" : "MENU");
 	m_stack = { std::move(root) };
 	m_sel_stack.clear();
 	m_sel = first_selectable(m_stack.back());
@@ -265,7 +266,7 @@ void game_menu::build()
 	for (size_t i = 0; i < p.items.size(); i++) {
 		const menu_item &it = p.items[i];
 		rml += "<div class=\"row" + std::string(it.info ? " info" : "") + (it.heading ? " heading" : "") + (it.sub ? " sub" : "") +
-			   (it.value ? " with-value" : "") + (int(i) == m_sel ? " selected" : "") +
+			   (it.separated ? " separated" : "") + (it.value ? " with-value" : "") + (int(i) == m_sel ? " selected" : "") +
 			   "\" id=\"r" + std::to_string(i) + "\"><span class=\"label\">" + escape(it.label) + "</span>";
 		if (it.value) {
 			rml += "<span class=\"value\">";

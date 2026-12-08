@@ -2751,15 +2751,33 @@ static void replay_session_checks(model1 &live, replay_support &source, bool sim
 	assert(session->set_direction(-1, 0).empty());
 	assert(session->update(100000000, 0).empty());
 	assert(session->player()->position() < length);
-	session->change_speed(-1, 100000000);
+	const auto reverse_position = session->player()->position();
+	const auto reverse_offset = session->clock().presentation_offset();
+	assert(session->update(5000000000, 0, true, true).empty());
+	assert(session->player()->position() == reverse_position && !session->paused());
+	assert(session->clock().presentation_offset() == reverse_offset);
+	assert(session->update(5100000000, 0).empty());
+	assert(session->player()->position() < reverse_position);
+	session->change_speed(-1, 5100000000);
 	assert(session->clock().speed() == 0.5);
-	assert(session->restart(100000000).empty());
+	assert(session->restart(5100000000).empty());
 	assert(!session->paused() && session->player()->position() == 0);
 	assert(session->clock().speed() == 0.5);
-	session->pause(100000000);
-	assert(session->step(100000000).empty());
+	assert(session->update(5200000000, 0).empty());
+	const auto forward_position = session->player()->position();
+	const auto forward_offset = session->clock().presentation_offset();
+	assert(session->update(25000000000, 0, true, true).empty());
+	assert(session->player()->position() == forward_position && !session->paused());
+	assert(session->clock().presentation_offset() == forward_offset);
+	assert(session->update(25100000000, 0).empty());
+	assert(session->player()->position() > forward_position);
+	assert(session->restart(25100000000).empty());
+	session->pause(25100000000);
+	assert(session->step(25100000000).empty());
 	assert(session->paused() && session->player()->position() == 1);
-	assert(session->toggle_pause(100000000).empty());
+	assert(session->update(30000000000, 0, true, true).empty());
+	assert(session->paused() && session->player()->position() == 1);
+	assert(session->toggle_pause(30000000000).empty());
 	assert(session->update(1000100000000ull, 0).empty());
 	assert(session->paused() && session->player()->position() == length);
 	session->stop();
@@ -2772,6 +2790,24 @@ static void replay_session_checks(model1 &live, replay_support &source, bool sim
 	assert(input_replay::ram_hash(live) == hash && live.frame_number() == number);
 	assert(recording->frames.size() == length);
 	puts("VR replay session: pause, rewind, speed, restart, step, end and recording resumption; unchanged live RAM");
+}
+
+static void race_menu_policy(const char *dir)
+{
+	model1 machine(load_regions(dir, game::vr::ID));
+	auto host = make_game_host();
+	assert(!host->in_active_race());
+	bool pc_mode = true;
+	host_context context{.machine = machine, .pc_mode = pc_mode};
+	host->start(context);
+	for (const auto [phase, racing] : {
+		std::pair{0x03, false}, std::pair{0x10, false}, std::pair{0x11, false},
+		std::pair{0x12, true}, std::pair{0x13, true}, std::pair{0x14, true},
+		std::pair{0x15, false}, std::pair{0x1c, false}}) {
+		machine.work_ram()[0x1138] = phase;
+		assert(host->in_active_race() == racing);
+	}
+	puts("VR race menu policy: countdown and race phases only");
 }
 
 static void race_restart_with_roms(const char *dir, bool native, bool camera_pictures, bool simulation = true)
@@ -3088,6 +3124,10 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 
 int main(int argc, char **argv)
 {
+	if (argc == 3 && std::string(argv[2]) == "--race-menu-policy") {
+		race_menu_policy(argv[1]);
+		return 0;
+	}
 	if ((argc == 3 || argc == 4) && std::string(argv[2]) == "--game-over-rotation") {
 		game_over_rotation_with_roms(argv[1], argc == 4 ? argv[3] : nullptr);
 		return 0;
@@ -3134,9 +3174,10 @@ int main(int argc, char **argv)
 			"       %s regions-directory --replay-boats [picture-directory]\n"
 			"       %s regions-directory --linked-replay-native\n"
 			"       %s regions-directory --scene-recording-native\n"
+			"       %s regions-directory --race-menu-policy\n"
 			"       %s regions-directory --game-over-rotation [picture-directory]\n"
 			"       %s regions-directory --profile-replay mode frames [scenario]\n",
-			argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+			argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
 		return 1;
 	}
 	for (auto size : {SDL_Point{800, 600}, SDL_Point{801, 601}})
