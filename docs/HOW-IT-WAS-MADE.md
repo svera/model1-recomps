@@ -101,9 +101,19 @@ the BVH, so they cast no shadow.
 The screen-space GAME OVER model (`0x100ede`) is also excluded from the BVH, for both shadows
 and reflections. Both object exclusions are selected by VR's gameplay object callback through
 the generic `object_effects::raytrace` flag, which defaults to enabled; the shared renderer
-does not identify these VR models. Traffic lights remain in reflections-only scenes, preserving
+does not identify these VR models. GAME OVER's foreground classification also keeps it out
+of the BVH independently of the callback. Traffic lights remain in reflections-only scenes, preserving
 the existing behavior. Their nonvisual regression is
 `build/bin/model1_video_test --raytrace-game-over-rom build/vr`.
+
+GAME OVER is also classified as a screen-space foreground object, like the SEGA logo.
+During live results its writer can change from the player's record to the still-world
+record. Pairing it as scenery discarded its own rotation and used the camera's movement
+instead, leaving smooth motion at almost the latest pose. Overlay pairing retains the
+lettering's actual older pose regardless of its writer. The nonvisual regression
+`build/bin/vr_local_host_test build/vr --game-over-rotation` runs live gameplay through
+results and checks quarter/half/three-quarter rotation interpolation across 400 list pairs.
+An optional picture-directory argument exports frames for manual inspection only.
 
 VR's surface policies live in `src/games/vr/video.cpp`: banner lettering, road-marking
 classification and depth bias, grandstand material remapping, car-paint/water reflection
@@ -249,13 +259,13 @@ of 9.991/12.449 and 10.025/12.835 ms before this change, versus 8.242/10.140
 and 8.138/10.361 ms after. These short runs include CPU work and exclude desktop
 presentation; the result is scene- and hardware-dependent.
 
-In the desktop game, set **Display > Quality > Ray tracing** to Half or
-Full to enable shadows, reflections and tunnel lighting (Off by default). The setting is saved and shared between local
-cabinets. It uses the GPU when the selected 3D renderer supports it. The environment variables
+In the desktop game, **Display > Quality > Ray-traced shadows** and **Ray-traced
+reflections** independently select Off, Half or Full. Both are needed for tunnel
+lighting. Settings are saved and shared between local cabinets. They use the GPU
+when the selected 3D renderer supports it. The environment variables
 `M1_RT_SHADOWS=1` and `M1_RT_GPU=1` remain available for headless tools; a saved
 desktop setting takes precedence.
-Older settings migrate to Off if both effects were off; otherwise both are enabled,
-using Half if either previously enabled effect used Half, and Full otherwise.
+Older combined ray-tracing settings migrate to both controls.
 
 Half reuses one
 shadow sample within a 2x2 pixel block of a single visible polygon, tracing
@@ -299,7 +309,7 @@ run here; appearance and performance are not established for every scene or plat
 
 ## Virtua Racing ray-traced reflections
 
-Reflections use the shared **Display > Quality > Ray tracing** setting.
+Reflections use the **Display > Quality > Ray-traced reflections** setting.
 In headless Virtua Racing tools, use `M1_RT_REFLECTIONS=1`;
 `M1_RT_GPU=1` selects GPU tracing, otherwise the CPU is used. A saved desktop
 setting takes precedence. If the selected GPU backend cannot trace, the CPU fallback
@@ -352,6 +362,13 @@ Overlapping faces within each model retain their original order. Ambiguous pairs
 add no constraints; a cycle leaves that car's original ordering intact.
 Other cars, scenery, shadows and foreground overlays are not regrouped.
 This applies with reflections Off as well.
+A road face's flat key can also sort it after a car resting on it: keyed by its
+far end, a face ending under the car painted over the body panels and shadow,
+leaving only the wheels and wing. Such a scenery surface now moves earlier, just
+ahead of the first overlapping car face lying on the camera side of (or on) all
+of its corner-triangle planes. It passes only faces it cannot cover and stops at
+the first face that might lie behind it, so a few cases remain unchanged, such as
+another car's shadow on differently sloped road.
 The nonvisual `--object-part-order` video test covers near/far tyres,
 both sort paths and excluded objects; appearance is checked manually.
 VR's car records, model tables and reflection-material rules live in
@@ -584,8 +601,9 @@ launcher kept next to it); each package gets the shared `assets/ui` and `assets/
 `assets/games/<name>`. The Linux package (`<File>Recomp-linux.tar.gz`, `-deck` until v1.3.2) is one x86-64 build
 made in Valve's Steam Runtime, so it runs on SteamOS on the Deck as well as on other current distributions. Whatever is only one game's sits under its own folders, even outside the program: VF's
 select-icon renders (`tools/games/vf/select_icons`, into `assets/games/vf/select_icons`), its hi-res skies and
-widescreen sides (`assets/games/vf/backgrounds`; the host only looks for skies, and only shows the Background filter,
-when the game's `video_traits` lists some). Each game's `romset.cpp`
+widescreen sides (`assets/games/vf/backgrounds`; the host only looks for skies when the game's `video_traits`
+lists some. VR normally draws its live tile sky, but uses its reconstructed panorama when
+Background filter is Smooth above 1x; replay uses the same filter). Each game's `romset.cpp`
 registers its set with the shared loader too, so `tests/romset_test` finds a game's set by name. The shared video code says "scenery" and "a moving model's shadow" for what VF calls stages
 and fighters (`video_traits::scenery_polys_end` sets where a game's scenery polygons end), and the build flags are
 `M1_NATIVE` and `M1_GPU3D_METAL` / `M1_GPU3D_SDL`.
@@ -1081,7 +1099,18 @@ Scripted camera paths and recording are initialized only in the standard host. V
 local-multiplayer host returns before that initialization, so these environment variables do not
 enable paths or recording there; interactive free camera is available in both host loops.
 
-## VR's race-finish HUD placement
+## VR's race-start and race-finish HUD placement
+
+HUD edge pinning also remains active through race-start phase `0x13`, between
+countdown/grid `0x12` and racing `0x14`. Omitting that short transition made the
+captions, gauges and map briefly return to 4:3 positions while the course stayed
+wide. The nonvisual `--hud-transition` ROM regression checks uninterrupted
+edge offsets on every frame from countdown into racing on Beginner and
+Intermediate, without modifying RAM.
+Manual inspection of 16:9 countdown, start and GO frames confirmed stable HUD
+anchors. Run the offset regression with
+`build/bin/model1_video_test build/vr --hud-transition`; it does not compare
+rendered pixels.
 
 Widescreen HUD edge pinning must remain active after racing phase `0x14`.
 The speed readout, position gauge, lap times, position pointer and circuit map
@@ -2075,11 +2104,18 @@ stitch of art that does not repeat joins better than the plain wrap.
 Full distance also adds cars outside the arcade's camera-specific cell mask in player and Live Monitor
 views. The original drawing checks at `FEF9F3`, `FEFDB2` and `FEFE08` remain untouched: admitting cars
 through those CPU loops changes emulated timing. Instead the renderer attaches missing active cars
-to the same world matrix as the extra scenery. It uses each car's complete distant model (`record+A8`)
-and the position, suspension height, yaw, pitch and roll used by `FEFB8F`. Already-visible cars and
-the camera's own player record are excluded, avoiding duplicates. All 16 car records are considered.
-These additional distant cars use the arcade's simpler complete models even with LOD Off; LOD Off
-still preserves full detail inside the original visibility range. Arcade distance adds no cars.
+to the same world matrix as the extra scenery, using the position, suspension height, yaw, pitch and
+roll used by `FEFB8F`. Already-visible cars and the camera's own player record are excluded, avoiding
+duplicates. "Already visible" means the cars `FEFB8F` actually put in the display list being written
+(its parts reach `FF8500` from `FEFC3C`, `FEFCA4`, `FEFCE6` and `FEFD18` with the car in R19), not the
+mask read again at the scenery: `FF7C40` rebuilds the mask between the car pass and the scenery, so a
+car crossing a cell edge was otherwise drawn twice, or for one list not at all. All 16 car records are considered. With LOD Off, each additional car repeats the
+full-detail path at `FEFC3F`: the shadow (`2E06A0`, flattened by the pitch and roll cosines), the body
+(`record+AC`) and the wheel set chosen from `FF13B9` by `record+B4`. Each part gets a stable key, so
+smooth motion pairs it across frames. A replay camera can then follow or pass a car crossing the live
+camera's cell mask without the car switching models. With LOD On, the additional cars use the
+arcade's one-piece distant model (`record+A8`), matching its own distance choice. Arcade distance adds
+no cars.
 
 The car-distance regression compares otherwise identical machines with and without only these host
 objects, with LOD and smooth motion on and off. It requires changed rendered pictures alongside exact
@@ -2141,6 +2177,15 @@ visibility boundary, a banner, a flag or a palm jumped one frame forward, and th
 rides one step back. The pose tests now also follow each record from its last drawn update to its
 first culled update, and they require the same matrices and models in both.
 
+The Acropolis fleet reuses five boat models across ten boats in one record. When a fleet
+returns from renderer-only copies to arcade submissions, smooth replay keeps every older
+copy and pairs each new submission to the closest matching copy in world space. Pairing
+only by record and model collapsed the repeated boats onto the first copy, pulling boats
+away from their proper positions during interpolation. The nonvisual regression
+`build/bin/vr_local_host_test build/vr --replay-boats` drives the Expert course across
+visibility transitions and checks all ten submissions, the repeated models' separation at
+quarter/half/three-quarter fractions, unchanged RAM and zero replay CPU calls.
+
 Each part's matrix is attributed to its R25 record rather than a stale car record for smooth motion.
 The Expert course's roadside advertisement uses the same ownership at caller `FFB607`; otherwise
 the camera-follow interpolation for the stale car makes the sign move as the camera turns.
@@ -2185,6 +2230,25 @@ The wheel check also compares the three Bay Bridge rides' poses, and it requires
 copy of each wheel part for each culled gate while the rides run. In 6,000 attract frames, 658 of
 677 wheel gates fail, the renderer draws 1,974 wheel parts, and all 11,657 compared poses of
 animated props match. Arcade mode is unchanged.
+
+Three more props test `501AA0..501ABC` at their handler's address plus `0F`: the roller coaster
+(`FFD644`, drawn at the fixed position `FFD73A` and turned by its record's yaw), the light pole
+with a pass-by sound (`FFABE0`) and the Expert course's roadside advertisement (`FFB57E`). They
+were missing from the supplement list. A replay that followed a rival showed the coaster only
+while the player's mask included its cell, so it disappeared and reappeared. The renderer now
+draws these from their records. Their draw callers (`FFD72B`, `FFACB3`, `FFB607`) own their
+matrices for smooth motion and bypass the submission budget in Full mode like the other props.
+The advertisement's arcade draw turns the specular term on (command 7). The renderer's copy
+keeps the scenery batch's setting, so a culled advertisement can lack a highlight.
+
+The attract and race demos never make the player's mask pass the coaster's or that pole's gate.
+`build/bin/model1_video_test build/vr --direction-signs` therefore first runs a 6,000-frame
+Beginner race with both gates forced open (test only). It requires more than 1,000 opened gates
+and compares every CPU pose of the two props with its record pose: 1,332 coaster and 3,996 pole
+poses match. `--acropolis-boats` checks the advertisement on the Expert course: the renderer
+draws 692 culled copies, and all 71 compared poses match. Two struck, tumbling props
+(`FFB8AA`, which tests `501AC0` at `FFB8C0`, and `FFBBE4` at `FFBBF3`) are still not
+supplemented.
 
 The fixed arrow boards at Big Forest's pit exit have their own wide-mask gate at `FFD0E2`.
 The renderer draws a culled board from its translation, three rotations and the handler's
@@ -2501,6 +2565,947 @@ gamepad button.
 runs a scripted race with both interpreter and native CPU execution, including two restarts after
 the `0x13` transition. `make test-host-gamepads` checks the hold timing and combination suppression.
 These are nonvisual checks; the controller shortcut has not been tested on an Android device.
+
+## VR's scene replay and long-race profiling
+
+Replay is a VR-only host feature. The shared `game_host` exposes one optional
+`replay_support` capability; other games do not implement replay methods. VR's host
+owns recording policy, while `src/games/vr/replay.cpp` owns the
+isolated viewer, playback clock, pause/seek/restart state, camera actions and
+freeze/resume lifecycle. Both desktop host loops use that same session through
+`src/host/replay_session.h`, retaining their own window, audio, input-edge detection
+and picture scheduling. Replay input mappings live in `src/games/vr/replay_controls.h`,
+not the shared gameplay bindings. The session implementation is linked only into
+VR hosts and their tests, including the Android VR host.
+
+General input replay and Model 1 scene capture, interpolation and renderer settings
+remain shared mechanisms. Production viewing uses scene playback with unconditional
+frame/RAM verification and no simulation CPU calls; verified simulation replay stays
+available for the deterministic regressions. The ROM-backed local-host test also
+exercises the session's pause, rewind, speed, restart, frame step, end and recording
+resumption while checking unchanged live RAM.
+
+During a solo race and its instant replay P, Start (including Android's touch
+Start), and the menu controls open the same pause menu; Replay enters the
+current recording, and Resume race exits it. P or Start exits completed and
+multiplayer replays. A/Cross pauses replay playback,
+while B/Circle has no dedicated replay action. Completed recordings are opened through the root menu's Watch replay
+action and begin at the first recorded scene. The menu action is available only
+when all local players have completed recordings; it keeps other players running
+in multiplayer. Opening settings holds replay playback without changing its
+play/pause state; closing settings restores that state without catching up elapsed
+menu time. During a solo race, the pause menu offers Resume race, Replay when
+the current recording is available, Display, Sound, Controls and Quit. Entering
+replay replaces Replay with Back to replay; Resume race exits replay and restores
+the live race. Sound settings remain available but playback stays silent.
+Completed and multiplayer replay menus offer Back to replay, Exit replay, Display,
+Controls and Quit. Live Monitor and free camera are hidden during replay, and
+race-disrupting choices remain unavailable during a race.
+Opening the menu during an unpaused, non-LAN Virtua Racing attract sequence
+instead leaves the simulation running with game inputs suppressed and audio
+silenced until the menu closes. The running attract menu offers Close menu
+instead of Resume. This applies only when all local cabinets are in attract
+mode when the menu opens; explicitly paused games stay paused.
+F8 and the controller Share button are not replay shortcuts.
+Page Up and Page Down have no dedicated replay action; timeline seeking, Home
+restart and paused frame stepping remain available.
+Linked recordings recognize the arcade car anchor submitted from FEAD29 as well
+as the standalone driver anchor from FEFB46; the linked anchor is not a rear-view
+pivot. Without it, the linked countdown never became ready for recording.
+
+Replay presentation now records renderable scenes instead of reconstructing the
+simulation for each seek. Scenes retain display lists, dynamic geometry, materials,
+lights, tiles and interpolation history. Unchanged 4 KiB memory pages and compressed
+archive chunks of up to 16 KiB are shared across the recording. Each frame references its
+own retained data, without a chain of deltas. Normal recording retains frame
+numbers and RAM hashes, but not simulation inputs, external events or checkpoints.
+Scene viewing checks captured frame/RAM integrity; it does not re-execute the
+simulation. Tests and diagnostics can set `host_context::race_replay_verify_simulation`
+to retain the additional data and bounded checkpoints needed for verified
+deterministic simulation replay.
+
+The next check was whether background capture and retained storage could sustain
+a long race. `tests/games/vr/local_host_test.cpp` has a native profiling mode:
+
+```sh
+make build/bin/vr_local_host_test
+build/bin/vr_local_host_test build/vr --profile-replay off 18000 qualifying
+build/bin/vr_local_host_test build/vr --profile-replay inputs 18000 qualifying
+build/bin/vr_local_host_test build/vr --profile-replay scenes 18000 qualifying
+build/bin/vr_local_host_test build/vr --profile-replay scenes-only 18000 qualifying
+```
+
+`scenes` retains simulation data for comparison with the historical profiles below;
+`scenes-only` matches production recording. Repeat with `off-drawn`, `inputs-drawn`,
+`scenes-drawn` and `scenes-only-drawn` to include CPU 1x smooth
+rendering, with ray tracing disabled. Run workloads sequentially, not concurrently,
+to avoid CPU contention. The default scenario is `views` in PC mode; `qualifying`
+uses the existing automatic driver with arcade rules. The harness starts at race
+phase `0x14`, applies ordinary scripted inputs and leaves the race timer intact.
+
+These are unpaced processing benchmarks, not desktop FPS, GPU, ray-tracing or
+visual-correctness checks. 18,000 machine frames represent 312.912 seconds at
+`16000000 / (656 * 424)` Hz, with a 17.384 ms frame budget. The harness deliberately
+continues through results, menus and attract mode after the race finishes.
+`racing_frames` and `first_results` distinguish real racing from that continuous
+session stress workload.
+
+JSON Lines output records memory every 600 frames, frame-work mean/p50/p95/p99/
+maximum and budget exceedances, and separate simulation, recording, rendering and
+checkpoint times. A cumulative RAM digest is computed outside measured frame work
+for comparison at matching sample positions. Memory accounting separates retained
+scenes, estimated checkpoint payload and input allocations from process RSS and
+peak RSS. macOS also reports physical footprint and compressed memory; those two
+fields are `null` on Linux. Scene accounting excludes checkpoints, temporary
+compression buffers and allocator overhead, so its limit is not a process-memory
+limit.
+
+On the same machine, sequential 3,000-frame qualifying runs measured the previous
+combined recording against scene-only recording, before the camera-sharing change
+described below. The RAM digest was identical
+(`4eabfa4dd520a987`), and scene playback used zero simulation CPU calls.
+Estimated retained scene/checkpoint/frame allocations fell from 293.782 MiB
+(121.444 + 171.900 + 0.438) to 121.602 MiB (121.446 + 0 + 0.156),
+approximately 172.180 MiB or 58.6%. Process RSS at the end of recording fell
+from 875.672 to 685.391 MiB; RSS also includes non-recording allocations and
+allocator effects. Mean recording work was 2.803 versus 2.822 ms/frame in these
+individual runs, so this measurement does not establish a speed improvement.
+The frame-allocation figure includes the frame vector even in scene-only mode.
+
+Spectator camera rigs occur in both presentation-list metadata and logical 3D
+history. Giving each rig vector its own compression section aligns its chunks
+with the existing logical-history camera section, allowing the same exact bytes
+to share storage. The serialized data and independent scene loading are unchanged.
+In sequential 3,000-frame qualifying runs, scene-only retention fell from
+121.445 to 95.100 MiB (21.7%); the RAM digest remained `4eabfa4dd520a987`,
+and 129 direct seeks and all 3,000 reverse loads used zero simulation CPU calls.
+Recording times in individual runs varied, so they do not establish a speed change.
+
+### Baseline capture costs and memory limit
+
+The first profiling pass, before the record-sharing changes below, used six
+sequential runs on Apple M5 Max / macOS 27.0.1:
+
+| Mode | Completed frames | Mean work | p95 work | p99 work | Maximum work |
+| --- | --- | --- | --- | --- | --- |
+| Off, headless | 18,000 | 0.809 ms | 1.086 ms | 1.244 ms | 2.139 ms |
+| Inputs, headless | 18,000 | 1.127 ms | 1.418 ms | 1.561 ms | 2.533 ms |
+| Scenes, headless | 11,776 | 4.302 ms | 4.728 ms | 5.006 ms | 13.128 ms |
+| Off, CPU-rendered | 18,000 | 2.603 ms | 3.202 ms | 3.460 ms | 4.698 ms |
+| Inputs, CPU-rendered | 18,000 | 2.919 ms | 3.526 ms | 3.789 ms | 4.935 ms |
+| Scenes, CPU-rendered | 11,762 | 6.213 ms | 6.830 ms | 7.232 ms | 12.372 ms |
+
+No measured frame work exceeded the 17.384 ms budget in these runs. The separately
+timed recording stage averaged 3.330 ms/frame headless and 3.402 ms/frame with
+rendering, versus 0.312/0.314 ms for inputs and hashes alone. Checkpoint capture
+occasionally spiked: its headless scene-run maximum was 7.013 ms, versus 1.470 ms
+in the CPU-rendered scene run. Means cover different completed intervals because
+scene recording stops earlier; subtracting whole-run means is not a
+matched-duration overhead estimate.
+
+The four off/input controls completed 18,000 frames, including 13,307 racing frames
+(about 231 seconds), with first results at frame 13,702 (about 238 seconds).
+**Both scene runs hit the 512 MiB scene cap before that race finished.** Their
+successful prefixes lasted 204.714 and 204.471 seconds, retaining 511.948 and
+511.969 MiB of accounted scene data. Scene growth averaged about 145 MiB per
+simulated minute. Earlier runs reached the cap closer to 210 seconds; compressed
+sharing and storage totals vary slightly between runs, so this is not a guaranteed
+maximum recording duration.
+
+Bounded checkpoints retained an estimated 171.538 MiB, separately from the scene
+cap; input allocations at the cap were 1.750 MiB. Recording-process physical
+footprint was 1321.751 MiB headless and 1327.892 MiB with CPU rendering, about
+1.3 GiB. RSS can drop when macOS compresses pages without reducing retained scene
+data, which is why footprint and compressed-memory counters accompany RSS.
+
+The cap returns `replay scene recording memory limit reached`. The profiling CLI
+returns 3 for this expected limit, 0 on completion, 1 on other failures, and 2 for
+invalid profiling arguments. `completed_frames`, end-sample memory and digest
+describe the successful prefix; `attempted_frames` and timing samples also include
+the failed capture attempt. The game host discards failed recordings rather than
+silently evicting scenes or falling back to reconstruction. The diagnostic harness
+retains the prefix only long enough to benchmark its playback.
+
+### Direct seeking, rewind and verification
+
+Each scene run loaded 129 targets across its retained history, then traversed every
+successful frame in reverse. The presentation machine's simulation CPU callback
+was counted and had to remain unused; the scene player checked captured frame
+numbers and RAM hashes on every load. These timings exclude rendering:
+
+| Recorded prefix | Direct seek mean / p95 / max | Reverse mean / p95 / max | Simulation CPU calls |
+| --- | --- | --- | --- |
+| 11,776 frames | 1.332 / 1.540 / 1.729 ms | 1.243 / 1.458 / 2.566 ms | 0 |
+| 11,762 frames | 1.293 / 1.531 / 1.786 ms | 1.230 / 1.442 / 2.005 ms | 0 |
+
+Opening the diagnostic presentation machine raised process physical footprint to
+1546.205 and 1555.424 MiB, about 1.5 GiB. All six modes had identical cumulative
+RAM digests at 19 common sample positions through frame 11,400; all four complete
+control runs also had identical final digests. This checks that capture and
+rendering did not perturb the scripted simulation, not that scene viewing performs
+deterministic re-execution.
+
+The native ROM-backed replay regressions also passed: complete-race retention,
+direct scene access, camera overrides, unchanged live state, corrupted-hash
+rejection, checkpoint seeking and linked peer retirement. CLI checks covered the
+default scenario, drawn mode, single-frame playback and explicit invalid-argument
+failures. The actual game executable was built and matched `vr-native`.
+
+This established retained scene growth, not reconstruction or seek latency, as the
+immediate bottleneck.
+
+### Sharing stable scene records independently
+
+The initial archive compressed one continuous byte stream at fixed 16 KiB offsets.
+Variable-length visibility and object records shifted later chunk boundaries.
+Unchanged geometry and older display lists could therefore get new compressed
+representations merely because preceding state grew. Raw `render_object` and
+visibility copies also included padding and unused optional storage.
+
+Capture diagnostics now report allocations by semantic section on two adjacent
+frames every 300 machine frames (`M1_LOG_REPLAY_SCENES=1`). Sampling only every
+300th frame had hidden the more expensive new-list phase: adjacent baseline
+captures retained about 16 KiB versus 61-79 KiB. The new-list phase allocated
+substantial list-metadata and slot data, not just changing RAM.
+
+The archive now starts chunks independently at RAM, material, display-list,
+visibility, camera and geometry sections. Each interpolation slot's polygon and
+object descriptors are kept separately from its changing matrix, lighting and
+visibility state. Historical lists and stable slot records can reuse the same
+compressed chunks regardless of their position in the frame archive. Object and
+visibility fields are serialized explicitly; optional values store a presence flag
+and only their active payload. Each chunk records its own uncompressed length.
+The existing CRC-indexed pool still confirms exact compressed-byte equality and
+length before sharing, so hash collisions do not alter retained data.
+
+Frames remain independently accessible. Loading concatenates that frame's direct
+chunk references and restores the same render state, without replaying another
+frame or following deltas. Polygon, texture and character-page sharing, input/hash
+recording, verification checkpoints and the 512 MiB scene cap are unchanged.
+
+The same sequential 18,000-frame qualifying workload was repeated with drawing
+disabled and with CPU 1x smooth rendering / ray tracing off:
+
+| Mode | Completed frames | Retained scenes | Mean / p95 / p99 work | Recording mean |
+| --- | --- | --- | --- | --- |
+| Scenes, headless | 18,000 | 454.959 MiB | 4.313 / 4.864 / 5.268 ms | 3.403 ms |
+| Scenes, CPU-rendered | 18,000 | 456.540 MiB | 6.231 / 7.001 / 7.415 ms | 3.528 ms |
+
+**Both runs now complete the real race and all 312.912 seconds of the continuous
+session without hitting the unchanged cap.** Race duration and first-results
+frame remain identical to the controls. At matching frame 11,400, retained scenes
+fell from 495.956 to 296.011 MiB headless (40.32% less), and from 496.539 to
+297.005 MiB with CPU rendering (40.18% less). Whole-session retained growth averaged
+83.75-84.05 MiB per simulated minute, down from about 145 MiB/min in the baseline.
+These whole-session rates include results/menus and are not a promise for every
+course or longer race.
+
+No frame work exceeded the 17.384 ms budget. Maximum work was 7.708 ms headless
+and 10.557 ms with CPU rendering. More independently compressed records slightly
+increase recording-stage costs compared with the baseline; whole-run means still
+cover different intervals and are not matched-duration overhead estimates.
+Checkpoint payload remained 171.538 MiB, with 3.500 MiB of input allocations at
+18,000 frames. Recording footprint was 1242.361/1251.517 MiB despite retaining
+more history than the capped baseline. Opening the diagnostic presentation machine
+raised footprint to 1447.502/1457.798 MiB. macOS compressed some pages during the
+headless run, so RSS alone would overstate the memory improvement.
+
+Both complete recordings passed all 30 cumulative RAM samples through frame
+18,000 against the original off/input controls, including the identical final
+digest. All 18,000 frames were then traversed in reverse with captured frame/RAM
+checks and zero simulation CPU calls:
+
+| Recording | Direct seek mean / p95 / max | Reverse mean / p95 / max |
+| --- | --- | --- |
+| Headless capture | 1.265 / 1.465 / 1.652 ms | 1.196 / 1.411 / 1.905 ms |
+| CPU-rendered capture | 1.259 / 1.465 / 1.583 ms | 1.197 / 1.416 / 1.939 ms |
+
+Playback timings exclude rendering. The focused nonvisual scene regression also
+changes every slot's transform and grows one geometry record ahead of other stable
+records, requiring less than 16 KiB of new accounted storage. Loading the old and
+new scenes out of order checks polygon/material descriptors, active and absent
+optional transforms/bounds/lights, visibility and independent renderer settings.
+This validates sharing and state restoration, not rendered appearance. The
+memory cap still bounds longer recordings; this change does not add Live Monitor
+cameras, followed-car selection or uncaptured geometry.
+
+An extended 30,000-frame target confirmed that the limit still fails explicitly:
+the optimized recording retained 19,944 frames (346.706 seconds), then stopped on
+attempt 19,945 at 511.969 MiB with exit status 3. The completed race remained within
+that prefix; the diagnostic rewind checked every retained frame with zero CPU
+calls. This is a measured continuous-session limit, not a new guaranteed race
+duration.
+
+Native and interpreter ROM-backed replay regressions passed again, including
+camera overrides, checkpoint seeking, corrupted-hash rejection and linked peer
+retirement. The game executable was rebuilt and matched `vr-native`. Four replay
+camera views and a CPU ray-traced view were manually inspected for car geometry,
+materials and HUD presentation; no automated screenshot or rendered-pixel
+comparisons were used. The temporary inspection pictures were removed.
+
+### Recording timestamped 3D updates separately from machine ticks
+
+The game's 3D display lists generally update on alternating machine ticks, near
+30 Hz, while the emulated board runs at about 57.52 Hz. Previously each tick
+archived all three logical 3D histories again, even when interpolation was still
+using the same source states. Shared compressed chunks avoided much duplicated
+payload, but repeated chunk-reference arrays and compression work remained.
+Intermediate ticks are not simply interpolated pictures: CPU, I/O and audio still
+execute, and RAM, tiles, sky and display-list staging can change independently.
+
+Each tick now retains a presentation packet and direct references to three
+immutable, timestamped 3D-history packets. Unchanged histories reuse the existing
+packets instead of recompressing them or allocating their reference arrays again.
+A bounded cache holds the last three serialized logical states and weak packet
+references. Reuse requires exact serialized-byte equality, not just a matching
+display-list hash, timestamp or fixed every-other-tick schedule. Lighting,
+visibility or geometry changes at the same timestamp therefore still produce a
+new record; empty histories and cuts are retained too. The cache's raw-byte
+high-water capacity is charged to scene accounting.
+
+The per-tick presentation packet deliberately keeps full renderer-callback RAM,
+display-list buffers and staging/metadata, materials, tiles and sky state.
+Polygon, texture and character pages are still checked each tick. This preserves
+arbitrary renderer callbacks, non-smooth display-list compatibility and the
+existing full captured-RAM checks; it is not a HUD-only packet. Inputs, sound/link
+events and RAM hashes remain recorded at every executed machine tick, and
+deterministic replay checkpoints are unchanged. Loading restores the tick packet
+and its three directly referenced histories, without traversing previous ticks.
+Source timestamps remain available to the existing interpolation and camera-cut
+logic, including during reverse playback.
+
+Repeating the same sequential 18,000-frame qualifying workload produced:
+
+| Mode | 3D records / machine ticks | Retained scenes | Mean / p95 / p99 work | Recording mean / p95 |
+| --- | --- | --- | --- | --- |
+| Scenes, headless | 8,841 / 18,000 | 394.434 MiB | 3.362 / 4.030 / 4.263 ms | 2.447 / 2.903 ms |
+| Scenes, CPU-rendered | 8,841 / 18,000 | 396.015 MiB | 5.209 / 6.063 / 6.387 ms | 2.546 / 2.973 ms |
+
+`scene_3d_records` in profiling memory rows counts newly retained immutable
+logical-history packets, including the initial empty state; it does not count
+rendered pictures or tick wrappers. Both runs still retained all 18,000 ticks,
+including 13,307 racing ticks and first results at tick 13,702. The lower
+whole-session 3D-update rate also includes results, menus and attract mode.
+
+Compared with the stable-record-sharing pass above, retained scene storage fell
+another 13.30% headless and 13.26% with CPU rendering. Mean recording-stage work
+fell 28.09% and 27.83% over the same completed interval. Storage did not halve:
+the per-tick presentation dependencies intentionally remain, and compressed
+payload sharing had already removed much duplication. Neither run exceeded the
+17.384 ms work budget; maximum work was 11.119/10.034 ms. Checkpoint payload and
+input allocations stayed at 171.538 and 3.500 MiB respectively.
+
+Recording-process physical footprint was 1185.423/1193.267 MiB, rising to
+1386.548/1394.345 MiB with the diagnostic presentation machine. Headless recording
+RSS was only 640.984 MiB while macOS reported 551.313 MiB compressed, illustrating
+again why RSS alone does not describe retained storage.
+
+All 30 cumulative RAM samples matched all four original off/input controls, with
+the same final digest `c47567e569a31190`. Each recording passed 129 direct seeks
+and all 18,000 reverse loads with captured frame/RAM validation and zero
+simulation CPU calls:
+
+| Recording | Direct seek mean / p95 / max | Reverse mean / p95 / max |
+| --- | --- | --- |
+| Headless capture | 1.243 / 1.461 / 1.528 ms | 1.187 / 1.406 / 1.780 ms |
+| CPU-rendered capture | 1.266 / 1.530 / 1.865 ms | 1.193 / 1.411 / 2.650 ms |
+
+These playback timings exclude rendering. An extended 30,000-tick target stopped
+explicitly with exit status 3 on attempt 23,168, retaining 23,167 ticks
+(402.735 seconds), 11,425 logical records and 511.986 MiB of scenes. That is
+16.16% more continuous-session duration than the preceding sharing pass, with the
+same 512 MiB cap, not a guaranteed maximum race length. The successful prefix
+matched all 30 control samples through tick 18,000; every retained tick passed
+reverse-load checks with zero CPU calls (1.193 ms mean, 1.408 ms p95).
+
+Focused nonvisual tests cover held 3D histories with independently changing
+tick/RAM/tile/sky state, irregular update timing, same-timestamp lighting changes,
+empty histories and out-of-order restoration. Native and interpreter ROM-backed
+replay regressions passed, including camera overrides, unchanged live state,
+corrupted-hash rejection, checkpoint seeking and linked peer retirement. Current
+ray-tracing-setting checks passed, and the actual game executable was rebuilt
+and matched `vr-native`. Four replay camera views and a CPU ray-traced view were
+manually inspected; no automated screenshot or rendered-pixel comparisons were
+used. Temporary inspection pictures were removed. This storage change does not
+add Live Monitor cameras, followed-car selection or uncaptured geometry.
+
+### Sharing the remaining per-tick RAM presentation data
+
+The next pass measured every accounted allocation, rather than extrapolating from
+the two adjacent diagnostic samples. `M1_LOG_REPLAY_SCENES=all` emits section
+allocations for every capture; other values retain the adjacent-frame sampling.
+Diagnostics distinguish presentation and 3D chunks and include packet-reference
+capacity, wrappers, asset pages and raw-cache growth. Summing all section rows
+matched the total scene accounting exactly across the initial capture and all
+18,000 ticks:
+
+```sh
+M1_LOG_REPLAY_SCENES=all build/bin/vr_local_host_test build/vr \
+  --profile-replay scenes 18000 qualifying > profile.jsonl 2> sections.log
+```
+
+Diagnostic runs are for retention attribution, not clean capture timing: logging
+and section-map bookkeeping add work. Separate runs with diagnostics disabled
+provide the performance figures below. All workloads ran sequentially.
+
+RAM was the largest retained section: 128.698 MiB of the 394.434 MiB recording.
+It contributed 101.014 MiB during the 13,701 ticks before first results and
+27.676 MiB during the remaining 4,299 ticks. The pre-results interval also includes
+non-racing transitions; the harness still counted 13,307 actual racing ticks.
+Raw RAM had already been compressed in 16 KiB chunks, but sparse writes could
+require a new compressed representation of the whole chunk.
+
+NV RAM and work RAM now have independent packets of compressed 4 KiB pages.
+Exact comparisons against one cached raw copy per RAM buffer reuse unchanged
+pages without recompressing them; a wholly unchanged buffer reuses its packet.
+Changed pages use the existing CRC-indexed compressed pool with exact byte/length
+confirmation. Each tick's packet references all its pages directly, without a
+delta chain. The two raw caches add 320 KiB to charged cache capacity, not 320 KiB
+per tick. Loading checks the RAM sizes and restores every byte before renderer
+callbacks and captured-RAM verification. This does not omit RAM, skip ticks,
+weaken hashes or change simulation/checkpoint behavior.
+
+A full-run 8 KiB-page alternative retained 372.267 MiB, versus 371.601 MiB with
+4 KiB pages, so the smaller measured option was kept. Finer pages add compressed
+record and reference overhead; the gain is not the size of all unchanged RAM.
+The 4 KiB pass also shortened the remaining presentation packet enough to halve
+its reference-vector capacity:
+
+| Accounted section, complete 18,000-tick recording | Before | After |
+| --- | --- | --- |
+| RAM chunks / independent RAM packets, including their references | 128.698 MiB | 120.592 MiB |
+| Remaining presentation packet references | 35.158 MiB | 17.579 MiB |
+| Presentation display lists | 51.937 MiB | 51.937 MiB |
+| Presentation list geometry | 32.637 MiB | 32.637 MiB |
+| Presentation tiles | 13.339 MiB | 13.339 MiB |
+| Total scenes, including wrappers, caches and other sections | 394.434 MiB | 371.601 MiB |
+
+RAM retention fell to 94.472 MiB before first results and 26.108 MiB afterward,
+excluding the initial capture. The remaining sections were not removed or
+resampled to obtain the saving.
+
+Final runs without allocation diagnostics used the same 312.912-second qualifying
+workload and retained all 18,000 ticks and 8,841 3D records:
+
+| Mode | Scenes | Mean / p95 / p99 work | Recording mean / p95 | Over-budget work samples / maximum |
+| --- | --- | --- | --- | --- |
+| Headless | 371.601 MiB | 2.889 / 3.418 / 3.664 ms | 2.073 / 2.426 ms | 0 / 6.895 ms |
+| CPU 1x smooth, ray tracing off | 373.183 MiB | 4.752 / 5.561 / 6.029 ms | 2.248 / 2.628 ms | 1 / 25.001 ms |
+
+Scene storage fell another 5.79%/5.77% from the timestamped-3D pass. Recording
+footprint was 1155.126/1165.001 MiB, rising to 1359.689/1369.798 MiB during
+diagnostic playback. Checkpoints and input allocations remained 171.538 and
+3.500 MiB. These are separate unpaced processing runs, not guaranteed desktop
+frame times; the CPU-rendered run did have one sample above the 17.384 ms budget.
+
+Both runs matched all 30 cumulative RAM samples against all four original
+off/input controls and the final digest `c47567e569a31190`. Each passed 129 direct
+seeks and all 18,000 reverse loads with frame/RAM checks and zero CPU calls:
+
+| Recording | Direct seek mean / p95 / max | Reverse mean / p95 / max |
+| --- | --- | --- |
+| Headless | 1.213 / 1.292 / 1.350 ms | 1.182 / 1.279 / 2.334 ms |
+| CPU-rendered | 1.238 / 1.320 / 1.360 ms | 1.195 / 1.278 / 3.417 ms |
+
+Playback timings exclude rendering. The extended 30,000-tick target retained
+24,767 ticks (430.550 seconds), then failed explicitly on attempt 24,768 at
+511.999 MiB with exit status 3. This is 6.91% longer than the preceding pass with
+the same 512 MiB cap, not a guaranteed maximum race duration. All common RAM
+samples matched the preceding cap run; all 24,767 retained ticks passed reverse
+checks with zero CPU calls (1.192 ms mean / 1.296 ms p95). This run had one
+over-budget work sample, with a 21.124 ms maximum.
+
+The focused nonvisual regression changes one byte in incompressible RAM and
+requires less than 12 KiB of new storage, then changes bytes across a page boundary
+and at both RAM buffers' endpoints. Loading old and new scenes out of order checks
+the entire NV/work RAM contents. Native and interpreter ROM-backed replay
+regressions and current ray-tracing-setting checks passed; the rebuilt game
+executable matched `vr-native`. Four camera views and a CPU ray-traced view were
+manually inspected for car geometry, materials and HUD state. No automated
+screenshot or rendered-pixel comparisons were used, and all temporary inspection
+pictures were removed.
+
+### Deduplicating replay asset pages
+
+Polygon, texture and character RAM still retain every byte in immutable 4 KiB
+pages. A per-recording CRC32-indexed pool shares identical pages across positions,
+asset types and captures; a full byte comparison confirms every match, including
+hash collisions. Unchanged pages at the same position bypass hashing as before.
+Scene page tables retain direct references, so restoration needs neither a delta
+chain nor decompression. The pool uses weak references and is released with the
+recording. Accounting charges new pages and pool entries using the same overhead
+estimate as the existing compressed-chunk pool, in addition to page-table storage.
+
+On the same unpaced 3,000-tick headless qualifying workload, accounted initial
+scene storage fell from 18.517 to 1.782 MiB and final storage from 95.101 to
+78.366 MiB, a 16.735 MiB (17.6%) saving. This is a fixed initial saving for this
+workload, not a projected per-tick saving. The final RAM digest remained
+`4eabfa4dd520a987`; 129 direct seeks and all 3,000 reverse loads passed with zero
+simulation CPU calls. Capture mean/p95 was 2.890/3.417 ms before and
+2.790/3.247 ms after; individual runs are not a performance guarantee. The
+focused nonvisual test covers duplicate pages across types and captures,
+deliberate CRC32 collisions and out-of-order restoration. Visual appearance was
+not manually checked for this storage change.
+
+### Bounded RAM-page deltas
+
+NV and work RAM pages can now store a compressed XOR against a full compressed
+page, instead of compressing every changed page independently. Each delta refers
+directly to its full page, never to another delta; after at most 32 changed
+versions of a page its next change establishes a new full reference. A full
+page is also chosen whenever its compressed representation is no larger than
+the delta. Unchanged pages and identical compressed chunks remain shared.
+Capture keeps raw reference pages and their metadata in a bounded cache, whose
+capacity is charged to scene storage. Random access needs at most two
+decompressions per changed page and does not run the simulation or weaken the
+frame and RAM verification.
+
+For the same 3,000-tick headless qualifying profile, accounted scene storage
+fell from 78.364 to 72.240 MiB (7.8%); initial storage grew from 1.782 to
+2.100 MiB for the reference cache. Diagnostic section totals for RAM packets
+and chunks fell from 20.403 to 13.963 MiB, excluding the separately accounted
+raw cache. The final RAM digest remained `4eabfa4dd520a987`; 129 direct seeks
+and all 3,000 reverse loads passed with zero CPU calls. Recording mean/p95 was
+2.624/3.059 ms before and 2.719/3.152 ms after; direct-seek mean/p95 was
+1.244/1.464 ms and 1.225/1.295 ms, respectively. These individual unpaced runs
+are measurements, not guaranteed frame times.
+
+The focused nonvisual test checks full NV/work RAM contents through sparse
+changes, reference rollover, compressible replacements, page boundaries and
+out-of-order seeks. Visual appearance was not manually checked.
+
+### Sharing camera and geometry records
+
+Camera-rig and geometry sections retain their existing 16 KiB maximum chunks,
+but their uncompressed contents now have a per-recording CRC index. A candidate
+is decompressed and compared byte-for-byte before sharing, including across
+presentation and 3D sections. Changed presentation chunks can instead store a
+compressed XOR against an immutable full reference. References never point to
+other deltas, and a reference is refreshed after at most 32 newly encoded deltas;
+a full chunk is used when it compresses no larger. The reference cache, index,
+shared objects and chunk references are included in scene accounting.
+
+On the same 3,000-tick headless qualifying profile, total scene storage fell
+from 72.240 to 69.433 MiB (3.9%). Diagnostic presentation camera allocations
+fell from 13.340 to 12.005 MiB and presentation geometry from 7.286 to 4.825 MiB;
+other allocation and cache overhead offsets part of these savings. The final RAM
+digest remained `4eabfa4dd520a987`; 129 direct seeks and all 3,000 reverse loads
+passed with zero CPU calls. In separate unpaced runs, recording mean/p95 was
+2.883/3.448 ms before and 2.486/3.013 ms after, while direct-seek mean/p95 was
+1.261/1.365 ms before and 1.442/1.591 ms after. Deltas may require an extra
+decompression, and these individual timings are not guaranteed frame times.
+
+Splitting each camera rig into its own compressed chunk increased retention to
+80.357 MiB, and splitting presentation geometry into 4 KiB chunks increased it
+to 73.989 MiB, so those alternatives were not retained. Focused nonvisual
+tests change camera and geometry records across reference refreshes, compare
+out-of-order restorations and check a meaningful allocation bound. Visual
+appearance was not manually checked.
+
+### Compact replay chunk references
+
+Presentation and 3D packets now store 32-bit chunk indices instead of shared
+pointers for each chunk. A per-recording segmented table owns the referenced
+chunks and counts packet references; empty blocks are reclaimed when their
+last reference is released. Packet lifetimes keep the table alive, so retained
+scenes still restore directly and independently of the source machine. Indices
+are not reused; exhausting the 2^28 index space reports a recording error.
+Table and reference-vector allocations are included in scene accounting.
+RAM-page references are unchanged.
+
+On the same 3,000-tick headless qualifying workload, accounted scene storage
+fell from 69.437 to 66.759 MiB (3.9%). The final RAM digest remained
+`4eabfa4dd520a987`; 129 direct seeks and all 3,000 reverse loads passed with
+zero simulation CPU calls. In separate unpaced runs, recording mean/p95 was
+2.496/3.198 ms before and 2.510/3.162 ms after; direct-seek mean/p95 was
+1.419/1.663 ms before and 1.388/1.467 ms after. These individual measurements
+are not guaranteed frame times. The focused nonvisual test checks retained
+scenes after source-machine destruction and release of other scenes, with
+out-of-order loads. Visual appearance was not manually checked.
+
+### Presentation-only spectator replay prototype
+
+Replay now supports Live Monitor-style followed-car selection without starting
+another linked emulated machine. It supports the four player-car camera presets,
+the native helicopter framing and the course-specific trackside camera tables.
+The automatic broadcast director, group framing and portrait/commentary are not
+run. The added cameras need renderer metadata, not more geometry
+capture or a storage-limit increase.
+
+With Full draw distance, the existing scenery callback retains the static track
+and supplements distant cars with models positioned from their saved poses.
+At recorded tick 900, native and interpreter ROM-backed checks found 16 captured
+targets for 16 active cars. This is sampled coverage, not a guarantee for all
+scenes or draw-distance settings. With LOD Off, supplemented cars use the same
+full-detail shadow, body and wheels as visible ones; with LOD On or Arcade
+distance, rival geometry can still be a coarse one-piece model. Player-model substitution can supply a detailed body and nose, but scenery
+coverage and separately submitted parts still depend on the captured scene.
+
+Target discovery excludes screen-space and above-HUD objects and matches each
+active car's body or distant-model descriptor, including retained rigs whose
+bodies were culled. Camera anchors use the submitted
+body transform or compose a distant extra's transform with its parent, using the
+same composition helper as rendering. Smooth replay interpolates those anchors.
+A rival can pass between the arcade's car pass and the supplement from one list to the
+next. Interpolation then pairs the two representations: a game-drawn part starts from
+its older supplemented pose, also when the camera follows that car, and a supplemented
+copy starts from the older game-drawn part, taken into its parent's older frame. A wheel
+whose model changed keeps its place relative to a paired body part. Without that pairing,
+the car jumped about two game frames ahead, and the world around a followed car jumped
+with it. `build/bin/vr_local_host_test` checks that the followed rival's world path stays
+continuous across those switches.
+Car selection is a presentation-only owner override: it does not alter inputs,
+RAM, recorded events or the simulation verification path, and scene playback
+continues to execute zero simulation CPU calls.
+
+Replay camera framing follows the native FF15C6 table and FEF129/FEF755 camera
+math, rather than treating those view-space translations as an eye position.
+Each display-list history captures the active cars' model-to-view matrices for
+all six views and their look-back variants. These include the recorded heading,
+track pitch/roll, suspension pose and ride height. External and cockpit heading
+rules remain distinct. All native views anchor to the body/nose, not the separate
+driver mesh, whose origin and orientation can differ.
+
+The helicopter uses FEE66B's top-down framing and default 32-unit offset,
+applied before the followed car's track pitch/roll/heading as in FEF755/FEF8C1.
+Trackside reads the three FD59AD course tables: 19 world-space camera
+positions with inclusive road-section bounds, selected using the followed car's
++A6 section. FEE6DE supplies the distance-dependent 0.09 zoom, 0.1–20 clamp and
+distance/30 eye-height correction capped at 5. Outside those sections it uses
+helicopter framing, as the native monitor does. Replay stores the native 70-unit
+projection (including the cabinet's wide-monitor correction) with each rig.
+The renderer applies it only to world geometry, updating normal projection and
+clipping through the existing zoom path. A changed trackside entry is a camera
+cut, not an interpolation between distant camera positions.
+Smooth replay also captures each view's world-to-view rotation separately from the
+car's pose. It interpolates that rotation with a quaternion and composes it with
+the inverse of the still world's interpolated camera rotation. Interpolating the
+combined model-to-view matrices instead introduced shear between recorded frames,
+deforming nearby static scenery such as the bridge. Camera cuts and unblended
+arcade frames retain their existing behavior. The nonvisual `--replay-scenes`
+regression checks independent car/camera turns at five fractions, including both
+endpoints, and requires a rigid world transform with unchanged RAM. Visual
+confirmation of the bridge's appearance remains a manual check.
+Ray-traced replay lighting uses that same interpolated world-camera frame.
+Previously the light direction came from the newer recorded camera while the
+bridge and road were between cameras, so their shadows shifted between recorded
+frames even with rigid scenery transforms. The renderer now transports the
+recorded light into the camera frame actually used by the shadow casters before
+applying the replay-view and viewport rotations. This also covers carried older
+lists at skipped updates or cuts. CPU and GPU shadow batches share this light
+calculation; recordings, simulation and polygon shading are unchanged. The
+nonvisual regression requires the shadow ray to hit a fixed overhead bridge
+surface at the same distance at all five interpolation fractions, checks carried
+older lists and verifies the GPU batch uses the same ray direction. ROM-backed
+native and interpreter tests also require stable light relative to static scenery
+over eight bridge-camera pairs following four rivals, with zero simulation CPU
+calls and unchanged RAM. These checks do not replace manual visual confirmation.
+Broadcast skies use FEF230/FEF325's pitch offset and FEF380's -256 sine scale,
+rather than the four player views' sky rule.
+The replay draws the monitor's caption. FF0605 stores the caption index at
+501A47 as course × 7 plus the matched entry counted from the end of the course
+table; FF5634 prints the 13-character string addressed by FD5AEC at that index.
+Index 0 is HELICOPTER. Replay derives the index from the rig's captured trackside
+entry, reading only ROM and the course byte, so the caption needs no CPU call.
+FF8926 writes each character c as the map entry (c × 2 + (83 << 7) − 40) | 8000
+at tile address 700588 (row 11, column 4), with entry + 1 in the row below: an
+8×16 font. "FROM" sits at row 9, column 7 in the 8×8 font. The
+player cabinet holds the same font tiles and palette line as the monitor, so the
+replay builds these entries itself and draws them with the machine's own tiles,
+as a presentation-only image in the top layer's place (the recorded HUD stays
+hidden), pinned to the left edge in widescreen like the monitor's HUD. Nothing is
+written to tile RAM. The replay label then names only the view (Helicopter or
+Trackside).
+Replay overlay groups use the output screen's edge offsets independently of the
+recorded game's HUD phase and narrow/wide state. Previously the live HUD's
+phase-dependent pinning gate could move both the caption and car panel back into
+the central 4:3 area during replay. Live HUD gating remains unchanged. The
+nonvisual replay-scene regression requires the overlay layout cache to remain
+stable across those recorded-state changes at 4:3, 16:9 and 21:9.
+A 21:9 Car 9 fixture in a phase where live HUD pinning is disabled was manually
+inspected with the caption at the left edge and the car panel at the right.
+The monitor's car panel is added the same way. FF54C0 redraws it every frame
+from its followed car's record (5E of the camera at 501378). The color name is
+FD49A1[B6], a ROM tile image at row 31, column 44, over a blank 12×3 field. FF8F88
+draws the car number B6 + 1, LAP and SPEED (record field 14) as right-aligned
+2×3-tile digits 8460 + 6d, with blanks at 8400. The lap is the signed lap byte 70
+(AI cars hold −1 until they cross the line), plus one until it reaches the
+race's lap count at 5011A4. RANK is
+1B0 with FD42B1's ST/ND/RD/TH image, shown only when 40D826 counts more than one
+linked racer. The static labels use FF8926's font in color 3, and km/h is FF870D's
+characters 83 and 84. Replay follows the selected car rather than the monitor's
+director. Human drivers get the full panel, and AI cars, which have no color name or
+number, get lap and speed only. In standalone play with the color option, the
+player's name follows the 40DCA2 livery the car is drawn with. Each overlay group is
+pinned to its own edge, so the caption moves left and the panel moves right in
+widescreen. Nothing writes FF55E0's monotonic lap field 1B5 (the replay reads the
+lap byte directly).
+During multiplayer replay, the monitor's bottom-left position list is also drawn
+in all replay views. It sorts the recorded human car records by their linked-racer
+rank and uses the original position and color-name tiles. It is omitted for solo
+play and while the recorded racer records are incomplete; it reads captured RAM
+without running the simulation or changing the recording.
+This is deterministic per-car camera selection, not a reconstruction of the
+monitor's time-dependent director or multi-car framing.
+
+The matrices are renderer metadata: simulation snapshots and compressed scene
+histories retain them without modifying RAM or recorded inputs. Smooth playback
+blends the matching histories' framing; an older-history camera cut uses its own
+captured rig. Alternate views select the native settled framing immediately,
+without running the game's camera-transition simulation. Missing rigs use the
+existing unavailable-target/recorded-view fallback rather than an approximate
+camera pose.
+
+Rival rigs also retain their recorded model-to-view pose and distant-car model.
+If the followed rival was culled from the initial display list, replay uses this
+pose and submits the missing body through the normal replay-model path, including
+its wheels and cockpit parts. This keeps restart on the selected rival from
+position zero instead of briefly showing the recorded player's camera. Matching
+histories interpolate the retained pose, and an already captured body is not
+submitted twice. Initial arcade snapshots without history are indexed from their
+retained display list on the isolated presentation machine, so visible cars are
+recognized too. No simulation reconstruction or RAM writes are needed.
+
+Automatic recording waits for the countdown's first submitted car-camera display
+list before capturing its initial scene and, in diagnostic mode, its matching simulation checkpoint.
+Entering phase 12 alone is too early: the preceding sky-only picture has no
+car-camera rig. Starting capture at the usable frame keeps rewind-to-start
+on the selected rival while preserving every subsequent recorded RAM hash.
+
+Recording ends immediately before the first display list containing the GAME OVER
+model (`0x100ede`), rather than waiting for results phase `0x1c`. The pending frame
+is discarded before scene capture; all retained frames keep their original RAM
+hashes and any diagnostic checkpoints. The live game continues normally. The ROM-backed local-host
+regression verifies the exact preceding frame and checks every recorded scene for
+absence of the lettering with zero simulation CPU calls during scene playback.
+
+Distant rival copies use a stable car-record key so their local poses, and the
+replay camera anchored to them, interpolate between recorded updates as well as
+the parent scenery matrix. Same-model pairing cannot substitute another car's
+pose for a keyed record, even when the cars are close together.
+
+Fractional rewind can request a moment before the current snapshot's older
+display-list endpoint. The isolated renderer temporarily selects the preceding
+history pair for that draw, rather than clamping the blend and holding a frame.
+It moves the histories without copying their scene vectors and restores them
+afterward; cameras, world geometry, keyed extras and sky all use the same pair.
+If no preceding history exists, the recording's first endpoint still holds.
+ROM-backed nonvisual checks compare forward and reverse presentations at the
+same fractional timestamps across list boundaries, for player/rival external
+and cockpit views, while verifying unchanged RAM and zero simulation CPU calls.
+
+Pausing preserves the clock's signed fractional presentation offset instead of
+resetting it to an integer scene boundary. Paused host loops do not consume pending
+frames, and resuming forward after reverse playback carries the negative offset
+until playback reaches the current scene's integer time. Entering paused replay
+from live play initializes this offset from the last shown live timestamp.
+Both single- and multi-cabinet paths use the same offset. ROM-backed nonvisual
+checks cover forward/reverse pause and forward resumption for player/rival
+external/cockpit/broadcast views, plus live entry timestamps and both native sky axes for all
+four player views. These checks do not establish pixel-identical live/replay
+appearance, which still requires manual inspection.
+
+Car-switch regressions cycle all captured targets at fixed fractional timestamps,
+including cockpit views with player-model rivals and both broadcast views, in
+Arcade and Smooth modes.
+Returning to a car must retain its camera matrix, sky scroll, projection, submitted model
+identities and model transforms; switching directly must also match a freshly
+loaded scene. These are nonvisual state comparisons, not screenshot comparisons,
+and verify unchanged RAM and zero CPU calls. Optional before/other/returned
+captures support manual inspection of visual glitches separately.
+
+When rewinding with a rival selected, the shared scene-playback controller checks
+each crossed video frame, including frames skipped at high speed, and the final
+fractional presentation time. Camera-only probes use the renderer's actual
+history, cut and native-rig selection without drawing pixels or running CPUs.
+On an available-to-unavailable transition, playback restores the last valid
+scene, clears pending fractional time and pauses without changing the car or view.
+Intermediate loads do not draw; Arcade redraws only the final accepted scene.
+Player-camera rewind and forward playback retain their existing behavior.
+Nonvisual regressions cover single-frame availability gaps at quarter/normal/4x
+speed, Arcade/Smooth modes, fractional-history boundaries, forward resumption,
+switching back to the player, unchanged RAM and zero CPU calls.
+
+Replay cockpit parts include the native instrument faces and RPM needle as well
+as the wheel and hands. Human-driven cars use their recorded +15E engine speed
+and the FF51E7/FF0D84 angle conversion and clamp, not the original player's HUD
+needle. AI rivals do not update RPM or gear fields. Their needle instead uses
+presentation-only estimated RPM from recorded +44 travel per update, FED240's
+native gear ratios and speed conversion, and FEDACA's automatic upshift thresholds.
+This stateless estimate remains repeatable when seeking or rewinding; it does not
+reconstruct AI engine simulation. Nonvisual checks cover moving AI recordings,
+stopped/reversing/high-speed readings, native human RPM and unchanged RAM.
+The renderer supplements only missing parts, so a recorded cockpit
+does not draw duplicate instruments. External views do not receive these parts;
+the screen-space game HUD is hidden during replay. No RAM writes or simulation
+CPU calls are involved.
+
+Each native rig also records absolute sky scroll for its car and view, including
+look-back. Horizontal scroll follows the native heading/32 rule; vertical scroll
+retains the player's pipelined native height, or uses the followed rival's own
+body pitch with the native -384 sine rule. Matching histories interpolate this
+metadata with shortest-path horizontal wrapping. Replay positions the complete
+panorama directly, rather than adding a relative 3D rotation to the recorded
+player's delayed tile scroll. This avoids inherited camera cuts, wrong-car sky
+motion and the tile fallback's 24-pixel clamp. The panorama path runs at native
+resolution too, and prepares immutable replay skies immediately when seeking.
+VR's three track panorama records are used for replay cameras and, when Background
+filter is Smooth above 1x, for live play; with the filter Off, live rendering retains its
+original tile path. In widescreen that live path stretches
+the 4:3 tile sky across the width, so replay draws the panorama with the same
+horizontal stretch: the picture's 4:3 span of panorama columns across the full
+width, in both the CPU copy and the GPU sky commands. Without it, pausing into a
+replay swapped the stretched clouds for wider, unstretched ones.
+Nonvisual checks cover native scroll parity, serialization, wrapping and panorama
+copy coordinates; appearance is checked manually, without pixel comparisons.
+
+The player's horizontal sky also preserves the native per-video-frame pipeline.
+FE48DC observes independent quantized heading inputs for all four player views;
+recorded camera changes therefore cannot supply another view's heading.
+Direct video frames display the preceding input, while mixed frames average
+current and preceding inputs. Captured histories retain both the current scroll
+and its next-frame prediction. Replay samples the selected view at the shown
+fractional timestamp and corrects its panorama modulo 512, preserving the
+2048-pixel full-turn quadrant. Display-list yaw alone is insufficient: it caused
+about 3.5 native pixels of horizontal error in cockpit and high-external views.
+ROM-backed live-to-paused checks now require both axes to match within 0.003
+native pixels in all four views. Manual inspection checks the cloud placement
+separately; the nonvisual assertions do not establish overall visual equivalence.
+
+ROM-backed nonvisual checks select each live camera through cabinet inputs, let
+its transition settle, and compare the captured body-to-view matrices with the
+game's submitted matrices (maximum component error below 0.003). Additional
+checks cover moving-car samples, rig serialization, interpolation, older-history
+selection and look-back. All four live/replay view pairs were manually inspected
+with smooth motion both off and on; no automated image comparisons are used.
+Broadcast regressions check all 19 native trackside positions and zooms across
+the three courses, section endpoints and helicopter fallback. Scene checks
+exercise switching, seeking, fractional rewind and pausing for player and rival
+broadcast views, with unchanged RAM and zero simulation CPU calls.
+
+Brackets and controller LB/RB cycle available captured cars in car-slot order,
+not race position. The remappable Camera control offers six views for the
+player. Arcade rivals have five external views; selecting one from the player's
+cockpit selects external view 0. Player-model rivals retain all six views.
+Selection persists across seeking and reversal.
+Both host entry paths initialize a renderer-only camera selection from the loaded
+entry frame before activating playback. Leaving the override unset until the
+first viewer camera input would instead reproduce every recorded camera change.
+Initialization selects the original player and does not change recorded inputs
+or RAM; subsequent scene loads retain the viewer's selection.
+If geometry is missing, the selection remains, the recorded view is used and the
+banner reports the target unavailable. Cycling can recover to the player even
+when it is the only remaining captured car. Isolated replay presentation hides
+the game's HUD tile layers, screen-space models and above-HUD objects in both
+whole-frame and GPU-parts rendering, including recorded-camera fallback.
+Background/sky layers and world-space cockpit instruments remain visible.
+The host's replay controls are separate and remain available; live rendering
+and recorded RAM are unchanged.
+Availability also uses an atomically published renderer result, so a camera cut
+holding an older history without the target reports the recorded-view fallback
+even if the newest captured history already contains that car. Host notices do
+not read the rendering worker's mutable interpolation-selection flags.
+
+Focused nonvisual checks cover body and composed-extra anchors, HUD exclusion,
+missing-target reporting across history cuts and single-target recovery. Native and interpreter
+ROM-backed tests cover cockpit transitions, target wrapping, out-of-order seeks,
+smooth and non-smooth rendering, unchanged RAM/live state, rejected live-machine
+overrides and zero CPU calls. The actual game build matched `vr-native`.
+Player and rival views, CPU ray tracing and narrow/wide replay banners were
+manually inspected; no automated screenshot or rendered-pixel comparisons were
+used. The graphics test executable has a separate manual-only
+`--replay-notice-pictures OUTPUT_DIRECTORY` selector that exports the real menu
+and replay notice without running its automated graphics checks.
+
+#### Integrating Player-model rivals
+
+The current Rival cars option is now synchronized into isolated replay through
+the existing render-settings refresh path. It is not restored from a scene, so
+changing it while paused or seeking keeps the current preference and requests a
+redraw. Player mode allows the rival cockpit preset and preserves it when
+switching cars. Returning to Arcade while in a rival cockpit selects external
+view 0; the recorded player's four views remain available in either mode.
+
+The original Player-model replacement retains distance-based detail: the rival
+table's distant descriptor maps to the player's simpler model. For the selected
+replay rival only, replacement instead uses the detailed body (player table field
+4) externally or nose (field 8) in cockpit. Both reuse the existing livery-5
+surface-paint mapping and cache. Unselected rivals keep the normal model/detail
+policy. The recorded player is rendered externally when following another car's
+cockpit, rather than incorrectly replacing its body with a nose.
+
+ROM-backed descriptor checks cover near and distant source models for two rival
+slots, both replacement views and preservation of the recorded player's body.
+Native and interpreter replay tests cover both model modes, all four detailed
+views in smooth/non-smooth playback, settings persistence across seeks and
+cockpit fallback when the option is disabled. RAM and live state remain unchanged,
+scene playback executes zero CPU calls, and the actual game build matches
+`vr-native`. All four views for cars 2 and 16, non-smooth cockpit views and CPU
+ray tracing were manually inspected without automated pixel comparisons.
+For the followed Player-model rival, all four missing wheel assemblies are added
+relative to the captured, interpolated body transform. The renderer follows
+FF10F1: ROM offsets at FD3856, the car's recorded steering at +162 and wheel
+spin at +B4, suspension tilt at +E5/+E9, and detached-wheel flags. It uses the
+original front/rear left/right wheel descriptors, applies steering only to the
+front pair and the arcade's 1.2x rear-wheel width on the undamaged path, and skips
+a wheel already present in the selected render history, including extra objects.
+For this followed rival only, the original combined wheel model selected from
+FF13B9 is suppressed during rendering; retaining it alongside the four detailed
+assemblies drew a second, displaced set. This applies equally to arcade-listed
+and supplemented cars. Other rivals, Arcade-model replay and the recorded
+player's captured wheels retain their existing behavior. ROM-backed native and
+interpreter tests count exactly one wheel set for every followed rival in chase,
+cockpit and trackside views at three fractions with smooth motion on and off,
+and require unselected rivals' wheel sets to remain intact.
+A Car 9 first-corner trackside fixture was also manually inspected: it shows one
+four-wheel set, with no displaced duplicate assemblies.
+The detailed replacement body does not include rear wheels; these must be added
+alongside the front pair. No simulation calls, RAM writes or additional recorded
+scene fields are involved.
+
+Cockpit replay also supplies the separate steering wheel, gear lever, gloves and
+forearms from FF0D84 when they were not captured. This applies to the recorded
+player even with Arcade rivals, and to followed Player-model rivals. Wheel and
+arm rotation use the recorded player's steering value at 501060 or a human-driven
+rival's signed 16-bit steering accumulator at +10D, with the recorded hand-pose
+index at +1AC. The native human-driver mask at 40D833 distinguishes AI rivals,
+whose steering input remains zero. For these cars, the cockpit animation estimates
+steering from the wrapped heading step (+2C minus the previous body yaw at +4E,
+after removing its +E7 body offset),
+distance per update (+44), and the ROM's front/rear axle separation. It uses a
+nominal 4:1 cockpit/road-wheel ratio and clamps to the native cockpit input range;
+this is presentation-only estimated steering, not recovered AI driver input.
+Stopped AI cars center the wheel. The calculation uses only each scene's saved
+RAM, so seeking and reverse playback do not depend on previously viewed frames.
+Existing captured parts are retained without duplication. All native replay
+views anchor to the body/nose rather than the offset external-driver target;
+cockpit views omit the external driver model that can obstruct the cockpit.
+When changing a cockpit recording to an external replay camera, the model filter
+retains all four captured road-wheel assemblies. Only cockpit-only parts are
+hidden; existing wheels are neither removed nor replaced with synthetic copies.
+ROM-backed checks cover this transition in all three external views with smooth
+motion on and off, retaining unchanged RAM and zero scene-playback CPU calls.
+
+Manual exports include a scene recorded in an external view, then reloaded as a
+player cockpit with explicitly synthetic neutral/left/right steering, as well as
+rival cockpit fixtures in both motion modes. Steering wheel and gloves were
+visually inspected; fixture rendering leaves loaded RAM unchanged and executes
+zero CPU calls. The original captured cockpit is exported separately for manual
+reference.
+
+ROM-backed checks cover both steering signs, wheel offsets, spin, descriptors and
+damage omission. The sampled AI rivals have zero in their recorded steering field;
+no steering is invented from the player's inputs. Left/right turning was manually
+inspected using explicitly synthetic captured-scene fixtures, separately from the
+unaltered race, in cockpit and external views with smooth motion on and off.
+Rear-camera fixtures were also inspected: external look-back swings around the
+car, cockpit look-back turns in place, and release restores the selected preset.
+The remappable look-back action now reaches the isolated replay machine after
+scene loading, including while paused. Previously the replay camera transform
+overrode the rear-view transform. Native/interpreter checks retain unchanged RAM
+and live state, zero scene-playback CPU calls and deterministic hash verification.
+The screen-space game HUD is hidden during replay; only the broadcast views'
+LIVE Monitor caption and car panel are drawn in its place.
 
 ## VR's LAN rooms
 

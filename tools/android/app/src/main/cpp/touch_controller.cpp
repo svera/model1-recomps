@@ -132,7 +132,7 @@ SDL_JoystickID android_touch_update()
 }
 
 #ifdef __ANDROID__
-void android_touch_ui_state(bool menu_open, bool pc_mode)
+void android_touch_ui_state(bool menu_open, bool pc_mode, bool replay_active)
 {
 	auto *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
 	auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
@@ -141,12 +141,13 @@ void android_touch_ui_state(bool menu_open, bool pc_mode)
 		return;
 	}
 	jclass cls = env->GetObjectClass(activity);
-	jmethodID method = cls ? env->GetMethodID(cls, "setTouchUiState", "(ZZ)V") : nullptr;
-	if (method) env->CallVoidMethod(activity, method, jboolean(menu_open), jboolean(pc_mode));
+	jmethodID method = cls ? env->GetMethodID(cls, "setTouchUiState", "(ZZZ)V") : nullptr;
+	if (method) env->CallVoidMethod(activity, method, jboolean(menu_open), jboolean(pc_mode), jboolean(replay_active));
 	if (env->ExceptionCheck()) {
 		env->ExceptionDescribe();
 		env->ExceptionClear();
 	}
+	else if (!method) fprintf(stderr, "touch controls: could not find replay UI callback\n");
 	if (cls) env->DeleteLocalRef(cls);
 	env->DeleteLocalRef(activity);
 }

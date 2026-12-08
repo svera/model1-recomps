@@ -3,6 +3,7 @@
 // Ported from MAME's segaic24.cpp (BSD-3-Clause, copyright-holders: Olivier Galibert).
 #pragma once
 #include "mame_lite.h"
+#include <cstring>
 
 class segas24_tile
 {
@@ -34,6 +35,23 @@ public:
 		for (auto &entry : m_map0_entry_revision) entry = {revision, revision};
 		m_full_decode_revision = revision;
 #endif
+		return true;
+	}
+
+	// Replay seeks may go in either direction: mark only words that differ from the current state.
+	bool restore_replay_memory(const memory_state &saved)
+	{
+		if (saved.chars.size() != char_ram.size() || saved.tiles.size() != tile_ram.size()) return false;
+		constexpr size_t page_words = 4096 / sizeof(uint16_t);
+		for (size_t page = 0; page < char_ram.size(); page += page_words) {
+			const size_t end = std::min(page + page_words, char_ram.size());
+			if (!std::memcmp(char_ram.data() + page, saved.chars.data() + page,
+				(end - page) * sizeof(uint16_t))) continue;
+			for (size_t i = page; i < end; ++i)
+				if (char_ram[i] != saved.chars[i]) char_w(i, saved.chars[i], 0xffff);
+		}
+		for (size_t i = 0; i < tile_ram.size(); ++i)
+			if (tile_ram[i] != saved.tiles[i]) tile_w(i, saved.tiles[i], 0xffff);
 		return true;
 	}
 

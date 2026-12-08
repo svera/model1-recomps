@@ -17,6 +17,7 @@
 
 
 #include <glm/geometric.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <glm/mat3x3.hpp>
 #include <glm/matrix.hpp>
 #include <glm/vec2.hpp>
@@ -34,6 +35,27 @@ constexpr int GEOMETRY_QUADS = 1000000;
 constexpr int GEOMETRY_POINTS = GEOMETRY_QUADS * 2;
 thread_local int model1::s_cur_quad = 0;
 thread_local bool model1::s_cur_mshadow = false;
+
+bool model1::sync_replay_render_settings(const model1 &source)
+{
+	const bool gameplay_changed = m_gameplay.sync_render_settings && m_gameplay.sync_render_settings(source);
+	const bool changed = gameplay_changed || m_rt_shadows_setting != source.m_rt_shadows_setting ||
+		m_rt_reflections_setting != source.m_rt_reflections_setting ||
+		m_rt_shadows_half != source.m_rt_shadows_half ||
+		m_rt_reflections_half != source.m_rt_reflections_half ||
+		m_sky_smooth != source.m_sky_smooth ||
+		m_gpu3d != source.m_gpu3d || m_gpu3d_on != source.m_gpu3d_on;
+	if (m_sky_smooth != source.m_sky_smooth) set_sky_filter(source.m_sky_smooth);
+	m_rt_shadows_setting = source.m_rt_shadows_setting;
+	m_rt_reflections_setting = source.m_rt_reflections_setting;
+	m_rt_shadows_half = source.m_rt_shadows_half;
+	m_rt_reflections_half = source.m_rt_reflections_half;
+	m_gpu3d = source.m_gpu3d;
+	m_gpu3d_on = source.m_gpu3d_on;
+	m_gpu3d_chosen = source.m_gpu3d_chosen;
+	m_g3_target = false;
+	return changed;
+}
 
 bool model1::rt_shadows_enabled() const
 {
@@ -861,32 +883,32 @@ void model1::order_object_parts() const
 		if (hi <= epsilon && lo < -epsilon) return -1;
 		return 0;
 	};
+	const auto make_face = [&](quad_t *q) {
+		face f{q, {}, 0, screen(q->p[0]), screen(q->p[0])};
+		for (int k = 1; k < 4; k++) {
+			f.minimum = glm::min(f.minimum, screen(q->p[k]));
+			f.maximum = glm::max(f.maximum, screen(q->p[k]));
+		}
+		const glm::vec3 origin = position(q->p[0]);
+		f.normal = glm::cross(position(q->p[1]) - origin, position(q->p[2]) - origin);
+		if (glm::length(f.normal) < 1e-6f)
+			f.normal = glm::cross(position(q->p[2]) - origin, position(q->p[3]) - origin);
+		const float length = glm::length(f.normal);
+		if (std::isfinite(length) && length > 1e-6f) {
+			f.normal /= length;
+			f.distance = glm::dot(f.normal, origin);
+			if (f.distance < 0) { f.normal = -f.normal; f.distance = -f.distance; }
+			f.planar = f.distance > 1e-6f;
+			for (const point_t *p : q->p)
+				f.planar &= std::abs(glm::dot(f.normal, position(p)) - f.distance) <= 1e-4f;
+		}
+		return f;
+	};
 	for (const auto &[group, indices] : groups) {
 		if (indices.size() < 2) continue;
 		std::vector<face> faces;
 		faces.reserve(indices.size());
-		for (int i : indices) {
-			quad_t *q = m_quadind[i];
-			face f{q, {}, 0, screen(q->p[0]), screen(q->p[0])};
-			for (int k = 1; k < 4; k++) {
-				f.minimum = glm::min(f.minimum, screen(q->p[k]));
-				f.maximum = glm::max(f.maximum, screen(q->p[k]));
-			}
-			const glm::vec3 origin = position(q->p[0]);
-			f.normal = glm::cross(position(q->p[1]) - origin, position(q->p[2]) - origin);
-			if (glm::length(f.normal) < 1e-6f)
-				f.normal = glm::cross(position(q->p[2]) - origin, position(q->p[3]) - origin);
-			const float length = glm::length(f.normal);
-			if (std::isfinite(length) && length > 1e-6f) {
-				f.normal /= length;
-				f.distance = glm::dot(f.normal, origin);
-				if (f.distance < 0) { f.normal = -f.normal; f.distance = -f.distance; }
-				f.planar = f.distance > 1e-6f;
-				for (const point_t *p : q->p)
-					f.planar &= std::abs(glm::dot(f.normal, position(p)) - f.distance) <= 1e-4f;
-			}
-			faces.push_back(f);
-		}
+		for (int i : indices) faces.push_back(make_face(m_quadind[i]));
 		std::vector<std::vector<size_t>> after(faces.size());
 		std::vector<int> incoming(faces.size());
 		for (size_t i = 0; i < faces.size(); i++) {
@@ -921,6 +943,102 @@ void model1::order_object_parts() const
 			continue;
 		}
 		for (size_t i = 0; i < indices.size(); i++) m_quadind[indices[i]] = ordered[i];
+	}
+	// A surface's flat depth key can sort it after a car resting on it: a road face that ends
+	// under the car, keyed by its far end, painted over the body and its shadow. Such a surface is
+	// drawn earlier, passing only faces it can't cover, so it stays after anything it may hide.
+	const int count = int(m_quadpt - m_quadbase);
+	struct bounds { glm::vec2 minimum, maximum; };
+	const auto bounds_of = [&](const quad_t *q) {
+		bounds b{screen(q->p[0]), screen(q->p[0])};
+		for (int k = 1; k < 4; k++) { b.minimum = glm::min(b.minimum, screen(q->p[k])); b.maximum = glm::max(b.maximum, screen(q->p[k])); }
+		return b;
+	};
+	const auto apart = [](const bounds &a, const bounds &b) {
+		return a.minimum.x >= b.maximum.x || b.minimum.x >= a.maximum.x ||
+			a.minimum.y >= b.maximum.y || b.minimum.y >= a.maximum.y;
+	};
+	struct car { bounds extent; std::vector<int> faces; std::vector<bounds> face_bounds; };
+	std::map<uint16_t, car> cars;
+	for (int i = 0; i < count; i++) {
+		const quad_t &q = *m_quadind[i];
+		if (!q.occlusion_group || q.foreground || !q.p[0]) continue;
+		const bounds b = bounds_of(&q);
+		auto [it, added] = cars.try_emplace(q.occlusion_group, car{b, {}, {}});
+		it->second.extent = {glm::min(it->second.extent.minimum, b.minimum), glm::max(it->second.extent.maximum, b.maximum)};
+		it->second.faces.push_back(i);
+		it->second.face_bounds.push_back(b);
+	}
+	if (cars.empty()) return;
+	int first = count;
+	bounds all = cars.begin()->second.extent;
+	for (const auto &[group, c] : cars) {
+		first = std::min(first, c.faces.front());
+		all = {glm::min(all.minimum, c.extent.minimum), glm::max(all.maximum, c.extent.maximum)};
+	}
+	// Screen overlap needs only the outline, not the face's plane.
+	const auto outline = [](quad_t *q, const bounds &b) { return face{q, {}, 0, b.minimum, b.maximum}; };
+	// The planes of the surface's corner triangles, each facing away from the camera: a part on
+	// the camera's side of (or on) every one can't be covered, however the (not quite planar)
+	// quad is split. Shadows and markings lie on it.
+	struct plane { glm::vec3 normal; float distance, epsilon; };
+	std::array<plane, 4> planes;
+	int plane_count = 0;
+	const auto not_behind = [&](const quad_t *part) {
+		for (int k = 0; k < plane_count; k++)
+			for (const point_t *p : part->p)
+				if (glm::dot(planes[k].normal, position(p)) - planes[k].distance > planes[k].epsilon) return false;
+		return true;
+	};
+	for (int j = first + 1; j < count; j++) {
+		quad_t *q = m_quadind[j];
+		if (q->occlusion_group || q->foreground || !q->p[0]) continue;
+		const bounds extent = bounds_of(q);
+		if (apart(extent, all)) continue;
+		const face surface = outline(q, extent);
+		bool planes_ready = false;
+		int covered = j;
+		for (const auto &[group, c] : cars) {
+			if (apart(extent, c.extent)) continue;
+			for (size_t k = 0; k < c.faces.size() && c.faces[k] < covered; k++) {
+				if (apart(extent, c.face_bounds[k])) continue;
+				if (!planes_ready) {
+					planes_ready = true;
+					plane_count = 0;
+					bool through_camera = false;
+					for (int corner = 0; corner < 4; corner++) {
+						const glm::vec3 a = position(q->p[corner]), b = position(q->p[(corner + 1) % 4]),
+							d = position(q->p[(corner + 3) % 4]);
+						glm::vec3 normal = glm::cross(b - a, d - a);
+						const float length = glm::length(normal);
+						if (!std::isfinite(length) || length <= 1e-6f) continue;
+						normal /= length;
+						float distance = glm::dot(normal, a);
+						if (distance < 0) { normal = -normal; distance = -distance; }
+						through_camera |= distance <= 1e-6f;
+						planes[plane_count++] = {normal, distance, 1e-4f * std::max(1.0f, distance)};
+					}
+					if (through_camera) plane_count = 0;
+					if (!plane_count) break;
+				}
+				quad_t *part = m_quadind[c.faces[k]];
+				if (overlaps(outline(part, c.face_bounds[k]), surface) && not_behind(part)) { covered = c.faces[k]; break; }
+			}
+			if (planes_ready && !plane_count) break;
+		}
+		if (covered == j) continue;
+		int to = j;
+		while (to > covered) {
+			quad_t *other = m_quadind[to - 1];
+			if (!other->p[0]) { --to; continue; }
+			const bounds b = bounds_of(other);
+			if (!apart(b, extent) && overlaps(outline(other, b), surface) && !not_behind(other)) break;
+			--to;
+		}
+		if (to == j) continue;
+		std::rotate(m_quadind.get() + to, m_quadind.get() + j, m_quadind.get() + j + 1);
+		for (auto &[group, c] : cars)
+			for (int &i : c.faces) if (i >= to && i < j) ++i;
 	}
 }
 
@@ -989,9 +1107,31 @@ void model1::draw_quads(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 
 glm::vec3 model1::rt_light(view_t *view) const
 {
-	glm::vec3 rt_light(-(view->ayyc * view->light.x - view->ayys * view->light.z),
-		-view->light.y, -(view->ayys * view->light.x + view->ayyc * view->light.z));
-	if (rear_view())
+	glm::vec3 light = view->light;
+	if (m_regions.replay_presentation && m_replaying && m_replay_world_turn &&
+		(!m_replay_older || m_replay_extra)) {
+		// The list's light is in its recorded camera frame; shadow casters are in the
+		// interpolated frame. Transport the light with them before changing replay views.
+		const auto &recorded = m_logic[m_replay_older ? 0 : 1].camera;
+		const glm::mat3 source(recorded[0], recorded[1], recorded[2], recorded[3], recorded[4], recorded[5],
+			recorded[6], recorded[7], recorded[8]);
+		const auto &blended = *m_replay_world_turn;
+		const glm::mat3 destination(blended[0], blended[1], blended[2], blended[3], blended[4], blended[5],
+			blended[6], blended[7], blended[8]);
+		light = destination * glm::inverse(source) * light;
+	}
+	glm::vec3 rt_light(-(view->ayyc * light.x - view->ayys * light.z),
+		-light.y, -(view->ayys * light.x + view->ayyc * light.z));
+	if (m_replay_camera_active) {
+		const auto &m = m_replay_camera_matrix;
+		const glm::vec3 local(view->ayyc * rt_light.x + view->ayys * rt_light.z,
+			rt_light.y, -view->ayys * rt_light.x + view->ayyc * rt_light.z);
+		const glm::vec3 turned(m[0] * local.x + m[1] * local.y + m[2] * local.z,
+			m[3] * local.x + m[4] * local.y + m[5] * local.z,
+			m[6] * local.x + m[7] * local.y + m[8] * local.z);
+		rt_light = {view->ayyc * turned.x - view->ayys * turned.z, turned.y,
+			view->ayys * turned.x + view->ayyc * turned.z};
+	} else if (rear_view())
 		rt_light = 2.0f * glm::dot(rt_light, m_rear_view_up) * m_rear_view_up - rt_light;
 	if (m_free_cam) {
 		const auto &m = m_free_cam_matrix;
@@ -1655,9 +1795,20 @@ void model1::close_steps()
 	edges.clear();
 }
 
-void model1::free_cam_point(point_t *p, bool rear) const
+void model1::free_cam_point(point_t *p, bool rear, bool world) const
 {
-	if (rear) {
+	if (world && m_replay_camera_active) {
+		const auto &m = m_replay_camera_matrix;
+		// The anchor is in display-list space, before the viewport's extra translation/yaw.
+		const float x = m_view->ayyc * p->x + m_view->ayys * p->z - m_view->vxx;
+		const float y = p->y - m_view->vyy;
+		const float z = -m_view->ayys * p->x + m_view->ayyc * p->z - m_view->vzz;
+		const float xx = m[0] * x + m[1] * y + m[2] * z + m[9] + m_view->vxx;
+		p->y = m[3] * x + m[4] * y + m[5] * z + m[10] + m_view->vyy;
+		const float zz = m[6] * x + m[7] * y + m[8] * z + m[11] + m_view->vzz;
+		p->x = m_view->ayyc * xx - m_view->ayys * zz;
+		p->z = m_view->ayys * xx + m_view->ayyc * zz;
+	} else if (rear) {
 		const glm::vec3 origin(m_rear_view_origin[0], m_rear_view_origin[1], m_rear_view_origin[2]);
 		const glm::vec3 relative = glm::vec3(p->x, p->y, p->z) - origin;
 		const glm::vec3 turned = origin + 2.0f * glm::dot(relative, m_rear_view_up) * m_rear_view_up - relative;
@@ -1679,9 +1830,45 @@ void model1::free_cam_point(point_t *p, bool rear) const
 // the preceding object so the z~40k wall occludes them (real-hardware
 // capture); resetting per object made them sort at z=0 (nearest) and paint
 // through the wall.
-void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner, const game::model_bounds *bounds, bool rear)
+namespace {
+void compose_transform(const float *parent, const float *pose, float *out);
+}
+
+void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner, const game::model_bounds *bounds, bool rear, bool world)
 {
 	const bool foreground = std::find(m_video->foreground_objects.begin(), m_video->foreground_objects.end(), poly_adr) != m_video->foreground_objects.end();
+	world = world && !foreground;
+	if (m_regions.replay_presentation && !world) return;
+	if (world && m_replay_camera_active && m_gameplay.replay_camera_parts) {
+		const auto parts = m_gameplay.replay_camera_parts(owner, poly_adr);
+		if (!parts.empty()) {
+			std::array<float, 12> parent;
+			std::copy_n(m_view->translation, 12, parent.begin());
+			const auto *shade_from = m_shade_from, *shade_to = m_shade_to, *shade_light = m_shade_light;
+			const auto &slots = m_logic[m_replaying && m_replay_older ? 0 : 1].slots;
+			for (const auto &part : parts) {
+				const bool captured = std::any_of(slots.begin(), slots.end(), [&](const auto &slot) {
+					if (slot.screen_space || slot.above_hud) return false;
+					return (slot.owner == owner &&
+						std::find(slot.polys.begin(), slot.polys.end(), part.polygon) != slot.polys.end()) ||
+						std::any_of(slot.extra.begin(), slot.extra.end(), [&](const auto &extra) {
+							return extra.owner == owner && extra.polygon == part.polygon;
+						});
+				});
+				if (captured || !part.transform) continue;
+				float transform[12];
+				compose_transform(parent.data(), part.transform->data(), transform);
+				m_view->set_translation_matrix(transform);
+				m_shade_from = m_shade_to = m_shade_light = nullptr;
+				push_object(part.texture, part.polygon, part.size, old_z, owner, nullptr, rear, world);
+			}
+			m_view->set_translation_matrix(parent.data());
+			m_shade_from = shade_from; m_shade_to = shade_to; m_shade_light = shade_light;
+		}
+	}
+	if (world && m_replay_camera_active && m_gameplay.replay_camera_model &&
+		!m_gameplay.replay_camera_model(owner, tex_adr, poly_adr, size)) return;
+	if (m_replay_camera_active) rear = false;
 	rear = rear && !foreground;
 	if (rear && m_gameplay.rear_view_model)
 		m_gameplay.rear_view_model(owner, tex_adr, poly_adr, size);
@@ -1727,7 +1914,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	if (m_gameplay.object && !m_probing) effect = m_gameplay.object(owner, tex_adr, poly_adr, size, poly_data);
 	if (effect.hidden) return;
 	const uint16_t occlusion_group = m_video->occlusion_group ? m_video->occlusion_group(owner) : 0;
-	const bool clipped_object = bounds && !rear && !effect.point && m_view->outside(*bounds);
+	const bool clipped_object = bounds && !(world && m_replay_camera_active) && !rear && !effect.point && m_view->outside(*bounds);
 	std::vector<uint32_t> *colours = nullptr;
 	// Periodic copies share their rotation and lighting; translation and distance fade do not affect this colour.
 	if (bounds && !clipped_object && !effect.point && !effect.normal && !effect.polygon && !effect.material && !effect.surface && !effect.colour && effect.lightmode < 0) {
@@ -1806,7 +1993,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			const glm::vec3 p = glm::inverse(at) * -glm::vec3(t[9] + m_view->vxx, t[10] + m_view->vyy, t[11] + m_view->vzz);
 			e.x = p.x, e.y = p.y, e.z = p.z;
 			m_view->transform_point(&e);
-			free_cam_point(&e, rear);
+			free_cam_point(&e, rear, world);
 			extra_eye = glm::vec3(e.x, e.y, e.z);
 			extra_check = glm::length(extra_eye) > 0;
 		}
@@ -1849,7 +2036,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	const auto transform_uncached = [&](point_t *p) {
 		pose_depths(p);
 		m_view->transform_point(p);
-		free_cam_point(p, rear);
+		free_cam_point(p, rear, world);
 	};
 #if !defined(__ANDROID__) || defined(M1_ALWAYS_FRAME_TIMINGS)
 	// Scope view-space coordinates to this object invocation; keep each point's
@@ -1861,7 +2048,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	std::array<transformed_vertex, 64> transformed;
 	uint64_t occupied_vertices = 0;
 	const bool reuse_vertices = benchmark_vertex_reuse && !(object_polygon & 0x800000) &&
-		!effect.point && !eye_from && !m_probing && !m_free_cam && !rear;
+		!effect.point && !eye_from && !m_probing && !m_free_cam && !m_replay_camera_active && !rear;
 	const auto transform = [&](point_t *p) {
 		if (!reuse_vertices) {
 			transform_uncached(p);
@@ -2287,7 +2474,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			point_t p;
 			p.x = m.x, p.y = m.y, p.z = m.z;
 			m_view->transform_point(&p);
-			free_cam_point(&p, rear);
+			free_cam_point(&p, rear, world);
 			return glm::vec3(p.x, p.y, p.z);
 		};
 		const glm::vec3 origin = view_of(glm::vec3(0));
@@ -2834,6 +3021,243 @@ void model1::update_rear_view_origin()
 	}
 }
 
+namespace {
+void compose_transform(const float *parent, const float *pose, float *out)
+{
+	for (int c = 0; c < 3; c++)
+		for (int r = 0; r < 3; r++)
+			out[c * 3 + r] = parent[r] * pose[c * 3] +
+				parent[3 + r] * pose[c * 3 + 1] + parent[6 + r] * pose[c * 3 + 2];
+	for (int r = 0; r < 3; r++)
+		out[9 + r] = parent[9 + r] + parent[r] * pose[9] +
+			parent[3 + r] * pose[10] + parent[6 + r] * pose[11];
+}
+}
+
+bool model1::replay_scene_ready() const
+{
+	if ((m_listctl[1] & 0x1f) != 0x1f) return false;
+	const int select = m_listctl[0] & 4 ? 0x40 : 8;
+	const int buffer = m_listctl[0] & select ? 1 : 0;
+	return m_list_replay_camera_target[buffer].has_value() &&
+		!m_list_replay_camera_rigs[buffer].empty();
+}
+
+std::vector<uint32_t> model1::replay_camera_targets() const
+{
+	std::vector<uint32_t> owners;
+	const auto &slots = m_logic[1].slots;
+	for (const auto &part : slots) {
+		if (part.screen_space || part.above_hud) continue;
+		if (part.replay_camera_target || (m_gameplay.replay_camera_anchor_model &&
+			std::any_of(part.polys.begin(), part.polys.end(), [&](uint32_t polygon) {
+				return m_gameplay.replay_camera_anchor_model(part.owner, polygon);
+			}))) owners.push_back(part.owner);
+		if (m_gameplay.replay_camera_anchor_model)
+			for (const auto &object : part.extra)
+				if (object.transform && m_gameplay.replay_camera_anchor_model(object.owner, object.polygon))
+					owners.push_back(object.owner);
+	}
+	if (m_gameplay.replay_camera_anchor_model)
+		for (const auto &rig : m_logic[1].replay_camera_rigs)
+			if (rig.anchor && m_gameplay.replay_camera_anchor_model(rig.owner, rig.polygon))
+				owners.push_back(rig.owner);
+	std::sort(owners.begin(), owners.end());
+	owners.erase(std::unique(owners.begin(), owners.end()), owners.end());
+	return owners;
+}
+
+const game::replay_camera_rig *model1::replay_camera_rig(uint32_t owner) const
+{
+	const auto &rigs = m_logic[1].replay_camera_rigs;
+	const auto rig = std::find_if(rigs.begin(), rigs.end(), [&](const auto &r) { return r.owner == owner; });
+	return rig == rigs.end() ? nullptr : &*rig;
+}
+
+bool model1::replay_camera_anchor(uint32_t owner, std::array<float, 12> &anchor, bool model_only)
+{
+	const auto &slots = m_logic[m_replaying && m_replay_older ? 0 : 1].slots;
+	const int saved_slot = m_replay_slot;
+	for (size_t i = 0; i < slots.size(); ++i) {
+		const auto &part = slots[i];
+		if (part.screen_space || part.above_hud) continue;
+		const auto model = std::find_if(part.polys.begin(), part.polys.end(), [&](uint32_t polygon) {
+			return part.owner == owner && m_gameplay.replay_camera_anchor_model &&
+				m_gameplay.replay_camera_anchor_model(part.owner, polygon);
+		});
+		m_replay_slot = int(i);
+		if (part.owner == owner && ((!model_only && part.replay_camera_target) || model != part.polys.end())) {
+			if (!m_replaying || !smooth_matrix(model == part.polys.end() ? 0 : *model, anchor.data()))
+				std::copy_n(part.mat, 12, anchor.begin());
+			m_replay_slot = saved_slot;
+			m_shade_from = m_shade_to = m_shade_light = nullptr;
+			return true;
+		}
+		for (size_t n = 0; n < part.extra.size(); ++n) {
+			const auto &object = part.extra[n];
+			if (object.owner != owner || !object.transform || !m_gameplay.replay_camera_anchor_model ||
+				!m_gameplay.replay_camera_anchor_model(owner, object.polygon)) continue;
+			float parent[12], local[12];
+			if (!m_replaying || !smooth_matrix(object.polygon, parent)) std::copy_n(part.mat, 12, parent);
+			if (m_replaying) smooth_extra(n, *object.transform, local);
+			else std::copy_n(object.transform->data(), 12, local);
+			compose_transform(parent, local, anchor.data());
+			m_replay_slot = saved_slot;
+			m_shade_from = m_shade_to = m_shade_light = nullptr;
+			return true;
+		}
+	}
+	m_replay_slot = saved_slot;
+	m_shade_from = m_shade_to = m_shade_light = nullptr;
+	return false;
+}
+
+void model1::update_replay_camera()
+{
+	m_replay_camera_active = false;
+	m_replay_camera_available.store(false, std::memory_order_relaxed);
+	m_replay_camera_sky_shift = {};
+	m_replay_camera_sky_scroll.reset();
+	m_replay_camera_zoom.reset();
+	m_replay_camera_missing_model.reset();
+	if (!m_regions.replay_presentation || !m_replay_camera || m_free_cam) return;
+	if (m_replaying) m_display_list_current = m_logic[m_replay_older ? 0 : 1].list.data();
+	else {
+		if ((m_listctl[1] & 0x1f) != 0x1f) return;
+		set_current_render_list();
+	}
+	std::array<float, 12> anchor{};
+	uint32_t owner = m_replay_camera->owner;
+	const bool model_only = m_replay_camera->cockpit || m_replay_camera->native_view;
+	bool found = false;
+	if (m_replay_camera->owner) found = replay_camera_anchor(m_replay_camera->owner, anchor, model_only);
+	else if (m_replaying) {
+		const auto &slots = m_logic[m_replay_older ? 0 : 1].slots;
+		for (size_t i = 0; i < slots.size(); i++) {
+			const auto &part = slots[i];
+			if (!part.replay_camera_target) continue;
+			owner = part.owner;
+			m_replay_slot = int(i);
+			if (!smooth_matrix(0, anchor.data())) std::copy_n(part.mat, 12, anchor.begin());
+			m_replay_slot = 0;
+			m_shade_from = m_shade_to = m_shade_light = nullptr;
+			found = true;
+			// The tagged player target can be the offset external driver, not the car body.
+			if (model_only) found = replay_camera_anchor(part.owner, anchor, true);
+			break;
+		}
+	} else {
+		const int buffer = m_display_list_current == m_display_list1 ? 1 : 0;
+		if (const auto offset = m_list_replay_camera_target[buffer]) {
+			for (int i = 0; i < 12; i++) anchor[i] = readf(*offset + 2 + i * 2);
+			found = true;
+			const auto &owners = m_list_owner[buffer];
+			if (*offset < owners.size()) owner = owners[*offset];
+			if (model_only) {
+				found = *offset < owners.size() && replay_camera_anchor(owners[*offset], anchor, true);
+			}
+		}
+	}
+	const int buffer = m_display_list_current == m_display_list1 ? 1 : 0;
+	const auto &rigs = m_replaying ? m_logic[m_replay_older ? 0 : 1].replay_camera_rigs :
+		m_list_replay_camera_rigs[buffer];
+	const auto rig = std::find_if(rigs.begin(), rigs.end(), [&](const auto &r) { return r.owner == owner; });
+	if (m_replay_camera->native_view && rig == rigs.end()) return;
+	if (!found && m_replay_camera->native_view && rig->anchor) {
+		anchor = *rig->anchor;
+		m_replay_camera_missing_model = game::render_object{rig->texture, rig->polygon, 0, owner, anchor};
+		found = true;
+	}
+	if (!found) return; // Menus and transitions have no tracked car.
+	auto pose = m_replay_camera->pose;
+	if (rear_view()) {
+		pose.yaw += 3.14159265358979323846f;
+		if (!m_replay_camera->cockpit) {
+			pose.position[0] = -pose.position[0];
+			pose.position[2] = -pose.position[2];
+		}
+	}
+	const float cy = std::cos(pose.yaw), sy = std::sin(pose.yaw);
+	const float cp = std::cos(pose.pitch), sp = std::sin(pose.pitch);
+	glm::mat3 desired(cy, -sp * sy, cp * sy, 0, cp, sp, -sy, -sp * cy, cp * cy);
+	const glm::vec3 eye(pose.position[0], pose.position[1], pose.position[2]);
+	glm::vec3 target = -desired * eye;
+	std::optional<glm::mat3> world_turn;
+	if (m_replay_camera->native_view) {
+		const int view = m_replay_camera->view + (rear_view() ? game::replay_camera_rig::VIEW_COUNT : 0);
+		auto matrix = rig->views[view];
+		auto sky = rig->sky_scroll[view];
+		auto zoom = rig->zoom[view];
+		if (m_replaying && !m_replay_older && !m_blend_cut) {
+			const auto &previous = m_logic[0].replay_camera_rigs;
+			const auto older = std::find_if(previous.begin(), previous.end(), [&](const auto &r) { return r.owner == owner; });
+			if (older != previous.end()) {
+				if (m_replay_camera_missing_model && older->anchor) {
+					for (size_t i = 0; i < anchor.size(); ++i)
+						anchor[i] = (*older->anchor)[i] + (anchor[i] - (*older->anchor)[i]) * m_alpha;
+					m_replay_camera_missing_model->transform = anchor;
+				}
+				if (older->cut[view] == rig->cut[view]) {
+					for (size_t i = 0; i < matrix.size(); ++i)
+						matrix[i] = older->views[view][i] + (matrix[i] - older->views[view][i]) * m_alpha;
+					// Interpolating model-to-view rotations mixes the car's turn into the
+					// camera's, shearing static scenery. Interpolate the eye's own rotation.
+					if (m_replay_world_turn && older->eye_turns && rig->eye_turns) {
+						const auto rotation = [](const std::array<float, 9> &t) {
+							return glm::mat3(t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8]);
+						};
+						const glm::mat3 from = rotation((*older->eye_turns)[view]), to = rotation((*rig->eye_turns)[view]);
+						const glm::quat eye_turn = glm::slerp(glm::normalize(glm::quat_cast(from)),
+							glm::normalize(glm::quat_cast(to)), m_alpha);
+						world_turn = glm::mat3_cast(eye_turn) * glm::transpose(rotation(*m_replay_world_turn));
+					}
+					float yaw = sky[0] - older->sky_scroll[view][0];
+					yaw -= 2048 * std::round(yaw / 2048);
+					sky[0] = older->sky_scroll[view][0] + yaw * m_alpha;
+					sky[1] = older->sky_scroll[view][1] + (sky[1] - older->sky_scroll[view][1]) * m_alpha;
+					for (size_t i = 0; i < zoom.size(); ++i)
+						zoom[i] = older->zoom[view][i] + (zoom[i] - older->zoom[view][i]) * m_alpha;
+				}
+			}
+		}
+		desired = glm::mat3(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5],
+			matrix[6], matrix[7], matrix[8]);
+		target = glm::vec3(matrix[9], matrix[10], matrix[11]);
+		if (!m_replay_camera->owner && m_replay_camera->view < 4 && m_frame &&
+			m_sky_hist[(m_frame - 1) % SKY_HIST].frame == int(m_frame) - 1 &&
+			m_sky_hist[(m_frame - 1) % SKY_HIST].replay_sky) {
+			float dx = 0, dy = 0;
+			smooth_sky_shift(dx, dy, m_replay_camera->view);
+			float correction = float(m_tiles.tile_r(0x5002) & 0x1ff) - dx - sky[0];
+			correction -= 512 * std::round(correction / 512);
+			sky[0] += correction;
+			sky[1] = float(m_tiles.tile_r(0x5006) & 0x3ff) + dy;
+		}
+		m_replay_camera_sky_scroll = sky;
+		if (zoom[0] > 0 && zoom[1] > 0) m_replay_camera_zoom = zoom;
+	}
+	const glm::mat3 basis(anchor[0], anchor[1], anchor[2], anchor[3], anchor[4], anchor[5],
+		anchor[6], anchor[7], anchor[8]);
+	const float determinant = glm::determinant(basis);
+	if (!std::all_of(anchor.begin(), anchor.end(), [](float v) { return std::isfinite(v); }) ||
+		!std::isfinite(determinant) || std::fabs(determinant) < 1e-12f) {
+		fprintf(stderr, "Replay camera: invalid car matrix\n");
+		return;
+	}
+	const glm::mat3 turn = world_turn ? *world_turn : desired * glm::inverse(basis);
+	const glm::vec3 translation = target - turn * glm::vec3(anchor[9], anchor[10], anchor[11]);
+	for (int r = 0; r < 3; r++) {
+		for (int c = 0; c < 3; c++) m_replay_camera_matrix[r * 3 + c] = turn[c][r];
+		m_replay_camera_matrix[9 + r] = translation[r];
+	}
+	m_replay_camera_sky_shift = {
+		std::atan2(-turn[2][0], turn[0][0]) * (2048.0f / 6.283185307179586f),
+		-256.0f * turn[2][1]
+	};
+	m_replay_camera_active = true;
+	m_replay_camera_available.store(true, std::memory_order_relaxed);
+}
+
 void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_pass pass)
 {
 	android_frame_trace trace(m_probing ? nullptr : "M1 3D display list");
@@ -2848,6 +3272,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 		if (m_replaying) { m_display_list_current = m_logic[m_replay_older ? 0 : 1].list.data(); m_replay_slot = 0; }
 		else set_current_render_list();
 		update_rear_view_origin();
+		if (m_regions.replay_presentation) update_replay_camera();
 		M1_LOG(LOG_TGP, "VIDEO: render list %d\n", get_list_number());
 
 		m_view->init_translation_matrix();
@@ -2868,9 +3293,13 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 			if (!zoom) return;
 			float x = (*zoom)[0], y = (*zoom)[1];
 			smooth_zoom(viewport, x, y);
+			if (m_replay_camera_active && m_replay_camera_zoom && !hud_view && !hud_viewport) {
+				x = (*m_replay_camera_zoom)[0];
+				y = (*m_replay_camera_zoom)[1];
+			}
 			m_view->set_zoom(x * 4, y * 4);
 		};
-		bool retained_drawn = false;
+		bool retained_drawn = false, missing_model_drawn = false;
 		for (;;) {
 			int type = readi(list_offset + 0);
 			m_rt_collect = (rt_shadows_enabled() || rt_reflections_enabled()) &&
@@ -2884,6 +3313,19 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 			case 1:
 				// command 0x01 = object drawn below the cat1 HUD tilemaps
 				if (pass == RENDER_BELOW_HUD) {
+					if (!missing_model_drawn && !hud_view && !hud_viewport &&
+						m_replay_camera_active && m_replay_camera_missing_model) {
+						const auto &model = *m_replay_camera_missing_model;
+						std::array<float, 12> current;
+						std::copy_n(m_view->translation, 12, current.begin());
+						m_view->set_translation_matrix(model.transform->data());
+						const auto *from = m_shade_from, *to = m_shade_to, *light = m_shade_light;
+						m_shade_from = m_shade_to = m_shade_light = nullptr;
+						push_object(model.texture, model.polygon, model.size, old_z, model.owner);
+						m_view->set_translation_matrix(current.data());
+						m_shade_from = from; m_shade_to = to; m_shade_light = light;
+						missing_model_drawn = true;
+					}
 					quad_t *const first_quad = m_quadpt;
 					struct stamp_t { model1 *m; quad_t *from; uint32_t adr; ~stamp_t() { for (quad_t *q = from; q < m->m_quadpt; q++) q->obj = adr; } }
 						stamp{ this, first_quad, readi(list_offset + 4) };
@@ -2891,20 +3333,20 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 					if (m_replaying && smooth_matrix(readi(list_offset + 4), blended)) {
 						memcpy(current, m_view->translation, sizeof current);
 						m_view->set_translation_matrix(blended);
-						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, rear_view() && !hud_view && !hud_viewport);
+						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, rear_view() && !hud_view && !hud_viewport, !hud_view && !hud_viewport);
 						m_view->set_translation_matrix(current);
 						m_shade_from = m_shade_to = m_shade_light = nullptr;
 					} else
-						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, rear_view() && !hud_view && !hud_viewport);
+						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, rear_view() && !hud_view && !hud_viewport, !hud_view && !hud_viewport);
 				}
 				list_offset += 8;
 				break;
 			case 0x41:
 				// command 0x41 = object drawn above the HUD (e.g. SWA radar blips)
-				if (!m_free_cam) {
+				if (!m_free_cam && !m_regions.replay_presentation) {
 					m_above_hud_seen = true;
 					if (pass == RENDER_ABOVE_HUD)
-						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner);
+						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, false, false);
 				}
 				list_offset += 8;
 				break;
@@ -2912,7 +3354,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 			{
 				// direct (2D-projected) polys; push them in the below-HUD pass so
 				// they share the per-viewport z-sort with the 0x01 objects
-				if (pass == RENDER_BELOW_HUD)
+				if (pass == RENDER_BELOW_HUD && !(m_regions.replay_presentation && (hud_view || hud_viewport)))
 					list_offset = push_direct(list_offset);
 				else
 					list_offset = skip_direct(list_offset);
@@ -3047,7 +3489,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 								m_view->set_translation_matrix(smooth_matrix(object.polygon, blended) ? blended : part.mat);
 								quad_t *first = m_quadpt;
 								push_object(object.texture, object.polygon, object.size, retained_z, part.owner, nullptr,
-									rear_view() && !part.screen_space);
+									rear_view() && !part.screen_space, !part.screen_space);
 								for (quad_t *q = first; q < m_quadpt; q++) q->obj = object.polygon;
 								m_shade_from = m_shade_to = m_shade_light = nullptr;
 							}
@@ -3079,23 +3521,14 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 							if (object.transform) {
 								float local[12];
 								smooth_extra(n, *object.transform, local);
-								auto compose = [](const float *parent, const float *pose, float *out) {
-									for (int c = 0; c < 3; c++)
-										for (int r = 0; r < 3; r++)
-											out[c * 3 + r] = parent[r] * pose[c * 3] +
-												parent[3 + r] * pose[c * 3 + 1] + parent[6 + r] * pose[c * 3 + 2];
-									for (int r = 0; r < 3; r++)
-										out[9 + r] = parent[9 + r] + parent[r] * pose[9] +
-											parent[3 + r] * pose[10] + parent[6 + r] * pose[11];
-								};
-								compose(m_view->translation, local, blended);
+								compose_transform(m_view->translation, local, blended);
 								if (m_shade_from && m_shade_to) {
 									const float *previous = object.transform->data();
 									if (size_t(m_replay_slot) < m_extra_pair.size() && n < m_extra_pair[m_replay_slot].size() &&
 										m_extra_pair[m_replay_slot][n] >= 0)
 										previous = (*m_extra_from[m_replay_slot])[m_extra_pair[m_replay_slot][n]].transform->data();
-									compose(m_shade_from, previous, shade_from);
-									compose(m_shade_to, object.transform->data(), shade_to);
+									compose_transform(m_shade_from, previous, shade_from);
+									compose_transform(m_shade_to, object.transform->data(), shade_to);
 									m_shade_from = shade_from;
 									m_shade_to = shade_to;
 								}
@@ -3125,7 +3558,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 							quad_t *first = m_quadpt;
 							m_object_fade = object.fade;
 							push_object(object.texture, object.polygon, object.size, extra_z, object.owner ? object.owner : owner,
-								object.bounds ? &*object.bounds : nullptr, rear_view() && !hud_view && !hud_viewport);
+								object.bounds ? &*object.bounds : nullptr, rear_view() && !hud_view && !hud_viewport, !hud_view && !hud_viewport);
 							m_object_fade = 1;
 							for (quad_t *q = first; q < m_quadpt; q++) q->obj = object.polygon;
 							if (object_lighting && object.bounds) m_extra_colours.clear();

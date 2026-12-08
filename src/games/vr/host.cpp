@@ -1,14 +1,17 @@
 // Virtua Racing in the desktop host (src/host/game_host.h): its set and controls; the rest is the
 // shared host's.
 #include "../../host/game_host.h"
+#include "../../host/race_replay.h"
 #include "controls.h"
 #include "gameplay.h"
 #include "link.h"
 #include "romset.h"
+#include "replay.h"
 #include "../../machine/linked_pair.h"
 #include <optional>
 #include <charconv>
 #include <cstdlib>
+#include <new>
 
 namespace game::vr {
 namespace {
@@ -50,9 +53,28 @@ private:
 	std::array<model1 *, 5> machines{};
 };
 
-class host final : public game_host
+class host final : public game_host, public replay_support
 {
 public:
+	replay_support *replay() override { return this; }
+	bool replay_enabled() const override { return ctx && ctx->race_replay_enabled; }
+	bool instant_replay_available() const override { return ctx && ctx->machine.work_ram()[0x1138] == 0x14; }
+	bool in_active_race() const override
+	{
+		if (!ctx) return false;
+		const auto phase = ctx->machine.work_ram()[0x1138];
+		return phase >= 0x12 && phase <= 0x14;
+	}
+	bool in_attract_mode() const override { return ctx && game::vr::in_attract_mode(ctx->machine); }
+	bool replay_available() const override
+	{
+		const auto recording = race_recording(!instant_replay_available());
+		return recording && !recording->frames.empty();
+	}
+	std::unique_ptr<replay_session> create_replay_session(model1 &machine) override
+	{
+		return game::vr::make_replay_session(machine, *this);
+	}
 	const romset::definition &romset() const override { return ROMSET; }
 	const control_profile &controls() const override { return CONTROLS; }
 	const local_multiplayer_info *local_multiplayer() const override
@@ -382,6 +404,7 @@ public:
 
 	void after_frame() override
 	{
+		finish_recorded_frame();
 		// 0x13 is a brief transition between the grid countdown and racing.
 		const uint8_t phase = ctx ? ctx->machine.work_ram()[0x1138] : 0;
 		if (!ctx || ctx->link_player != 0 || phase < 0x12 || phase > 0x14) {
@@ -417,6 +440,7 @@ public:
 		if (phase < 0x12 || phase > 0x14) return false;
 		auto state = std::dynamic_pointer_cast<gameplay_state>(ctx->machine.game_state());
 		if (!state || !ctx->machine.load_simulation_state(*race_snapshot)) return false;
+		clear_recording();
 		const bool current_extended = state->extended_draw_distance;
 		const bool current_lod = state->lod;
 		const bool current_rivals = state->player_model_rivals;
@@ -437,11 +461,12 @@ public:
 
 	bool can_join_local_cabinet() const override
 	{
-		return in_attract_mode(ctx->machine) || in_course_selection(ctx->machine);
+		return game::vr::in_attract_mode(ctx->machine) || in_course_selection(ctx->machine);
 	}
 
 	bool booted() override
 	{
+		clear_recording();
 		race_snapshot.reset();
 		race_gameplay.reset();
 		menu_wheel = {};
@@ -477,6 +502,158 @@ public:
 	}
 
 private:
+	void clear_recording()
+	{
+		recorder.reset();
+		recording_complete = false;
+		recording_failed = false;
+		recording_frozen = false;
+		recording_error.clear();
+		recording_phase = 0xff;
+	}
+
+	void fail_recording(std::string error)
+	{
+		recorder.reset();
+		recording_complete = false;
+		recording_failed = true;
+		recording_error = std::move(error);
+		fprintf(stderr, "VR replay: %s\n", recording_error.c_str());
+	}
+
+	std::function<bool(model1 &)> capture_replay_checkpoint()
+	{
+		auto state = std::dynamic_pointer_cast<gameplay_state>(ctx->machine.game_state());
+		auto snapshot = std::make_shared<model1::simulation_state>();
+		if (!state || !ctx->machine.save_simulation_state(*snapshot, true)) return {};
+		auto gameplay = std::make_shared<gameplay_state>(*state);
+		return [snapshot, gameplay](model1 &machine) {
+			auto target = std::dynamic_pointer_cast<gameplay_state>(machine.game_state());
+			if (snapshot->link && !machine.link())
+				machine.enable_link({}, snapshot->link_external_clock);
+			if (!target || !machine.load_simulation_state(*snapshot, true)) return false;
+			*target = *gameplay;
+			return true;
+		};
+	}
+
+	void begin_race_record_frame() override
+	{
+		if (!ctx || !ctx->race_replay_enabled) return;
+		const uint8_t phase = ctx->machine.work_ram()[0x1138];
+		const bool race_start = phase == 0x12 && recording_phase != 0x12;
+		recording_phase = phase;
+		if (race_start && (!recorder || recording_complete || recording_failed || recording_frozen)) {
+			clear_recording();
+			recording_phase = phase;
+		}
+		if (phase == 0x12 && !recorder && !recording_failed) {
+			// Phase 12 begins before the first race display list has been submitted.
+			if (!ctx->machine.replay_scene_ready()) return;
+			try {
+				std::function<bool(model1 &)> restore;
+				if (ctx->race_replay_verify_simulation) {
+					restore = capture_replay_checkpoint();
+					if (!restore) {
+						fail_recording("Could not capture the race replay checkpoint.");
+						return;
+					}
+				}
+				recorder = std::make_unique<race_replay::race_recorder>(
+					ctx->machine, race_replay::race_recording::MAX_BYTES,
+					ctx->race_replay_verify_simulation ? race_replay::recording_mode::scenes_and_simulation :
+						race_replay::recording_mode::scenes);
+				recording_error = recorder->start();
+				if (recording_error.empty() && restore) recorder->set_restore(std::move(restore));
+			} catch (const std::bad_alloc &) {
+				fail_recording("Could not allocate the race replay recording.");
+				return;
+			}
+			if (!recording_error.empty()) {
+				fail_recording(std::move(recording_error));
+				return;
+			}
+		}
+		if (!recorder || recording_complete || recording_failed || recording_frozen) return;
+		recording_error = recorder->begin_frame();
+		if (!recording_error.empty()) {
+			fail_recording(std::move(recording_error));
+		}
+	}
+
+	void finish_recorded_frame()
+	{
+		if (!recorder || recording_failed || recording_frozen) return;
+		if (recording_complete) {
+			if (ctx->machine.work_ram()[0x1138] == 0x12 && recording_phase != 0x12)
+				clear_recording();
+			return;
+		}
+		if (ctx->machine.recorded_scene_has_model(0x100ede)) {
+			recording_error = recorder->stop_before_frame();
+			if (!recording_error.empty()) {
+				fail_recording(std::move(recording_error));
+				return;
+			}
+			recording_complete = true;
+			return;
+		}
+		recording_error = recorder->end_frame();
+		if (!recording_error.empty()) {
+			fail_recording(std::move(recording_error));
+			return;
+		}
+		if (recorder->checkpoint_due()) {
+			try {
+				auto restore = capture_replay_checkpoint();
+				if (!restore) {
+					fail_recording("Could not capture the race replay checkpoint.");
+					return;
+				}
+				recorder->add_checkpoint(std::move(restore));
+			} catch (const std::bad_alloc &) {
+				fail_recording("Could not allocate the race replay checkpoint.");
+				return;
+			}
+		}
+		const uint8_t phase = ctx->machine.work_ram()[0x1138];
+		if (phase == 0x03 || phase == 0x07 || phase == 0x10) {
+			clear_recording();
+		}
+	}
+
+	std::shared_ptr<const race_replay::race_recording> race_recording(bool completed) const override
+	{
+		if (!recorder || recording_failed || (completed && !recording_complete) ||
+			(!completed && recording_complete) || recorder->data().frames.empty()) return {};
+		return recorder->share();
+	}
+
+	void freeze_race_recording() override
+	{
+		if (!recorder || recording_complete || recording_failed || recording_frozen) return;
+		recorder->stop();
+		recording_frozen = true;
+	}
+
+	void resume_race_recording() override
+	{
+		if (!recording_frozen || !recorder || recording_failed || recording_complete) return;
+		recording_error = recorder->resume();
+		if (!recording_error.empty()) {
+			fail_recording(std::move(recording_error));
+			return;
+		}
+		recording_frozen = false;
+	}
+
+	bool restore_race_recording(model1 &machine) const override
+	{
+		return recorder && recorder->data().restore && recorder->data().restore(machine);
+	}
+
+	const std::string &race_recording_error() const override { return recording_error; }
+
 	menu_steering menu_wheel;
 	std::optional<uint64_t> steering_frame;
 	bool apply_settings()
@@ -531,6 +708,10 @@ private:
 	std::array<int, 4> machine_choices{};
 	std::optional<model1::simulation_state> race_snapshot;
 	std::optional<gameplay_state> race_gameplay;
+	std::unique_ptr<race_replay::race_recorder> recorder;
+	bool recording_complete = false, recording_failed = false, recording_frozen = false;
+	uint8_t recording_phase = 0xff;
+	std::string recording_error;
 };
 
 }

@@ -14,8 +14,11 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <type_traits>
+#include <zlib.h>
 
 namespace {
 
@@ -65,7 +68,818 @@ glm::quat turn_quat(const glm::vec3 &v)
 	return a < 1e-7f ? glm::quat(1, 0.5f * v.x, 0.5f * v.y, 0.5f * v.z) : glm::angleAxis(a, v / a);
 }
 
+// Private, same-process packets, not an on-disk save-state format.
+struct scene_writer {
+	static constexpr bool reading = false;
+	bool valid = true;
+	std::vector<uint8_t> bytes;
+	std::vector<std::pair<size_t, const char *>> sections;
+	void section(const char *name) { sections.emplace_back(bytes.size(), name); }
+	template <typename T> void value(const T &v)
+	{
+		static_assert(std::is_trivially_copyable_v<T>);
+		const auto *p = reinterpret_cast<const uint8_t *>(&v);
+		bytes.insert(bytes.end(), p, p + sizeof v);
+	}
+	template <typename T> void value(const std::vector<T> &v)
+	{
+		value(v.size());
+		if constexpr (std::is_trivially_copyable_v<T> &&
+			!std::is_same_v<T, game::render_object> && !std::is_same_v<T, game::record_visibility>) {
+			if (v.empty()) return;
+			const auto *p = reinterpret_cast<const uint8_t *>(v.data());
+			bytes.insert(bytes.end(), p, p + v.size() * sizeof(T));
+		} else for (const auto &item : v) value(item);
+	}
+	template <typename T> void value(const std::optional<T> &v)
+	{
+		value(v.has_value());
+		if (v) value(*v);
+	}
+	void value(const game::render_object &v)
+	{
+		(*this)(v.texture, v.polygon, v.size, v.owner, v.transform, v.fade, v.bounds, v.key, v.light);
+	}
+	void value(const game::record_visibility &v) { (*this)(v.owner, v.position, v.culled); }
+	template <typename K, typename V> void value(const std::map<K, V> &v)
+	{
+		value(v.size());
+		for (const auto &[key, item] : v) { value(key); value(item); }
+	}
+	template <typename... T> void operator()(const T &...v) { (value(v), ...); }
+	template <typename T, typename F> void sequence(const std::vector<T> &v, F visit)
+	{
+		value(v.size());
+		for (const auto &item : v) visit(*this, item);
+	}
+};
+
+struct scene_reader {
+	static constexpr bool reading = true;
+	bool valid = true;
+	const std::vector<uint8_t> &bytes;
+	size_t offset = 0;
+	void section(const char *) {}
+	template <typename T> void value(T &v)
+	{
+		static_assert(std::is_trivially_copyable_v<T>);
+		if (!valid || sizeof v > bytes.size() - offset) { valid = false; return; }
+		std::memcpy(&v, bytes.data() + offset, sizeof v);
+		offset += sizeof v;
+	}
+	size_t count()
+	{
+		size_t n = 0;
+		value(n);
+		if (n > bytes.size() - offset) valid = false;
+		return valid ? n : 0;
+	}
+	template <typename T> void value(std::vector<T> &v)
+	{
+		const size_t n = count();
+		if constexpr (std::is_trivially_copyable_v<T> &&
+			!std::is_same_v<T, game::render_object> && !std::is_same_v<T, game::record_visibility>) {
+			if (n > (bytes.size() - offset) / sizeof(T)) { valid = false; return; }
+			v.resize(n);
+			if (n) std::memcpy(v.data(), bytes.data() + offset, n * sizeof(T));
+			offset += n * sizeof(T);
+		} else {
+			v.resize(n);
+			for (auto &item : v) { if (!valid) break; value(item); }
+		}
+	}
+	template <typename T> void value(std::optional<T> &v)
+	{
+		bool present = false;
+		value(present);
+		if (!present) v.reset();
+		else {
+			T item{};
+			value(item);
+			if (valid) v = std::move(item);
+		}
+	}
+	void value(game::render_object &v)
+	{
+		(*this)(v.texture, v.polygon, v.size, v.owner, v.transform, v.fade, v.bounds, v.key, v.light);
+	}
+	void value(game::record_visibility &v) { (*this)(v.owner, v.position, v.culled); }
+	template <typename K, typename V> void value(std::map<K, V> &v)
+	{
+		const size_t n = count();
+		v.clear();
+		for (size_t i = 0; i < n && valid; ++i) {
+			K key{};
+			value(key);
+			value(v[key]);
+		}
+	}
+	template <typename... T> void operator()(T &...v) { (value(v), ...); }
+	template <typename T, typename F> void sequence(std::vector<T> &v, F visit)
+	{
+		v.resize(count());
+		for (auto &item : v) { if (!valid) break; visit(*this, item); }
+	}
+};
+
+template <typename Archive, typename Frame> void scene_logic(Archive &ar, Frame &f)
+{
+	ar.section("logic-list");
+	ar(f.list);
+	ar.section("logic-slots");
+	ar(f.hash, f.frame, f.hscr, f.vscr);
+	ar.sequence(f.slots, [](auto &a, auto &s) {
+		a.section("logic-geometry");
+		a(s.polys, s.extra, s.objects);
+	});
+	ar.section("logic-slots");
+	ar.sequence(f.slots, [](auto &a, auto &s) {
+		a(s.mat, s.visibility, s.retained, s.light,
+			s.has_light, s.above_hud, s.screen_space, s.rear_view_pivot,
+			s.replay_camera_target, s.owner, s.camera_follow);
+	});
+	ar.section("logic-motion");
+	ar(f.zooms, f.visibility, f.objects, f.above_hud, f.move, f.carried, f.still,
+		f.camera, f.has_camera, f.turn, f.turn_rate, f.turn_age, f.turn_hold,
+		f.turn_step, f.follows);
+	ar.section("logic-replay-cameras");
+	ar(f.replay_camera_rigs);
+}
+
+using scene_page = std::array<uint8_t, 4096>;
+using scene_pages = std::vector<std::shared_ptr<const scene_page>>;
+using scene_page_pool = std::unordered_multimap<uLong, std::weak_ptr<const scene_page>>;
+struct scene_chunk {
+	size_t raw_size;
+	std::vector<uint8_t> bytes;
+	std::shared_ptr<const scene_chunk> base;
+	mutable uint32_t index = UINT32_MAX;
+};
+using scene_chunks = std::unordered_multimap<uLong, std::weak_ptr<const scene_chunk>>;
+using scene_records = std::unordered_multimap<uLong, std::weak_ptr<const scene_chunk>>;
+constexpr size_t SCENE_CHUNK_BYTES = 16 * 1024;
+
+class scene_chunk_table {
+	struct entry {
+		std::shared_ptr<const scene_chunk> chunk;
+		uint32_t references = 0;
+	};
+	struct block {
+		std::array<entry, 256> entries;
+		uint32_t used = 0;
+	};
+	struct node {
+		std::array<std::unique_ptr<block>, 1024> blocks;
+		uint32_t used = 0;
+	};
+	std::array<std::unique_ptr<node>, 1024> nodes;
+	uint32_t next = 0;
+	mutable std::mutex mutex;
+
+	entry *find(uint32_t index) const
+	{
+		const size_t a = index >> 18, b = (index >> 8) & 1023, c = index & 255;
+		if (a >= nodes.size() || !nodes[a] || !nodes[a]->blocks[b]) return nullptr;
+		return &nodes[a]->blocks[b]->entries[c];
+	}
+
+public:
+	std::string add(const std::shared_ptr<const scene_chunk> &chunk, uint32_t &index, size_t &allocated)
+	{
+		std::lock_guard lock(mutex);
+		if (chunk->index != UINT32_MAX) {
+			auto *existing = find(chunk->index);
+			if (!existing || existing->chunk != chunk || existing->references == UINT32_MAX)
+				return "replay scene chunk reference is invalid";
+			++existing->references;
+			index = chunk->index;
+			return {};
+		}
+		if (next >= (1u << 28)) return "replay scene chunk index limit reached";
+		const size_t a = next >> 18, b = (next >> 8) & 1023, c = next & 255;
+		if (!nodes[a]) {
+			auto fresh = std::make_unique<node>();
+			fresh->blocks[b] = std::make_unique<block>();
+			fresh->used = 1;
+			nodes[a] = std::move(fresh);
+			allocated += sizeof(node) + sizeof(block) + 4 * sizeof(void *);
+		} else if (!nodes[a]->blocks[b]) {
+			nodes[a]->blocks[b] = std::make_unique<block>();
+			++nodes[a]->used;
+			allocated += sizeof(block) + 2 * sizeof(void *);
+		}
+		auto &bucket = *nodes[a]->blocks[b];
+		auto &slot = bucket.entries[c];
+		slot.chunk = chunk;
+		slot.references = 1;
+		++bucket.used;
+		index = next++;
+		chunk->index = index;
+		return {};
+	}
+
+	const scene_chunk *get(uint32_t index) const
+	{
+		std::lock_guard lock(mutex);
+		const auto *slot = find(index);
+		// The calling packet retains this reference until decompression finishes.
+		return slot ? slot->chunk.get() : nullptr;
+	}
+
+	void release(uint32_t index)
+	{
+		std::lock_guard lock(mutex);
+		const size_t a = index >> 18, b = (index >> 8) & 1023;
+		auto *slot = find(index);
+		if (!slot || !slot->chunk || !slot->references) {
+			fprintf(stderr, "replay scene chunk reference release is invalid\n");
+			std::abort();
+		}
+		if (--slot->references) return;
+		slot->chunk->index = UINT32_MAX;
+		slot->chunk.reset();
+		auto &group = *nodes[a];
+		if (!--group.blocks[b]->used) {
+			group.blocks[b].reset();
+			if (!--group.used) nodes[a].reset();
+		}
+	}
+};
+
+struct scene_anchor {
+	std::shared_ptr<const scene_chunk> chunk;
+	std::vector<uint8_t> bytes;
+	unsigned updates = 0;
+};
+using scene_anchors = std::vector<std::vector<scene_anchor>>;
+
+struct scene_packet {
+	size_t raw_size = 0;
+	std::shared_ptr<scene_chunk_table> table;
+	std::vector<uint32_t> chunks;
+	scene_packet() = default;
+	scene_packet(const scene_packet &) = delete;
+	scene_packet &operator=(const scene_packet &) = delete;
+	~scene_packet() { if (table) for (uint32_t index : chunks) table->release(index); }
+};
+
+struct cached_scene {
+	std::weak_ptr<const scene_packet> packet;
+	std::vector<uint8_t> bytes;
+};
+
+struct ram_page {
+	std::shared_ptr<const scene_chunk> base, delta;
+};
+
+struct ram_packet {
+	size_t raw_size = 0;
+	std::vector<std::shared_ptr<const ram_page>> pages;
+};
+
+struct cached_ram {
+	std::weak_ptr<const ram_packet> packet;
+	std::vector<uint8_t> bytes;
+};
+
+struct ram_capture_cache : cached_ram {
+	struct anchor {
+		std::shared_ptr<const scene_chunk> chunk;
+		unsigned updates = 0;
+	};
+	std::vector<uint8_t> anchor_bytes;
+	std::vector<anchor> anchors;
+};
+
+struct scene_storage {
+	std::shared_ptr<scene_chunk_table> table = std::make_shared<scene_chunk_table>();
+	scene_chunks chunks;
+	scene_records records;
+	scene_anchors anchors;
+	scene_page_pool pages;
+	std::array<cached_scene, 3> logic;
+	std::array<ram_capture_cache, 2> ram;
+	size_t cache_bytes = 0, logic_records = 0;
+};
+
+bool compress_bytes(const uint8_t *data, size_t bytes, std::vector<uint8_t> &compressed)
+{
+	uLongf size = compressBound(bytes);
+	compressed.resize(size);
+	if (compress2(compressed.data(), &size, data, bytes, Z_BEST_SPEED) != Z_OK) return false;
+	compressed.resize(size);
+	return true;
+}
+
+std::shared_ptr<const scene_chunk> intern_chunk(size_t bytes, const std::vector<uint8_t> &compressed,
+	scene_chunks &pool, size_t &allocated)
+{
+	const size_t size = compressed.size();
+	const uLong hash = crc32(0, compressed.data(), size);
+	const auto [begin, end] = pool.equal_range(hash);
+	for (auto it = begin; it != end; ++it)
+		if (auto chunk = it->second.lock(); chunk && chunk->raw_size == bytes && chunk->bytes == compressed) return chunk;
+	auto chunk = std::make_shared<scene_chunk>(scene_chunk{bytes, {compressed.begin(), compressed.end()}});
+	pool.emplace(hash, chunk);
+	allocated += chunk->bytes.capacity() + sizeof(scene_chunk) + sizeof(scene_chunks::value_type) + 6 * sizeof(void *);
+	return chunk;
+}
+
+std::shared_ptr<const scene_chunk> compress_chunk(const uint8_t *data, size_t bytes,
+	scene_chunks &pool, size_t &allocated)
+{
+	std::vector<uint8_t> compressed;
+	if (!compress_bytes(data, bytes, compressed)) return {};
+	return intern_chunk(bytes, compressed, pool, allocated);
+}
+
+bool decompress_chunk(const scene_chunk &chunk, uint8_t *data, size_t bytes)
+{
+	if (chunk.raw_size != bytes) return false;
+	uLongf size = bytes;
+	if (!chunk.base)
+		return uncompress(data, &size, chunk.bytes.data(), chunk.bytes.size()) == Z_OK && size == bytes;
+	if (chunk.base->base || !decompress_chunk(*chunk.base, data, bytes)) return false;
+	std::array<uint8_t, SCENE_CHUNK_BYTES> delta;
+	if (bytes > delta.size() ||
+		uncompress(delta.data(), &size, chunk.bytes.data(), chunk.bytes.size()) != Z_OK || size != bytes)
+		return false;
+	for (size_t i = 0; i < bytes; ++i) data[i] ^= delta[i];
+	return true;
+}
+
+std::shared_ptr<const scene_chunk> capture_record(const uint8_t *data, size_t bytes,
+	scene_chunks &pool, scene_records &records, scene_anchor *anchor, size_t &allocated)
+{
+	const uLong hash = crc32(0, data, bytes);
+	const auto [begin, end] = records.equal_range(hash);
+	std::array<uint8_t, SCENE_CHUNK_BYTES> decoded;
+	for (auto it = begin; it != end; ++it)
+		if (auto chunk = it->second.lock(); chunk && chunk->raw_size == bytes) {
+			if (!decompress_chunk(*chunk, decoded.data(), bytes)) return {};
+			if (!std::memcmp(data, decoded.data(), bytes)) return chunk;
+		}
+	std::vector<uint8_t> full, delta;
+	if (!compress_bytes(data, bytes, full)) return {};
+	if (anchor && anchor->chunk && anchor->bytes.size() == bytes && anchor->updates < 32) {
+		for (size_t i = 0; i < bytes; ++i) decoded[i] = data[i] ^ anchor->bytes[i];
+		if (!compress_bytes(decoded.data(), bytes, delta)) return {};
+	}
+	std::shared_ptr<const scene_chunk> chunk;
+	if (!delta.empty() && delta.size() < full.size()) {
+		chunk = std::make_shared<scene_chunk>(scene_chunk{bytes, {delta.begin(), delta.end()}, anchor->chunk});
+		allocated += chunk->bytes.capacity() + sizeof(scene_chunk) + 2 * sizeof(void *);
+		++anchor->updates;
+	} else {
+		// Anchors are always full chunks, so restoring a delta requires at most two decompressions.
+		chunk = intern_chunk(bytes, full, pool, allocated);
+		if (anchor) {
+			anchor->chunk = chunk;
+			anchor->bytes.assign(data, data + bytes);
+			anchor->updates = 0;
+		}
+	}
+	records.emplace(hash, chunk);
+	allocated += sizeof(scene_records::value_type) + 4 * sizeof(void *);
+	return chunk;
+}
+
+std::string compress_packet(const scene_writer &writer, scene_packet &packet, scene_chunks &pool,
+	scene_records &records, const std::shared_ptr<scene_chunk_table> &table, scene_anchors *anchors, size_t &allocated,
+	std::map<std::string, size_t> *sections, const char *category)
+{
+	packet.raw_size = writer.bytes.size();
+	packet.table = table;
+	if (anchors && anchors->size() < writer.sections.size()) anchors->resize(writer.sections.size());
+	for (size_t section = 0; section < writer.sections.size(); ++section) {
+		const size_t end = section + 1 < writer.sections.size() ? writer.sections[section + 1].first : writer.bytes.size();
+		const auto name = std::string_view(writer.sections[section].second);
+		const bool record = name == "list-geometry" || name == "logic-geometry" ||
+			name == "list-replay-cameras" || name == "logic-replay-cameras";
+		for (size_t offset = writer.sections[section].first; offset < end; offset += SCENE_CHUNK_BYTES) {
+			const size_t before = allocated;
+			const size_t count = std::min(SCENE_CHUNK_BYTES, end - offset);
+			scene_anchor *anchor = nullptr;
+			if (record && anchors) {
+				auto &entries = (*anchors)[section];
+				const size_t index = (offset - writer.sections[section].first) / SCENE_CHUNK_BYTES;
+				if (entries.size() <= index) entries.resize(index + 1);
+				anchor = &entries[index];
+			}
+			auto chunk = record ? capture_record(writer.bytes.data() + offset, count, pool, records, anchor, allocated)
+				: compress_chunk(writer.bytes.data() + offset, count, pool, allocated);
+			if (!chunk) return "replay scene compression failed";
+			if (packet.chunks.size() == packet.chunks.capacity()) {
+				const size_t capacity = packet.chunks.capacity(), max = packet.chunks.max_size();
+				if (capacity == max) return "replay scene chunk reference limit reached";
+				packet.chunks.reserve(capacity ? (capacity > max / 2 ? max : capacity * 2) : 1);
+			}
+			uint32_t index;
+			if (auto error = table->add(chunk, index, allocated); !error.empty()) return error;
+			packet.chunks.push_back(index);
+			if (sections) (*sections)[std::string(category) + writer.sections[section].second] += allocated - before;
+		}
+	}
+	allocated += packet.chunks.capacity() * sizeof(decltype(packet.chunks)::value_type);
+	if (sections) (*sections)[std::string(category) + "references"] +=
+		packet.chunks.capacity() * sizeof(decltype(packet.chunks)::value_type);
+	return {};
+}
+
+std::shared_ptr<const ram_packet> capture_ram(const std::vector<uint8_t> &bytes,
+	ram_capture_cache &cache, scene_chunks &pool, size_t &allocated)
+{
+	auto previous = cache.packet.lock();
+	if (previous && cache.bytes == bytes) return previous;
+	auto packet = std::make_shared<ram_packet>();
+	packet->raw_size = bytes.size();
+	constexpr size_t page_bytes = sizeof(scene_page);
+	constexpr unsigned max_anchor_updates = 32;
+	packet->pages.resize((bytes.size() + page_bytes - 1) / page_bytes);
+	allocated += sizeof(ram_packet) + 2 * sizeof(void *) +
+		packet->pages.capacity() * sizeof(decltype(packet->pages)::value_type);
+	if (cache.anchor_bytes.size() != bytes.size() || cache.anchors.size() != packet->pages.size()) {
+		cache.anchor_bytes.resize(bytes.size());
+		cache.anchors.assign(packet->pages.size(), {});
+	}
+	for (size_t i = 0; i < packet->pages.size(); ++i) {
+		const size_t offset = i * page_bytes, size = std::min(page_bytes, bytes.size() - offset);
+		if (previous && cache.bytes.size() == bytes.size() &&
+			!std::memcmp(bytes.data() + offset, cache.bytes.data() + offset, size))
+			packet->pages[i] = previous->pages[i];
+		else {
+			std::vector<uint8_t> full, delta;
+			if (!compress_bytes(bytes.data() + offset, size, full)) return {};
+			auto &anchor = cache.anchors[i];
+			if (anchor.chunk && anchor.updates < max_anchor_updates) {
+				scene_page xor_bytes;
+				for (size_t j = 0; j < size; ++j)
+					xor_bytes[j] = bytes[offset + j] ^ cache.anchor_bytes[offset + j];
+				if (!compress_bytes(xor_bytes.data(), size, delta)) return {};
+			}
+			auto page = std::make_shared<ram_page>();
+			allocated += sizeof(ram_page) + 2 * sizeof(void *);
+			if (!delta.empty() && delta.size() < full.size()) {
+				page->base = anchor.chunk;
+				page->delta = intern_chunk(size, delta, pool, allocated);
+				++anchor.updates;
+			} else {
+				page->base = intern_chunk(size, full, pool, allocated);
+				anchor.chunk = page->base;
+				anchor.updates = 0;
+				std::memcpy(cache.anchor_bytes.data() + offset, bytes.data() + offset, size);
+			}
+			packet->pages[i] = std::move(page);
+		}
+	}
+	cache.packet = packet;
+	cache.bytes = bytes;
+	return packet;
+}
+
+std::string decompress_ram(const ram_packet &packet, std::vector<uint8_t> &bytes, const cached_ram &cache)
+{
+	constexpr size_t page_bytes = sizeof(scene_page);
+	if (packet.pages.size() != (bytes.size() + page_bytes - 1) / page_bytes)
+		return "replay scene RAM packet is incomplete";
+	const auto previous = cache.packet.lock();
+	for (size_t i = 0; i < packet.pages.size(); ++i) {
+		const size_t offset = i * page_bytes, count = std::min(page_bytes, bytes.size() - offset);
+		const auto &page = packet.pages[i];
+		if (!page || !page->base || page->base->raw_size != count)
+			return "replay scene RAM decompression failed";
+		if (previous && previous->raw_size == packet.raw_size && i < previous->pages.size() &&
+			previous->pages[i] == page && cache.bytes.size() == bytes.size()) {
+			std::memcpy(bytes.data() + offset, cache.bytes.data() + offset, count);
+			continue;
+		}
+		uLongf size = count;
+		if (uncompress(bytes.data() + offset, &size, page->base->bytes.data(), page->base->bytes.size()) != Z_OK ||
+			size != count) return "replay scene RAM decompression failed";
+		if (page->delta) {
+			scene_page delta;
+			size = count;
+			if (page->delta->raw_size != count ||
+				uncompress(delta.data(), &size, page->delta->bytes.data(), page->delta->bytes.size()) != Z_OK ||
+				size != count) return "replay scene RAM decompression failed";
+			for (size_t j = 0; j < count; ++j) bytes[offset + j] ^= delta[j];
+		}
+	}
+	return {};
+}
+
+std::string decompress_packet(const scene_packet &packet, std::vector<uint8_t> &bytes)
+{
+	bytes.resize(packet.raw_size);
+	size_t offset = 0;
+	for (uint32_t index : packet.chunks) {
+		const auto *chunk = packet.table ? packet.table->get(index) : nullptr;
+		if (!chunk) return "replay scene chunk reference is invalid";
+		const size_t size = chunk->raw_size;
+		if (!size || size > SCENE_CHUNK_BYTES || size > bytes.size() - offset)
+			return "replay scene decompression failed";
+		if (!decompress_chunk(*chunk, bytes.data() + offset, size))
+			return "replay scene decompression failed";
+		offset += size;
+	}
+	return offset == bytes.size() ? std::string{} : "replay scene packet is incomplete";
+}
+
+std::shared_ptr<const scene_pages> capture_pages(const void *source, size_t bytes,
+	const std::shared_ptr<const scene_pages> &previous, scene_page_pool &pool, size_t &allocated)
+{
+	const auto *data = static_cast<const uint8_t *>(source);
+	std::shared_ptr<scene_pages> result;
+	for (size_t i = 0; i < bytes / sizeof(scene_page); ++i) {
+		const auto *page = data + i * sizeof(scene_page);
+		if (previous && !std::memcmp((*previous)[i]->data(), page, sizeof(scene_page))) continue;
+		if (!result) {
+			result = previous ? std::make_shared<scene_pages>(*previous)
+				: std::make_shared<scene_pages>(bytes / sizeof(scene_page));
+			allocated += sizeof(scene_pages) + result->capacity() * sizeof(scene_pages::value_type);
+		}
+		const uLong hash = crc32(0, page, sizeof(scene_page));
+		const auto [begin, end] = pool.equal_range(hash);
+		std::shared_ptr<const scene_page> match;
+		for (auto it = begin; it != end; ++it)
+			if (auto candidate = it->second.lock(); candidate &&
+				!std::memcmp(candidate->data(), page, sizeof(scene_page))) {
+				match = std::move(candidate);
+				break;
+			}
+		if (!match) {
+			auto copy = std::make_shared<scene_page>();
+			std::memcpy(copy->data(), page, sizeof(scene_page));
+			match = std::move(copy);
+			pool.emplace(hash, match);
+			allocated += sizeof(scene_page) + sizeof(scene_page_pool::value_type) + 6 * sizeof(void *);
+		}
+		(*result)[i] = std::move(match);
+	}
+	return result ? result : previous;
+}
+
+void restore_pages(void *target, const scene_pages &pages)
+{
+	auto *data = static_cast<uint8_t *>(target);
+	for (const auto &page : pages) {
+		std::memcpy(data, page->data(), sizeof(scene_page));
+		data += sizeof(scene_page);
+	}
+}
+
 } // namespace
+
+struct model1::render_scene {
+	game::id title;
+	scene_packet presentation;
+	std::array<std::shared_ptr<const scene_packet>, 3> logic;
+	std::array<std::shared_ptr<const ram_packet>, 2> ram;
+	std::shared_ptr<scene_storage> storage;
+	size_t logic_records = 0;
+	std::shared_ptr<const scene_pages> polygons, textures, characters;
+};
+
+struct model1::replay_decode_cache {
+	struct logic_entry {
+		std::weak_ptr<const scene_packet> packet;
+		std::shared_ptr<const logic_frame> frame;
+	};
+	std::array<cached_ram, 2> ram;
+	std::array<logic_entry, 3> logic;
+};
+
+size_t model1::render_scene_3d_records(const render_scene &scene) { return scene.logic_records; }
+
+template <typename Archive> void model1::archive_render_scene(Archive &ar)
+{
+	ar.section("frame");
+	ar(m_frame);
+	ar.section("display-lists");
+	ar(m_display_list0_ram, m_display_list1_ram, m_list_written, m_listctl, m_picture_buffer);
+	ar.section("materials");
+	ar(m_paletteram16_ram, m_color_xlat_ram,
+		m_pens, m_view->lightparams, m_view->light, m_view->spec_enable);
+	ar.section("scroll");
+	ar(m_rear_view, m_camera_wide, m_cut_frame, m_sky_hist, m_tile_slide_hist,
+		m_sky_frac_h, m_sky_frac_v, m_sky_read_h, m_sky_read_v, m_sky_between, m_sky_written);
+	for (int b = 0; b < 2; ++b) {
+		ar.section("list-metadata");
+		ar(m_list_owner[b], m_list_camera_follow[b]);
+		ar.section("list-visibility");
+		ar(m_list_visibility[b], m_list_visibility_frame[b]);
+		ar.section("list-geometry");
+		ar(m_list_extra[b]);
+		ar.section("list-camera");
+		ar(m_list_camera[b],
+			m_list_has_camera[b], m_list_rear_target[b], m_list_replay_camera_target[b]);
+		ar.section("list-replay-cameras");
+		ar(m_list_replay_camera_rigs[b]);
+	}
+	ar.section("tiles");
+	for (auto &slides : m_tile_slides) ar(slides);
+	auto tiles = m_tiles.save_memory();
+	ar(tiles.tiles);
+	if constexpr (Archive::reading) {
+		if (ar.valid && !m_tiles.restore_replay_memory(tiles)) ar.valid = false;
+	}
+	std::vector<uint8_t> gameplay;
+	if constexpr (!Archive::reading)
+		if (m_gameplay.save_render_state) gameplay = m_gameplay.save_render_state();
+	ar.section("gameplay");
+	ar(gameplay);
+	if constexpr (Archive::reading) {
+		if (ar.valid && !gameplay.empty() &&
+			(!m_gameplay.load_render_state || !m_gameplay.load_render_state(gameplay))) ar.valid = false;
+	}
+}
+
+bool model1::recorded_scene_has_model(uint32_t polygon) const
+{
+	for (const auto &part : m_logic[1].slots) {
+		if (std::find(part.polys.begin(), part.polys.end(), polygon) != part.polys.end()) return true;
+		for (const auto &object : part.extra)
+			if (object.polygon == polygon) return true;
+	}
+	return false;
+}
+
+std::string model1::capture_render_scene(std::shared_ptr<const render_scene> &previous, size_t &allocated)
+{
+	if (m_scanline) return "replay scene capture requires a frame boundary";
+	if (previous && previous->title != title()) return "replay scene capture game differs";
+	allocated = sizeof(render_scene) + 2 * sizeof(void *);
+	const auto *diagnostics = std::getenv("M1_LOG_REPLAY_SCENES");
+	const bool log = diagnostics && (std::string_view(diagnostics) == "all" || m_frame % 300 <= 1);
+	std::map<std::string, size_t> section_bytes;
+	auto *sections = log ? &section_bytes : nullptr;
+	if (log) section_bytes["scene-wrapper"] = allocated;
+	auto scene = std::make_shared<render_scene>();
+	scene->title = title();
+	scene->storage = previous ? previous->storage : std::make_shared<scene_storage>();
+	if (!previous) allocated += sizeof(scene_storage) + sizeof(scene_chunk_table) + 4 * sizeof(void *);
+	if (log && !previous)
+		section_bytes["storage"] = sizeof(scene_storage) + sizeof(scene_chunk_table) + 4 * sizeof(void *);
+	for (size_t i = 0; i < scene->ram.size(); ++i) {
+		const size_t before = allocated;
+		scene->ram[i] = capture_ram(i ? m_ram_b : m_ram_a, scene->storage->ram[i],
+			scene->storage->chunks, allocated);
+		if (!scene->ram[i]) return "replay scene RAM compression failed";
+		if (log) section_bytes[i ? "work-ram-pages" : "nvram-pages"] = allocated - before;
+	}
+	size_t before = allocated;
+	scene->polygons = capture_pages(m_poly_ram.get(), 0x400000 * sizeof(uint32_t),
+		previous ? previous->polygons : nullptr, scene->storage->pages, allocated);
+	if (log) section_bytes["polygon-pages"] = allocated - before;
+	before = allocated;
+	scene->textures = capture_pages(m_tgp_ram.get(), 0xc0000 * sizeof(uint16_t),
+		previous ? previous->textures : nullptr, scene->storage->pages, allocated);
+	if (log) section_bytes["texture-pages"] = allocated - before;
+	before = allocated;
+	const auto tiles = m_tiles.save_memory();
+	scene->characters = capture_pages(tiles.chars.data(), tiles.chars.size() * sizeof(uint16_t),
+		previous ? previous->characters : nullptr, scene->storage->pages, allocated);
+	if (log) section_bytes["character-pages"] = allocated - before;
+	scene_writer writer;
+	archive_render_scene(writer);
+	if (auto error = compress_packet(writer, scene->presentation, scene->storage->chunks, scene->storage->records,
+		scene->storage->table, &scene->storage->anchors, allocated, sections, "presentation-"); !error.empty())
+		return error;
+	std::array<cached_scene, 3> cache;
+	size_t cache_bytes = 0;
+	for (const auto &entry : scene->storage->ram)
+		cache_bytes += entry.bytes.capacity() + entry.anchor_bytes.capacity() +
+			entry.anchors.capacity() * sizeof(ram_capture_cache::anchor);
+	cache_bytes += scene->storage->anchors.capacity() * sizeof(scene_anchors::value_type);
+	for (const auto &entries : scene->storage->anchors) {
+		cache_bytes += entries.capacity() * sizeof(scene_anchor);
+		for (const auto &entry : entries) cache_bytes += entry.bytes.capacity();
+	}
+	for (size_t i = 0; i < scene->logic.size(); ++i) {
+		scene_writer logic_writer;
+		scene_logic(logic_writer, i < 2 ? m_logic[i] : m_logic_prev);
+		auto reuse = [&](const auto &entries) {
+			for (const auto &entry : entries)
+				if (entry.bytes == logic_writer.bytes)
+					if (auto packet = entry.packet.lock()) return packet;
+			return std::shared_ptr<const scene_packet>{};
+		};
+		scene->logic[i] = reuse(scene->storage->logic);
+		if (!scene->logic[i]) scene->logic[i] = reuse(cache);
+		if (!scene->logic[i]) {
+			auto packet = std::make_shared<scene_packet>();
+			allocated += sizeof(scene_packet) + 2 * sizeof(void *);
+			if (log) section_bytes["3d-packets"] += sizeof(scene_packet) + 2 * sizeof(void *);
+			if (auto error = compress_packet(logic_writer, *packet, scene->storage->chunks, scene->storage->records,
+				scene->storage->table, nullptr, allocated, sections, "3d-"); !error.empty())
+				return error;
+			scene->logic[i] = std::move(packet);
+			++scene->storage->logic_records;
+		}
+		cache[i].packet = scene->logic[i];
+		cache[i].bytes = std::move(logic_writer.bytes);
+		cache_bytes += cache[i].bytes.capacity();
+	}
+	// Charge the bounded raw cache's high-water capacity, not each replacement.
+	if (cache_bytes > scene->storage->cache_bytes) {
+		allocated += cache_bytes - scene->storage->cache_bytes;
+		if (log) section_bytes["raw-cache"] = cache_bytes - scene->storage->cache_bytes;
+		scene->storage->cache_bytes = cache_bytes;
+	}
+	scene->storage->logic = std::move(cache);
+	scene->logic_records = scene->storage->logic_records;
+	if (log) {
+		fprintf(stderr, "replay scene frame=%llu presentation=%zu chunks=%zu logic_records=%zu allocated=%zu\n",
+			(unsigned long long)m_frame, scene->presentation.raw_size, scene->presentation.chunks.size(),
+			scene->logic_records, allocated);
+		for (const auto &[name, bytes] : section_bytes)
+			fprintf(stderr, "replay scene section=%s allocated=%zu\n", name.c_str(), bytes);
+	}
+	previous = std::move(scene);
+	return {};
+}
+
+std::string model1::load_render_scene(const render_scene &scene)
+{
+	if (!m_regions.replay_presentation || scene.title != title())
+		return "replay scene requires a matching presentation machine";
+	if (!m_replay_decode_cache) m_replay_decode_cache = std::make_shared<replay_decode_cache>();
+	auto &cache = *m_replay_decode_cache;
+	std::vector<uint8_t> bytes;
+	for (size_t i = 0; i < scene.ram.size(); ++i) {
+		if (!scene.ram[i]) return "replay scene RAM is unavailable";
+		auto &ram = i ? m_ram_b : m_ram_a;
+		if (scene.ram[i]->raw_size != ram.size()) return "replay scene RAM size differs";
+		if (auto error = decompress_ram(*scene.ram[i], ram, cache.ram[i]); !error.empty()) return error;
+		cache.ram[i].packet = scene.ram[i];
+		cache.ram[i].bytes = ram;
+	}
+	if (auto error = decompress_packet(scene.presentation, bytes); !error.empty()) return error;
+	std::array<uint32_t, 0x1000> tile_pens;
+	std::copy_n(m_pens, tile_pens.size(), tile_pens.begin());
+	auto tiles = m_tiles.save_memory();
+	restore_pages(tiles.chars.data(), *scene.characters);
+	if (!m_tiles.restore_replay_memory(tiles)) return "replay scene characters could not be restored";
+	scene_reader reader{.bytes = bytes};
+	archive_render_scene(reader);
+	if (!std::equal(tile_pens.begin(), tile_pens.end(), m_pens)) ++m_tile_palette_revision;
+	if (!reader.valid || reader.offset != bytes.size()) return "replay scene state is invalid";
+	std::array<replay_decode_cache::logic_entry, 3> logic_cache;
+	for (size_t i = 0; i < scene.logic.size(); ++i) {
+		if (!scene.logic[i]) return "replay scene 3D state is unavailable";
+		auto reuse = [&](const auto &entries) {
+			for (const auto &entry : entries)
+				if (entry.packet.lock() == scene.logic[i]) return entry.frame;
+			return std::shared_ptr<const logic_frame>{};
+		};
+		auto decoded = reuse(cache.logic);
+		if (!decoded) decoded = reuse(logic_cache);
+		if (!decoded) {
+			if (auto error = decompress_packet(*scene.logic[i], bytes); !error.empty()) return error;
+			auto fresh = std::make_shared<logic_frame>();
+			scene_reader logic_reader{.bytes = bytes};
+			scene_logic(logic_reader, *fresh);
+			if (!logic_reader.valid || logic_reader.offset != bytes.size()) return "replay scene 3D state is invalid";
+			++m_work.replay_logic_decodes;
+			decoded = std::move(fresh);
+		}
+		(i < 2 ? m_logic[i] : m_logic_prev) = *decoded;
+		logic_cache[i] = {scene.logic[i], std::move(decoded)};
+	}
+	cache.logic = std::move(logic_cache);
+	restore_pages(m_poly_ram.get(), *scene.polygons);
+	restore_pages(m_tgp_ram.get(), *scene.textures);
+	m_scanline = 0;
+	m_display_list_current = m_listctl[0] & 0x40 ? m_display_list1 : m_display_list0;
+	m_shown = m_unshown = m_capture_pending = m_frame_parts = false;
+	m_replaying = m_replay_extra = m_replay_older = false;
+	m_render_done = false;
+	m_glist = nullptr;
+	m_last_parts = nullptr;
+	m_tiles_updated = ~0ull;
+	m_l4_frame = ~0ull;
+	m_sky_now = m_sky_last = nullptr;
+	// prepare_sky validates the retained scaled art against restored palette and character data.
+	for (int layer = 0; layer < 8; ++layer) {
+		auto &layer_cache = m_layer_cache[layer];
+		const auto policy = m_gameplay.tile_cache ? m_gameplay.tile_cache(layer, layer_cache.wide) : game::tile_cache_policy::frame;
+		if (policy == game::tile_cache_policy::frame || !m_tile_slides[layer].empty())
+			layer_cache.frame = ~0ull;
+	}
+	if (m_replay_camera && m_replay_camera->native_view &&
+		m_logic[1].list.empty() && m_logic[1].slots.empty()) {
+		// An initial arcade snapshot may predate history capture; index its retained display list.
+		struct restore_frame {
+			uint64_t &frame;
+			uint64_t saved;
+			~restore_frame() { frame = saved; }
+		} restore{m_frame, m_frame};
+		if (m_frame) --m_frame;
+		record_frame(false);
+	}
+	if (m_draw && !m_smooth) redraw();
+	return {};
+}
 
 void model1::set_smooth(bool on)
 {
@@ -75,6 +889,7 @@ void model1::set_smooth(bool on)
 	m_logic[0] = m_logic[1] = m_logic_prev = logic_frame{};
 	for (int buffer = 0; buffer < 2; buffer++) {
 		m_list_visibility[buffer].clear();
+		m_list_replay_camera_rigs[buffer].clear();
 		m_list_visibility_frame[buffer] = ~0ull;
 	}
 	m_shown = false;
@@ -86,7 +901,10 @@ void model1::set_smooth(bool on)
 // it is a matrix command's (the record in the register, else the still world), and the camera.
 void model1::list_written(int buffer, uint32_t word)
 {
-	if (word == 0) m_list_rear_target[buffer].reset();
+	if (word == 0) {
+		m_list_rear_target[buffer].reset();
+		m_list_replay_camera_target[buffer].reset();
+	}
 	if (m_gameplay.matrix_objects) {
 		m_list_extra[buffer].erase(word);
 		uint32_t at = word;
@@ -95,9 +913,9 @@ void model1::list_written(int buffer, uint32_t word)
 		if (!extra.empty()) m_list_extra[buffer][at] = std::move(extra);
 		else if (at != word) m_list_extra[buffer].erase(at);
 	}
-	if ((!m_smooth && !m_gameplay.object && !m_gameplay.rear_view_pivot) || !m_video->records) return;
+	if ((!m_smooth && !m_scene_recording && !m_gameplay.object && !m_gameplay.rear_view_pivot && !m_gameplay.replay_camera_target) || !m_video->records) return;
 	const game::draw_records &r = *m_video->records;
-	if (m_smooth && m_gameplay.draw_camera) {
+	if ((m_smooth || m_scene_recording) && m_gameplay.draw_camera) {
 		const auto camera = m_gameplay.draw_camera(buffer);
 		m_list_has_camera[buffer] = camera.has_value();
 		if (camera) m_list_camera[buffer] = *camera;
@@ -115,14 +933,16 @@ void model1::list_written(int buffer, uint32_t word)
 			if (w.indirect) rec = read32(rec);
 			owner = rec >= r.records_from && rec < r.records_to ? rec : 1;
 			camera_follow = w.camera_follow;
-			if (!m_smooth) break;
+			if (m_list_visibility_frame[buffer] != m_frame) {
+				m_list_visibility[buffer].clear();
+				m_list_replay_camera_rigs[buffer] = m_gameplay.replay_camera_rigs ?
+					m_gameplay.replay_camera_rigs() : std::vector<game::replay_camera_rig>{};
+				m_list_visibility_frame[buffer] = m_frame;
+			}
+			if (!m_smooth && !m_scene_recording) break;
 			if (!m_gameplay.draw_camera) {
 				memcpy(m_list_camera[buffer].data(), &m_ram_b[r.camera - 0x500000], sizeof m_list_camera[buffer]);
 				m_list_has_camera[buffer] = true;
-			}
-			if (m_list_visibility_frame[buffer] != m_frame) {
-				m_list_visibility[buffer].clear();
-				m_list_visibility_frame[buffer] = m_frame;
 			}
 			if (m_gameplay.record_visibility && m_list_visibility[buffer].empty())
 				m_list_visibility[buffer] = m_gameplay.record_visibility(owner);
@@ -133,6 +953,9 @@ void model1::list_written(int buffer, uint32_t word)
 	if (owner > 1 && !m_list_rear_target[buffer] && m_gameplay.rear_view_pivot &&
 		m_gameplay.rear_view_pivot(owner))
 		m_list_rear_target[buffer] = word & 0x7fff;
+	if (owner > 1 && !m_list_replay_camera_target[buffer] && m_gameplay.replay_camera_target &&
+		m_gameplay.replay_camera_target(owner))
+		m_list_replay_camera_target[buffer] = word & 0x7fff;
 }
 
 void model1::index_objects(logic_frame &lf)
@@ -142,6 +965,7 @@ void model1::index_objects(logic_frame &lf)
 	lf.zooms.clear();
 	lf.above_hud = false;
 	lf.visibility = m_list_visibility[m_picture_buffer];
+	lf.replay_camera_rigs = m_list_replay_camera_rigs[m_picture_buffer];
 	lf.slots.push_back({});                        // objects before the first matrix
 	const uint16_t *l = lf.list.data();
 	auto rdi = [&](int a) { return uint32_t(l[a & 0x7fff] | l[(a + 1) & 0x7fff] << 16); };
@@ -206,6 +1030,7 @@ void model1::index_objects(logic_frame &lf)
 		case 0xb: {
 			slot sl;
 			sl.rear_view_pivot = m_list_rear_target[m_picture_buffer] == uint32_t(off);
+			sl.replay_camera_target = m_list_replay_camera_target[m_picture_buffer] == uint32_t(off);
 			for (const auto &view : m_video->edge_viewports)
 				if (int16_t(viewport[0]) == view.x && 383 - (int16_t(viewport[1]) - 39) == view.y)
 					sl.screen_space = true;
@@ -324,7 +1149,7 @@ bool model1::smooth_tile_slide(int layer, std::array<float, SCREEN_H> &rows) con
 	return true;
 }
 
-void model1::record_frame()
+void model1::record_frame(bool capture_empty)
 {
 	record_tile_slides();
 	// No new list this frame (the game draws its 3D every other frame at times, as on the name
@@ -377,6 +1202,21 @@ void model1::record_frame()
 	sky_sample &sm = m_sky_hist[m_frame % SKY_HIST];
 	sm = { int(m_frame), h, v, float(h & 0x1ff) + m_sky_frac_h, float(v & 0x3ff) + m_sky_frac_v };
 	sky_settled(sm.lands_h, sm.lands_v);
+	if (m_gameplay.replay_sky)
+		if (const auto inputs = m_gameplay.replay_sky()) {
+			sm.replay_sky = true;
+			for (size_t view = 0; view < sm.replay_h.size(); ++view) {
+				auto scroll = [&](bool between, bool next) {
+					// Direct video frames show the preceding heading; mixed frames average both.
+					const float value = between
+						? (inputs->heading[view] + inputs->previous[view]) * 0.5f
+						: (next ? inputs->heading[view] : inputs->previous[view]);
+					return value - 512 * std::floor(value / 512);
+				};
+				sm.replay_h[view] = scroll(m_sky_between, false);
+				sm.replay_next_h[view] = scroll(!m_sky_between, true);
+			}
+		}
 	// and the next frame's, when the game's routine wrote this one: it runs again at the next vblank
 	// from what is in its RAM now (the game moves the camera just after the routine, not before)
 	if (m_sky_written == m_frame && m_sky_read_h && m_sky_read_v) {
@@ -398,8 +1238,10 @@ void model1::record_frame()
 		m_logic[0] = m_logic[1] = m_logic_prev = logic_frame{};
 		// (when the host puts pictures together on the GPU: drawn in parts, so the 2D screens and
 		// curtains don't cost a whole picture drawn at the render scale and uploaded every frame)
-		if (m_defer_capture) m_capture_pending = true;
-		else draw_capture();
+		if (capture_empty) {
+			if (m_defer_capture) m_capture_pending = true;
+			else draw_capture();
+		}
 	}
 }
 
@@ -543,6 +1385,19 @@ void model1::smooth_cut()
 	m_logic_prev = logic_frame{};
 }
 
+// Use the renderer's actual history selection without drawing a picture.
+bool model1::replay_camera_available_at(double now)
+{
+	struct restore_probe {
+		bool &flag;
+		bool saved;
+		~restore_probe() { flag = saved; }
+	} restore{m_replay_camera_probe, m_replay_camera_probe};
+	m_replay_camera_probe = true;
+	render_smooth(now, false);
+	return replay_camera_available();
+}
+
 // The picture for a moment `now`, in frames (the newest frame's number plus how far into it).
 bool model1::render_smooth(double now, bool shown)
 {
@@ -560,7 +1415,8 @@ bool model1::render_smooth(double now, bool shown)
 		auto once = [&] { if (!done) { done = true; tail(); } };
 		gpu_parts *const parts = m_parts;
 		m_picture_tail = once;
-		smooth_screen_update(now);
+		if (m_replay_camera_probe) update_replay_camera();
+		else smooth_screen_update(now);
 		m_picture_tail = nullptr;
 		once();
 		m_parts = parts;
@@ -573,6 +1429,28 @@ bool model1::render_smooth(double now, bool shown)
 		return true;
 	}
 	if (m_logic[1].list.empty()) { draw(drawn); return true; }
+	struct replay_history {
+		logic_frame *frames;
+		logic_frame &previous;
+		std::optional<logic_frame> latest;
+		~replay_history()
+		{
+			if (!latest) return;
+			previous = std::move(frames[0]);
+			frames[0] = std::move(frames[1]);
+			frames[1] = std::move(*latest);
+		}
+	} history{m_logic, m_logic_prev, std::nullopt};
+	// Rewind fractions can precede this snapshot's older endpoint. Blend the preceding
+	// pair instead of clamping there; restore the immutable scene's histories after drawing.
+	if (m_regions.replay_presentation && !m_logic_prev.list.empty() && !m_logic[0].list.empty()
+		&& m_logic_prev.frame < m_logic[0].frame && m_logic[0].frame < m_logic[1].frame
+		&& now < m_logic[0].frame + std::max(m_logic[1].frame - m_logic[0].frame, 2)) {
+		history.latest.emplace(std::move(m_logic[1]));
+		m_logic[1] = std::move(m_logic[0]);
+		m_logic[0] = std::move(m_logic_prev);
+		m_logic_prev = logic_frame{};
+	}
 	const logic_frame &a = m_logic[0], &b = m_logic[1];
 	double alpha = 1;
 	if (!a.list.empty() && b.frame > a.frame) {
@@ -1637,6 +2515,7 @@ void model1::pair_extras(const logic_frame &a, const logic_frame &b, const std::
 			if (pairs[k] >= 0) {
 				const auto [mf, ml] = same_model.equal_range(to[k].polygon);
 				for (auto it = mf; it != ml; ++it) {
+					if (to[k].owner && from[it->second].owner != to[k].owner) continue;
 					const auto &ta = *from[it->second].transform;
 					const float d = glm::length(vb - glm::vec3(ta[9], ta[10], ta[11]));
 					if (d * 4 < best) best = d * 4, pairs[k] = it->second;
@@ -1653,10 +2532,15 @@ void model1::smooth_extra(size_t n, const std::array<float, 12> &local, float *o
 {
 	std::copy(local.begin(), local.end(), out);
 	if (!m_replaying || (m_replay_older && !m_replay_extra) || m_replay_slot < 0 || m_replay_slot >= int(m_blend_ok.size()) ||
-		!m_blend_ok[m_replay_slot] || size_t(m_replay_slot) >= m_extra_pair.size() || !m_extra_from[m_replay_slot]) return;
+		!m_blend_ok[m_replay_slot] || size_t(m_replay_slot) >= m_extra_pair.size()) return;
 	const auto &pairs = m_extra_pair[m_replay_slot];
-	if (n >= pairs.size() || pairs[n] < 0) return;
-	const auto &from = *(*m_extra_from[m_replay_slot])[pairs[n]].transform;
+	const std::array<float, 12> *switched = nullptr;
+	if (n >= pairs.size() || pairs[n] < 0) {
+		const auto it = m_extra_switched.find((uint64_t(m_replay_slot) << 32) | n);
+		if (it == m_extra_switched.end()) return;
+		switched = &it->second;
+	}
+	const auto &from = switched ? *switched : *(*m_extra_from[m_replay_slot])[pairs[n]].transform;
 	for (int k = 0; k < 12; k++) out[k] = float(from[k] + (local[k] - from[k]) * m_extra_alpha);
 	if (swung(from.data(), local.data())) turn_blend(from.data(), local.data(), m_extra_alpha, out);
 }
@@ -1670,9 +2554,11 @@ void model1::blend_slots(const logic_frame &a, const logic_frame &b, double alph
 	m_blend_light.assign(b.slots.size(), {});
 	m_extra_pair.assign(b.slots.size(), {});
 	m_extra_from.assign(b.slots.size(), nullptr);
+	m_extra_switched.clear();
 	m_extra_alpha = alpha;
 	m_blend_cut = false;
 	m_blend_zooms.clear();
+	m_replay_world_turn.reset();
 	if (alpha >= 1 && !m_replay_older) return;
 	if (a.slots.empty()) return;
 	// A view's repeated zoom writes are one projection, not separate object animations.
@@ -2074,6 +2960,7 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 		match.assign(ny, -1);
 		view.assign(ny, glm::mat4(1));
 		known.assign(ny, 0);
+		std::vector<char> by_extra(ny, 0);
 		const owners_t ox = by_owner(x), oy = by_owner(y);
 		for (const auto &[owner, ys] : oy) {
 			auto it = ox.find(owner);
@@ -2108,7 +2995,7 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 			match[i] = m != shown.end() && k < m->second.size() ? int(m->second[k]) : -1;
 		}
 		const glm::mat4 cx = camera(x), iy = glm::affineInverse(camera(y)), ix = glm::affineInverse(cx);
-		std::unordered_map<uint64_t, glm::mat4> extra_views;
+		std::unordered_multimap<uint64_t, glm::mat4> extra_views;
 		for (const auto &old_slot : x.slots) {
 			if (old_slot.owner != 1 || old_slot.screen_space) continue;
 			for (const auto &object : old_slot.extra) {
@@ -2150,11 +3037,24 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 				}
 				continue;
 			}
-			if (match[i] < 0 && sy.owner >= 2 && !sy.camera_follow) {
+			// A car drawn by the game now and by the draw-distance copies before (the camera's car
+			// too): where its copy was.
+			if (match[i] < 0 && sy.owner >= 2) {
 				const uint64_t key = (uint64_t(sy.owner) << 32) | sy.polys[0];
-				if (const auto it = extra_views.find(key); it != extra_views.end()) {
-					view[i] = it->second;
-					known[i] = 1;
+				const auto [first_copy, last_copy] = extra_views.equal_range(key);
+				if (first_copy != last_copy) {
+					view[i] = first_copy->second;
+					auto next_copy = first_copy;
+					if (++next_copy != last_copy) {
+						// A fleet can share both its record and its models; keep each boat at its own place.
+						const glm::vec3 at((iy * to_mat(sy.mat))[3]);
+						float nearest = std::numeric_limits<float>::infinity();
+						for (auto copy = first_copy; copy != last_copy; ++copy) {
+							const float distance = glm::length(glm::vec3((ix * copy->second)[3]) - at);
+							if (distance < nearest) nearest = distance, view[i] = copy->second;
+						}
+					}
+					known[i] = by_extra[i] = 1;
 				}
 				if (known[i]) continue;
 			}
@@ -2166,8 +3066,10 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 		}
 		for (const auto &[owner, ys] : oy) {
 			if (owner < 2) continue;
+			// (one of its parts placed by its copy first: a part fixed before the camera moves with it)
 			int lead = -1;
-			for (size_t i : ys) if (match[i] >= 0 && !overlay(y.slots[i])) { lead = int(i); break; }
+			for (size_t i : ys) if (by_extra[i]) { lead = int(i); break; }
+			if (lead < 0) for (size_t i : ys) if (match[i] >= 0 && !overlay(y.slots[i])) { lead = int(i); break; }
 			if (lead < 0) continue;
 			// the record's move in the world, taken back from the newer part's place
 			const glm::mat4 back = ix * view[lead] * glm::affineInverse(iy * to_mat(y.slots[lead].mat));
@@ -2193,6 +3095,11 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 	const glm::vec3 eye = glm::mix(glm::vec3(ia[3]), glm::vec3(ib[3]), u);
 	glm::mat4 raw_camera = glm::mat4_cast(raw_turn);
 	raw_camera[3] = glm::vec4(-glm::mat3(raw_camera) * eye, 1);
+	if (!m_blend_cut) {
+		const glm::mat3 world(raw_camera);
+		auto &turn = m_replay_world_turn.emplace();
+		for (int c = 0; c < 3; c++) for (int r = 0; r < 3; r++) turn[c * 3 + r] = world[c][r];
+	}
 	const bool smooth_turn = !m_blend_cut && a.turn_age > 0 && b.turn_age == 2 && !(a.turn_hold > 0 && b.turn_hold > 0);
 	glm::quat smooth_camera_turn = raw_turn;
 	if (smooth_turn) {
@@ -2293,6 +3200,43 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 			}
 		}
 		pair_extras(a, b, extra_match);
+		// A car the game drew before and the draw-distance copies draw now: each copy from the
+		// game's part of the same model, in its slot's older place (a part whose model changed,
+		// a wheel turning, keeps its place on a part that didn't).
+		std::unordered_map<uint64_t, std::vector<size_t>> drawn;
+		for (size_t q = 0; q < a.slots.size(); q++) {
+			const slot &sa = a.slots[q];
+			if (sa.owner >= 2 && !sa.polys.empty() && !overlay(sa)) drawn[(uint64_t(sa.owner) << 32) | sa.polys[0]].push_back(q);
+		}
+		for (size_t i = 0; i < nb && !drawn.empty(); i++) {
+			const slot &sb = b.slots[i];
+			if (!m_blend_ok[i] || sb.owner != 1 || sb.screen_space) continue;
+			const glm::mat4 parent_back = glm::affineInverse(from[i]);
+			std::unordered_map<uint32_t, glm::mat4> moved;   // per car: its older place from its newer
+			std::vector<size_t> later;
+			for (size_t n = 0; n < sb.extra.size(); n++) {
+				const auto &object = sb.extra[n];
+				if (!object.key || !object.transform || object.owner < 2) continue;
+				if (n < m_extra_pair[i].size() && m_extra_pair[i][n] >= 0) continue;
+				const auto it = drawn.find((uint64_t(object.owner) << 32) | object.polygon);
+				if (it == drawn.end() || it->second.size() != 1) { later.push_back(n); continue; }
+				const glm::mat4 local = to_mat(object.transform->data());
+				const glm::mat4 older = parent_back * to_mat(a.slots[it->second[0]].mat);
+				if (glm::length(glm::vec3(older[3]) - glm::vec3(local[3])) > 20) continue;
+				std::array<float, 12> out;
+				from_mat(older, out.data());
+				m_extra_switched[(uint64_t(i) << 32) | n] = out;
+				moved.emplace(object.owner, older * glm::affineInverse(local));
+			}
+			for (size_t n : later) {
+				const auto &object = sb.extra[n];
+				const auto it = moved.find(object.owner);
+				if (it == moved.end()) continue;
+				std::array<float, 12> out;
+				from_mat(it->second * to_mat(object.transform->data()), out.data());
+				m_extra_switched[(uint64_t(i) << 32) | n] = out;
+			}
+		}
 	}
 	for (size_t i = 0; i < nb; i++)
 		if (!b.slots[i].polys.empty()) m_smooth_stats[m_blend_ok[i] ? 2 : 0]++;
@@ -2405,7 +3349,7 @@ void model1::sky_scroll_written(uint32_t a)
 // (straight between them, as the 3D's blend; past the newest frame, toward the next one's, worked
 // out as the newest ended). At a frame's own moment it is that frame's scroll, whose whole pixels
 // are what the game drew. The sky's map x is -hscroll, its y +vscroll (1024 rows, in two maps).
-void model1::smooth_sky_shift(float &dx, float &dy) const
+void model1::smooth_sky_shift(float &dx, float &dy, int replay_view) const
 {
 	dx = dy = 0;
 	if (!m_replaying) return;
@@ -2419,12 +3363,16 @@ void model1::smooth_sky_shift(float &dx, float &dy) const
 	if (newest < 0) return;
 	const sky_sample &cur = m_sky_hist[newest % SKY_HIST];
 	if (cur.frame != newest) return;
+	const bool replay_sky = replay_view >= 0 && replay_view < int(cur.replay_h.size()) && cur.replay_sky;
+	auto heading = [&](const sky_sample &s) {
+		return replay_sky && s.replay_sky ? s.replay_h[replay_view] : s.hx;
+	};
 	// frame f's scroll less the newest's (unwrapped), or false when it's not kept
 	auto at = [&](int f, bool horizontal, double &out) {
 		if (f < 0 || f > newest || f <= newest - SKY_HIST) return false;
 		const sky_sample &s = m_sky_hist[f % SKY_HIST];
 		if (s.frame != f) return false;
-		const double w = horizontal ? 512 : 1024, d = horizontal ? s.hx - cur.hx : s.vy - cur.vy;
+		const double w = horizontal ? 512 : 1024, d = horizontal ? heading(s) - heading(cur) : s.vy - cur.vy;
 		out = d - w * std::round(d / w);
 		return true;
 	};
@@ -2446,7 +3394,8 @@ void model1::smooth_sky_shift(float &dx, float &dy) const
 		if (k < newest) return at(k + 1, horizontal, b) && steady(b - a, have_p, a - p) ? a + (b - a) * fr : a;
 		fr = std::min(fr, 1.0);
 		if (horizontal ? cur.next_h : cur.next_v) {        // a == 0: the newest frame's
-			const double w = horizontal ? 512 : 1024, d = horizontal ? cur.nx - cur.hx : cur.ny - cur.vy;
+			const double w = horizontal ? 512 : 1024, d = horizontal
+				? (replay_sky ? cur.replay_next_h[replay_view] : cur.nx) - heading(cur) : cur.ny - cur.vy;
 			b = d - w * std::round(d / w);
 			return steady(b, have_p, a - p) ? b * fr : 0.0;
 		}
@@ -2456,16 +3405,16 @@ void model1::smooth_sky_shift(float &dx, float &dy) const
 	};
 	const int h_now = m_tiles.tile_r(0x5002) & 0x1ff, v_now = m_tiles.tile_r(0x5006) & 0x3ff;
 	auto wrapped = [](double d, double w) { return d - w * std::round(d / w); };
-	double h_t = cur.hx + moment(true), v_t = cur.vy + moment(false);
+	double h_t = heading(cur) + moment(true), v_t = cur.vy + moment(false);
 	if (m_sky_settling_now) {
 		// just after a cut, while the game's mix with the old view's camera moves the sky into
 		// place: where it lands
-		h_t = cur.lands_h;
+		if (!replay_sky) h_t = cur.lands_h;
 		v_t = cur.lands_v;
 	}
 	dx = float(wrapped(h_now - h_t, 512));               // sample at x + (h_now - h_t)
 	dy = float(wrapped(v_t - v_now, 1024));              // and y + (v_t - v_now)
-	if (std::fabs(dx) > MAX_SKY_STEP || std::fabs(dy) > MAX_SKY_STEP) dx = dy = 0;
+	if ((!replay_sky && std::fabs(dx) > MAX_SKY_STEP) || std::fabs(dy) > MAX_SKY_STEP) dx = dy = 0;
 }
 
 void model1::smooth_state(float &alpha, int &older, int &newer, float *place) const

@@ -362,12 +362,14 @@ const bitmap_rgb32 &model1::stretched(int i, const bitmap_rgb32 &src, int y0, in
 
 // A hi-res sky's rows (draw_sky's, as copies of the panorama at the render scale): the rows where
 // the layer is, each from the panorama's row at that height (or its plain top or bottom colour
-// beyond it), x_off along, wrapping round.
-void model1::parts_sky(const sky_art &a, int x_off, int y_base, int oy)
+// beyond it), x_off along, wrapping round; stretched: the 4:3 picture's columns across the width.
+void model1::parts_sky(const sky_art &a, int x_off, int y_base, int oy, bool stretch)
 {
 	gpu_parts &p = *m_parts;
 	const int s = m_scale, tw = m_tile_tmp.width(), out_w = tw * s;
 	const int W = 2048 * s, H = a.rows * 8 * s;
+	const int src_w = stretch ? SCREEN_W * s : out_w;     // panorama columns across the output
+	const float k = float(out_w) / float(src_w);         // output columns per panorama column
 	p.img[TEX_SKY] = { m_sky_scaled.data(), W, H, size_t(W), m_sky_gen };
 	auto flush = [&](int kind, int y0, int y1) {
 		if (kind == 0 || y1 <= y0) return;
@@ -378,14 +380,14 @@ void model1::parts_sky(const sky_art &a, int x_off, int y_base, int oy)
 			p.ops.push_back(o);
 			return;
 		}
-		for (int X = 0, x = x_off; X < out_w;) {
-			const int n = std::min(out_w - X, W - x);
+		for (int c = 0, x = x_off; c < src_w;) {
+			const int n = std::min(src_w - c, W - x);
 			gpu_op o;
 			o.tex = TEX_SKY;
 			o.sx = float(x); o.sy = float(y_base + y0); o.sw = float(n); o.sh = float(y1 - y0);
-			o.dx = float(X); o.dy = float(y0); o.dw = float(n); o.dh = float(y1 - y0);
+			o.dx = c * k; o.dy = float(y0); o.dw = n * k; o.dh = float(y1 - y0);
 			p.ops.push_back(o);
-			X += n;
+			c += n;
 			x = 0;
 		}
 	};

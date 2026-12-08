@@ -104,6 +104,8 @@ scrollbarvertical sliderbar { width: 100%; min-height: 28dp; background-color: #
 
 .row.selected .value { color: #0b1430; }
 
+.row.separated { margin-top: 20dp; }
+
 .row .arrow { color: #8fa3d6; }
 .row.selected .arrow { color: #0b1430; }
 

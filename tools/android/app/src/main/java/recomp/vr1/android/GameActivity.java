@@ -65,10 +65,10 @@ public class GameActivity extends SDLActivity implements InputManager.InputDevic
         touchControls.setVisibility(enabled && !menuOpen ? View.VISIBLE : View.GONE);
     }
 
-    public void setTouchUiState(boolean open, boolean pcMode) {
+    public void setTouchUiState(boolean open, boolean pcMode, boolean replayActive) {
         runOnUiThread(() -> {
             menuOpen = open;
-            if (touchControls != null) touchControls.setUiState(open, pcMode);
+            if (touchControls != null) touchControls.setUiState(open, pcMode, replayActive);
             updateTouchControls();
         });
     }

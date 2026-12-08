@@ -4,6 +4,7 @@
 #include "RmlUi_Renderer_SDL.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
 
 namespace {
 
@@ -84,26 +85,72 @@ void game_menu::set_fps(const std::string &text)
 void game_menu::show_overlay()
 {
 	if (!m->overlay) return;
-	if (Rml::Element *e = m->overlay->GetElementById("fps")) e->SetProperty("visibility", m_fps.empty() ? "hidden" : "visible");
-	if (m_open || (m_fps.empty() && m_notice.empty() && !m_toast_until)) m->overlay->Hide(); else m->overlay->Show();   // (not over the menu)
+	if (Rml::Element *e = m->overlay->GetElementById("fps"))
+		e->SetProperty("visibility", m_open || m_fps.empty() ? "hidden" : "visible");
+	if (Rml::Element *e = m->overlay->GetElementById("toast"))
+		e->SetProperty("visibility", m_open ? "hidden" : "visible");
+	if (Rml::Element *e = m->overlay->GetElementById("notice"))
+		e->SetProperty("visibility", m_open && !m_notice_over_menu ? "hidden" : "visible");
+	const bool visible_notice = !m_notice.empty() && (!m_open || m_notice_over_menu);
+	if ((m_open && !visible_notice) || (m_fps.empty() && !visible_notice && !m_toast_until))
+		m->overlay->Hide();
+	else m->overlay->Show();
 }
 
-bool game_menu::set_notice(const std::string &text)
+bool game_menu::set_notice(const std::string &text, bool over_menu, notice_style style)
 {
 	if (!m->overlay) return false;
 	auto *element = m->overlay->GetElementById("notice");
 	if (!element) return false;
-	if (text == m_notice) return true;
+	if (text == m_notice && over_menu == m_notice_over_menu && style == m_notice_style) return true;
 	m_notice = text;
+	m_notice_over_menu = over_menu;
+	m_notice_style = style;
+	element->SetClass("notification", style == notice_style::notification);
+	element->SetClass("progress", style == notice_style::progress);
 	element->SetInnerRML(text.empty() ? "" : "<span>" + escape(text) + "</span>");
 	show_overlay();
 	return true;
 }
 
-void game_menu::toast(const std::string &text, double seconds)
+bool game_menu::set_replay_progress(double fraction, const std::string &speed, const std::string &elapsed, const std::string &duration)
+{
+	if (!m->overlay || !std::isfinite(fraction) || fraction < 0 || fraction > 1 || speed.empty() || elapsed.empty() || duration.empty()) return false;
+	auto *notice = m->overlay->GetElementById("notice");
+	if (!notice) return false;
+	if (m_notice_style != notice_style::progress) {
+		notice->SetClass("notification", false);
+		notice->SetClass("progress", true);
+		notice->SetInnerRML("<div id=\"replay-elapsed\"></div><div id=\"replay-track\"><div id=\"replay-fill\"></div>"
+			"<div id=\"replay-marker\"></div></div><div id=\"replay-duration\"></div>");
+	}
+	auto *fill = notice->GetElementById("replay-fill");
+	auto *marker = notice->GetElementById("replay-marker");
+	auto *total = notice->GetElementById("replay-duration");
+	auto *current = notice->GetElementById("replay-elapsed");
+	if (!fill || !marker || !total || !current) return false;
+	const Rml::Property position(float(fraction * 100), Rml::Unit::PERCENT);
+	fill->SetProperty(Rml::PropertyId::Width, position);
+	marker->SetProperty(Rml::PropertyId::Left, position);
+	const auto label = escape(speed), time = escape(duration);
+	if (marker->GetInnerRML() != label) marker->SetInnerRML(label);
+	if (total->GetInnerRML() != time) total->SetInnerRML(time);
+	const auto elapsed_time = escape(elapsed);
+	if (current->GetInnerRML() != elapsed_time) current->SetInnerRML(elapsed_time);
+	m_notice = duration;
+	m_notice_over_menu = true;
+	m_notice_style = notice_style::progress;
+	show_overlay();
+	return true;
+}
+
+void game_menu::toast(const std::string &text, double seconds, toast_side side)
 {
 	if (!m->overlay) return;
-	if (Rml::Element *e = m->overlay->GetElementById("toast")) e->SetInnerRML(text.empty() ? "" : "<span>" + escape(text) + "</span>");
+	if (Rml::Element *e = m->overlay->GetElementById("toast")) {
+		e->SetClass("left", side == toast_side::left);
+		e->SetInnerRML(text.empty() ? "" : "<span>" + escape(text) + "</span>");
+	}
 	m_toast_until = 0;
 	m_toast_wait = text.empty() ? 0 : seconds;   // (counted from when it can be seen: render)
 	show_overlay();
@@ -142,7 +189,7 @@ bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &asse
 	return true;
 }
 
-void game_menu::open(menu_page root)
+void game_menu::open(menu_page root, bool paused)
 {
 	// (a notice up: hidden with the overlay while the menu is open, the rest of its time counted from when it closes)
 	if (m_toast_until) {
@@ -151,6 +198,7 @@ void game_menu::open(menu_page root)
 		else toast("");
 	}
 	if (!ready()) return;
+	m->doc->GetElementById("title")->SetInnerRML(paused ? "PAUSED" : "MENU");
 	m_stack = { std::move(root) };
 	m_sel_stack.clear();
 	m_sel = first_selectable(m_stack.back());
@@ -218,7 +266,7 @@ void game_menu::build()
 	for (size_t i = 0; i < p.items.size(); i++) {
 		const menu_item &it = p.items[i];
 		rml += "<div class=\"row" + std::string(it.info ? " info" : "") + (it.heading ? " heading" : "") + (it.sub ? " sub" : "") +
-			   (it.value ? " with-value" : "") + (int(i) == m_sel ? " selected" : "") +
+			   (it.separated ? " separated" : "") + (it.value ? " with-value" : "") + (int(i) == m_sel ? " selected" : "") +
 			   "\" id=\"r" + std::to_string(i) + "\"><span class=\"label\">" + escape(it.label) + "</span>";
 		if (it.value) {
 			rml += "<span class=\"value\">";
@@ -477,6 +525,22 @@ void game_menu::render()
 	m->ctx->SetDimensions(size);
 	m->ctx->SetDensityIndependentPixelRatio(dp_ratio);
 	m->ctx->Update();
+	if (!m_open && m_toast_until)
+		if (auto *toast = m->overlay->GetElementById("toast")) {
+			auto *notice = m->overlay->GetElementById("notice");
+			const float bottom = notice && !m_notice.empty() && m_notice_style == notice_style::notification
+				? float(h) - notice->GetAbsoluteOffset().y + 8 * dp_ratio : 40 * dp_ratio;
+			toast->SetProperty(Rml::PropertyId::Bottom, Rml::Property(bottom, Rml::Unit::PX));
+			m->ctx->Update();
+		}
+	if (m_open)
+		if (auto *panel = m->doc->GetElementById("panel")) {
+			auto *notice = m->overlay ? m->overlay->GetElementById("notice") : nullptr;
+			const float notice_space = notice && m_notice_over_menu && !m_notice.empty()
+				? float(h) - notice->GetAbsoluteOffset().y : 0;
+			panel->SetProperty(Rml::PropertyId::Bottom, Rml::Property(notice_space + 20 * dp_ratio, Rml::Unit::PX));
+			m->ctx->Update();
+		}
 	if (m_open && resized) scroll_to_selected();
 	m->gfx->BeginOverlay();
 	m->ctx->Render();

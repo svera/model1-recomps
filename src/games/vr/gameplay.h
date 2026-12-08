@@ -12,8 +12,16 @@ struct gameplay_state : game::gameplay_state
 	bool scenery_pending = false;
 	bool attract_rank_pending = false;
 	bool standalone_car_color = false;
+	std::optional<replay_sky_inputs> replay_sky;
+	// The replay's last game screen view (0-3) and LIVE monitor camera (4 helicopter, 5 trackside).
+	int replay_game_view = 0, replay_live_view = 5;
 	std::array<bool, 256> scenery_selected{};
 	std::array<uint32_t, 8> nearby_scenery{};   // camera's 5x5 cells, without directional culling
+	// Cars FEFB8F drew into the display list being written, and whether its car pass has run.
+	// FF7C40 rebuilds the cell mask between the car pass and the scenery, so the mask the
+	// draw-distance supplement reads isn't always the one the arcade's cars were tested with.
+	std::array<bool, 16> listed_cars{};
+	bool car_pass_seen = false;
 	// Animated props whose visibility gate the CPU read, with the gate's result: prop_gates for
 	// the current game update, gated_props for the update whose scenery list FF7DC5 completed.
 	// The CPU runs these gates before it selects the scenery cells.
@@ -57,6 +65,20 @@ private:
 	bool m_pressed = false;
 	int m_frames = 0, m_view = 0;
 };
+bool initialize_replay_camera(model1 &machine);
+bool cycle_replay_camera(model1 &machine);
+bool cycle_replay_target(model1 &machine, int direction);
+bool toggle_replay_live_camera(model1 &machine);
+bool cycle_replay_vr_view(model1 &machine);
+std::string replay_target_label(model1 &machine);
+// The LIVE monitor's camera caption for a trackside table entry, or HELICOPTER for 0.
+std::string broadcast_caption(model1 &machine, uint32_t trackside);
+std::vector<game::replay_tiles> replay_standings_tiles(model1 &machine);
+// Multiplayer standings, plus the monitor caption and car panel in broadcast views.
+std::vector<game::replay_tiles> replay_caption_tiles(model1 &machine);
+// The LIVE monitor's car panel for a car record: lap and speed, plus color name, number and rank
+// (linked racers) for human drivers.
+std::vector<game::replay_tiles> replay_car_panel_tiles(model1 &machine, uint32_t car);
 enum class machine_setting { car_color, race_type, course_select, difficulty };
 int machine_setting_value(model1 &machine, machine_setting setting);
 bool set_machine_setting(model1 &machine, machine_setting setting, int value);
