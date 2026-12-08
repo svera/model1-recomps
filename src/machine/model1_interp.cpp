@@ -2722,8 +2722,8 @@ void model1::blend_slots(const logic_frame &a, const logic_frame &b, double alph
 		// (A carrier's own place isn't where its copies are: the stars' matrix passing the camera's
 		// plane, its depth near 0, moved over 36% of it each list and the whole fleet stood still,
 		// then leapt. Each copy is paired within 60% of its own distance.)
-		const float far = m_video->separate_parts ? (i < m_ship.size() && m_ship[i] ? 0.64f : 0.36f) : 0.09f;
-		const bool moved = !carries(b.slots[i]) && dx * dx + dy * dy + dz * dz > far * depth * depth;
+		const float movement_threshold_factor = m_video->separate_parts ? (i < m_ship.size() && m_ship[i] ? 0.64f : 0.36f) : 0.09f;
+		const bool moved = !carries(b.slots[i]) && dx * dx + dy * dy + dz * dz > movement_threshold_factor * depth * depth;
 		if ((moved || turned) && !follows) {    // fast, or a cut
 			jumps++, jumped[i] = 1;
 			if (m_video->separate_parts) continue;
