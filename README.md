@@ -23,7 +23,10 @@ Based on Mr. Finster's [Virtua Fighter recomp](https://github.com/mr-finster/vf1
 
 Every game includes:
 
-- Sharper graphics, with widescreen and ultrawide views (up to 32:9) that don't stretch the HUD.
+- Sharper graphics, with widescreen and ultrawide views (up to 48:9) that don't stretch the HUD.
+  At 48:9, Virtua Racing's edge HUD, spinning SEGA logo, and app menus stay within the center 16:9 display.
+  Menus also stay there when the picture is letterboxed in a taller window.
+  With three players and Live Monitor above, the monitor occupies the center display's upper area.
 - **Display:** adjust screen shape, frame rate, fullscreen, graphics quality and screen filters.
 - **Screen filter and colours:** CRT colours, brightness and gamma where supported.
 - **Quality:** choose detailed models and full draw distance, or the original arcade appearance.

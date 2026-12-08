@@ -2,6 +2,7 @@
 #include <RmlUi/Core.h>
 #include "RmlUi_Platform_SDL.h"
 #include "RmlUi_Renderer_SDL.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -25,6 +26,32 @@ int first_selectable(const menu_page &p)
 	for (size_t i = 0; i < p.items.size(); i++)
 		if (!p.items[i].info) return int(i);
 	return 0;
+}
+
+struct menu_render_area
+{
+	int width, height, left, top;
+	int picture_left, picture_width;
+};
+
+bool get_menu_render_area(SDL_Renderer *renderer, float aspect, menu_render_area &area)
+{
+	int width = 0, height = 0;
+	if (!SDL_GetRenderOutputSize(renderer, &width, &height)) {
+		fprintf(stderr, "menu: render output size: %s\n", SDL_GetError());
+		return false;
+	}
+	area = { width, height, 0, 0, 0, width };
+	if (aspect <= 0 && height > 0) aspect = float(width) / height;
+	if (width > 0 && height > 0 && aspect >= 48.0f / 9.0f) {
+		area.height = std::min(height, int(std::lround(width / (48.0f / 9.0f))));
+		area.width = int(std::lround(area.height * 16.0f / 9.0f));
+		area.left = (width - area.width) / 2;
+		area.top = (height - area.height) / 2;
+		area.picture_width = std::min(width, int(std::lround(area.height * 48.0f / 9.0f)));
+		area.picture_left = (width - area.picture_width) / 2;
+	}
+	return true;
 }
 
 } // namespace
@@ -487,8 +514,10 @@ bool game_menu::handle_event(const SDL_Event &e)
 	}
 	case SDL_EVENT_MOUSE_MOTION: {
 		if (m_capture) return true;   // (typing into a row: the pointer doesn't move the selection off it)
+		menu_render_area area;
+		if (!get_menu_render_area(m->ren, m_picture_aspect, area)) return true;
 		const float d = SDL_GetWindowPixelDensity(m->win);
-		m->ctx->ProcessMouseMove(int(e.motion.x * d), int(e.motion.y * d), 0);
+		m->ctx->ProcessMouseMove(int(e.motion.x * d) - area.left, int(e.motion.y * d) - area.top, 0);
 		return true;
 	}
 	case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -512,15 +541,35 @@ void game_menu::render()
 	if (m_toast_wait > 0 && !m_open) { m_toast_until = SDL_GetTicks() + uint64_t(m_toast_wait * 1000); m_toast_wait = 0; show_overlay(); }
 	if (m_toast_until && SDL_GetTicks() >= m_toast_until) toast("");
 	if (!m_open && m_fps.empty() && m_notice.empty() && !m_toast_until) return;
-	// the menu is laid out in window pixels, not the game's letterboxed picture
+	// The menu uses the window, except on triple displays where it is bound to the center panel.
 	int lw = 0, lh = 0;
 	SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
-	SDL_GetRenderLogicalPresentation(m->ren, &lw, &lh, &mode);
-	SDL_SetRenderLogicalPresentation(m->ren, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
-	int w = 0, h = 0;
-	SDL_GetCurrentRenderOutputSize(m->ren, &w, &h);
-	const Rml::Vector2i size(w, h);
-	const float dp_ratio = float(h) / 720.0f;
+	if (!SDL_GetRenderLogicalPresentation(m->ren, &lw, &lh, &mode)) {
+		fprintf(stderr, "menu: get logical presentation: %s\n", SDL_GetError());
+		return;
+	}
+	auto restore_presentation = [&] {
+		if (!SDL_SetRenderLogicalPresentation(m->ren, lw, lh, mode))
+			fprintf(stderr, "menu: restore logical presentation: %s\n", SDL_GetError());
+	};
+	if (!SDL_SetRenderLogicalPresentation(m->ren, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED)) {
+		fprintf(stderr, "menu: disable logical presentation: %s\n", SDL_GetError());
+		return;
+	}
+	menu_render_area area;
+	if (!get_menu_render_area(m->ren, m_picture_aspect, area)) {
+		restore_presentation();
+		return;
+	}
+	SDL_Rect previous_viewport;
+	const bool viewport_set = SDL_RenderViewportSet(m->ren);
+	if (!SDL_GetRenderViewport(m->ren, &previous_viewport)) {
+		fprintf(stderr, "menu: get viewport: %s\n", SDL_GetError());
+		restore_presentation();
+		return;
+	}
+	const Rml::Vector2i size(area.width, area.height);
+	const float dp_ratio = float(area.height) / 720.0f;
 	const bool resized = m->ctx->GetDimensions() != size || m->ctx->GetDensityIndependentPixelRatio() != dp_ratio;
 	m->ctx->SetDimensions(size);
 	m->ctx->SetDensityIndependentPixelRatio(dp_ratio);
@@ -529,7 +578,7 @@ void game_menu::render()
 		if (auto *toast = m->overlay->GetElementById("toast")) {
 			auto *notice = m->overlay->GetElementById("notice");
 			const float bottom = notice && !m_notice.empty() && m_notice_style == notice_style::notification
-				? float(h) - notice->GetAbsoluteOffset().y + 8 * dp_ratio : 40 * dp_ratio;
+				? float(area.height) - notice->GetAbsoluteOffset().y + 8 * dp_ratio : 40 * dp_ratio;
 			toast->SetProperty(Rml::PropertyId::Bottom, Rml::Property(bottom, Rml::Unit::PX));
 			m->ctx->Update();
 		}
@@ -537,13 +586,53 @@ void game_menu::render()
 		if (auto *panel = m->doc->GetElementById("panel")) {
 			auto *notice = m->overlay ? m->overlay->GetElementById("notice") : nullptr;
 			const float notice_space = notice && m_notice_over_menu && !m_notice.empty()
-				? float(h) - notice->GetAbsoluteOffset().y : 0;
+				? float(area.height) - notice->GetAbsoluteOffset().y : 0;
 			panel->SetProperty(Rml::PropertyId::Bottom, Rml::Property(notice_space + 20 * dp_ratio, Rml::Unit::PX));
 			m->ctx->Update();
 		}
 	if (m_open && resized) scroll_to_selected();
 	m->gfx->BeginOverlay();
+	if (m_open && area.picture_width > area.width) {
+		Uint8 r, g, b, a;
+		SDL_BlendMode blend;
+		if (!SDL_GetRenderDrawColor(m->ren, &r, &g, &b, &a) || !SDL_GetRenderDrawBlendMode(m->ren, &blend)) {
+			fprintf(stderr, "menu: get background draw state: %s\n", SDL_GetError());
+			if (!SDL_SetRenderViewport(m->ren, viewport_set ? &previous_viewport : nullptr))
+				fprintf(stderr, "menu: restore viewport: %s\n", SDL_GetError());
+			restore_presentation();
+			return;
+		}
+		const SDL_FRect left{float(area.picture_left), float(area.top),
+			float(area.left - area.picture_left), float(area.height)};
+		const SDL_FRect right{float(area.left + area.width), float(area.top),
+			float(area.picture_left + area.picture_width - area.left - area.width), float(area.height)};
+		// Continue the two endpoints of menu.rcss's shade gradient beyond the center display.
+		const bool drawn = SDL_SetRenderDrawBlendMode(m->ren, SDL_BLENDMODE_BLEND) &&
+			SDL_SetRenderDrawColor(m->ren, 0x04, 0x08, 0x18, 0xf2) && SDL_RenderFillRect(m->ren, &left) &&
+			SDL_SetRenderDrawColor(m->ren, 0x04, 0x08, 0x18, 0x50) && SDL_RenderFillRect(m->ren, &right);
+		if (!drawn) fprintf(stderr, "menu: draw background: %s\n", SDL_GetError());
+		const bool color_restored = SDL_SetRenderDrawColor(m->ren, r, g, b, a);
+		const bool blend_restored = SDL_SetRenderDrawBlendMode(m->ren, blend);
+		if (!color_restored || !blend_restored)
+			fprintf(stderr, "menu: restore background draw state: %s\n", SDL_GetError());
+		if (!drawn) {
+			if (!SDL_SetRenderViewport(m->ren, viewport_set ? &previous_viewport : nullptr))
+				fprintf(stderr, "menu: restore viewport: %s\n", SDL_GetError());
+			restore_presentation();
+			return;
+		}
+	}
+	const SDL_Rect viewport{area.left, area.top, area.width, area.height};
+	if (!SDL_SetRenderViewport(m->ren, &viewport)) {
+		fprintf(stderr, "menu: set viewport: %s\n", SDL_GetError());
+		if (!SDL_SetRenderViewport(m->ren, viewport_set ? &previous_viewport : nullptr))
+			fprintf(stderr, "menu: restore viewport: %s\n", SDL_GetError());
+		restore_presentation();
+		return;
+	}
 	m->ctx->Render();
 	m->gfx->EndFrame();
-	SDL_SetRenderLogicalPresentation(m->ren, lw, lh, mode);
+	if (!SDL_SetRenderViewport(m->ren, viewport_set ? &previous_viewport : nullptr))
+		fprintf(stderr, "menu: restore viewport: %s\n", SDL_GetError());
+	restore_presentation();
 }

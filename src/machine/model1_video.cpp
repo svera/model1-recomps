@@ -1926,7 +1926,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	const bool pin_object = hud_edge_pinning_active() &&
 		std::find(m_video->right_edge_objects.begin(), m_video->right_edge_objects.end(), poly_adr) != m_video->right_edge_objects.end();
 	if (pin_object) {
-		m_view->viewx += m_ext;
+		m_view->viewx += hud_edge_extent();
 		m_view->recompute_frustum();
 	}
 #if 0

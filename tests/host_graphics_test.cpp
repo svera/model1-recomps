@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include <vector>
 
 static int colour_delta = 0;
 static int changed_pixels = 0;
@@ -93,7 +95,7 @@ static void compose_checks(SDL_Renderer *renderer)
 
 static void split_screen_checks()
 {
-	for (float aspect : {4.0f / 3, 16.0f / 9, 64.0f / 27, 32.0f / 9}) {
+	for (float aspect : {4.0f / 3, 16.0f / 9, 64.0f / 27, 32.0f / 9, 48.0f / 9}) {
 		const int width = 1920, height = 1440;
 		const int picture_height = int(std::lround(width / aspect));
 		const int top = int(std::lround((height - width / aspect) / 2));
@@ -123,6 +125,8 @@ static void split_screen_checks()
 	}
 	const auto fitted = cabinet_composition_viewport(cabinet_layout::side_by_side, 1600, 1200, 0, 0);
 	assert(fitted.x == 0 && fitted.y == 0 && fitted.w == 800 && fitted.h == 1200);
+	const auto triple_display = cabinet_composition_viewport(cabinet_layout::windows, 5760, 1080, 0, 0);
+	assert(triple_display.x == 0 && triple_display.y == 0 && triple_display.w == 5760 && triple_display.h == 1080);
 	const auto narrow_picture = cabinet_picture_rect(fitted, 4.0f / 3);
 	assert(narrow_picture.x == 0 && narrow_picture.y == 300 && narrow_picture.w == 800 && narrow_picture.h == 600);
 	const auto empty = cabinet_composition_viewport(cabinet_layout::side_by_side, 0, 0, 0, 0);
@@ -296,6 +300,8 @@ static void menu_scroll_checks(SDL_Window *window, game_menu &menu, Rml::Element
 
 static void menu_checks(SDL_Window *window, SDL_Renderer *renderer)
 {
+	int original_w = 0, original_h = 0;
+	assert(SDL_GetWindowSize(window, &original_w, &original_h));
 	game_menu menu;
 	menu.render();
 	menu.toast("No overlay yet");
@@ -395,13 +401,124 @@ static void menu_checks(SDL_Window *window, SDL_Renderer *renderer)
 		menu.render();
 		int width = 0, height = 0;
 		assert(SDL_GetRenderOutputSize(renderer, &width, &height));
+		const int menu_width = float(width) / height >= 48.0f / 9.0f
+			? int(std::lround(height * 16.0f / 9.0f)) : width;
+		assert(ctx->GetDimensions() == Rml::Vector2i(menu_width, height));
 		const auto bounds = notice->GetBox().GetSize();
-		assert(bounds.x > width * 0.8f && bounds.x <= width);
+		assert(bounds.x > menu_width * 0.8f && bounds.x <= menu_width);
 		assert(bounds.y < height * 0.2f);
 	}
 	assert(menu.set_notice(""));
 	menu.render();
 	assert(!overlay->IsVisible() && notice->GetNumChildren() == 0);
+	assert(SDL_SetWindowSize(window, original_w, original_h));
+	assert(SDL_SyncWindow(window));
+}
+
+static void triple_display_menu_case(SDL_Window *window, int width, int height, float aspect)
+{
+	const int center_height = std::min(height, int(std::lround(width / (48.0f / 9.0f))));
+	const int center_width = int(std::lround(center_height * 16.0f / 9.0f));
+	const int top = (height - center_height) / 2;
+	auto *surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_XRGB8888);
+	assert(surface);
+	auto *renderer = SDL_CreateSoftwareRenderer(surface);
+	assert(renderer);
+	assert(SDL_SetRenderLogicalPresentation(renderer, width, height, SDL_LOGICAL_PRESENTATION_LETTERBOX));
+	const SDL_Rect original_viewport{ 10, 10, width - 20, height - 20 };
+	assert(SDL_SetRenderViewport(renderer, &original_viewport));
+	{
+		game_menu menu;
+		assert(menu.init(window, renderer, "assets"));
+		menu.set_picture_aspect(aspect);
+		menu.set_fps("60 FPS");
+		assert(menu.set_notice("Triple display notice", true));
+		menu.open({ "Triple display", "", { { "First", "", {}, {}, [] {} }, { "Second", "", {}, {}, [] {} } } });
+		assert(SDL_SetRenderDrawColor(renderer, 20, 80, 180, 255));
+		assert(SDL_RenderClear(renderer));
+		menu.render();
+		auto *ctx = Rml::GetContext("menu");
+		auto *doc = ctx->GetDocument(0);
+		auto *overlay = ctx->GetDocument(1);
+		auto *panel = doc->GetElementById("panel");
+		auto *notice = overlay->GetElementById("notice");
+		auto *second = doc->GetElementById("r1");
+		assert(ctx->GetDimensions() == Rml::Vector2i(center_width, center_height));
+		assert(panel && notice && second && notice->IsVisible());
+		const auto panel_size = panel->GetBox().GetSize();
+		assert(panel->GetAbsoluteLeft() >= 0);
+		assert(panel->GetAbsoluteLeft() + panel_size.x <= center_width);
+		int logical_w = 0, logical_h = 0;
+		SDL_RendererLogicalPresentation presentation = SDL_LOGICAL_PRESENTATION_DISABLED;
+		assert(SDL_GetRenderLogicalPresentation(renderer, &logical_w, &logical_h, &presentation));
+		assert(logical_w == width && logical_h == height && presentation == SDL_LOGICAL_PRESENTATION_LETTERBOX);
+		SDL_Rect restored_viewport;
+		assert(SDL_RenderViewportSet(renderer));
+		assert(SDL_GetRenderViewport(renderer, &restored_viewport));
+		assert(restored_viewport.x == original_viewport.x && restored_viewport.y == original_viewport.y &&
+			restored_viewport.w == original_viewport.w && restored_viewport.h == original_viewport.h);
+
+		const float density = SDL_GetWindowPixelDensity(window);
+		SDL_Event motion{};
+		motion.type = SDL_EVENT_MOUSE_MOTION;
+		motion.motion.x = ((width - center_width) / 2.0f +
+			second->GetAbsoluteLeft() + second->GetBox().GetSize().x / 2) / density;
+		motion.motion.y = (top + second->GetAbsoluteTop() + second->GetOffsetHeight() / 2) / density;
+		assert(menu.handle_event(motion));
+		assert(second->IsClassSet("selected"));
+
+		if (const char *preview = std::getenv("M1_MENU_PREVIEW")) {
+			assert(SDL_RenderPresent(renderer));
+			assert(SDL_SetRenderViewport(renderer, nullptr));
+			auto *pixels = SDL_RenderReadPixels(renderer, nullptr);
+			assert(pixels);
+			auto *rgb = SDL_ConvertSurface(pixels, SDL_PIXELFORMAT_XRGB8888);
+			SDL_DestroySurface(pixels);
+			assert(rgb);
+			std::vector<uint32_t> image(size_t(width) * height);
+			for (int y = 0; y < height; y++)
+				memcpy(&image[size_t(y) * width], (uint8_t *)rgb->pixels + y * rgb->pitch, size_t(width) * 4);
+			assert(write_png(preview, image.data(), width, height));
+			SDL_DestroySurface(rgb);
+			assert(SDL_SetRenderViewport(renderer, &original_viewport));
+		}
+		menu.set_picture_aspect(32.0f / 9.0f);
+		menu.render();
+		assert(ctx->GetDimensions() == Rml::Vector2i(width, height));
+		menu.close();
+		menu.render();
+	}
+	SDL_DestroyRenderer(renderer);
+	SDL_DestroySurface(surface);
+}
+
+static void triple_display_menu_checks(SDL_Window *window)
+{
+	triple_display_menu_case(window, 5760, 1080, 0);
+	triple_display_menu_case(window, 2000, 730, 48.0f / 9.0f);
+}
+
+static void triple_display_geometry_checks()
+{
+	constexpr float triple = 48.0f / 9;
+	const SDL_Rect rounded{0, 0, 1999, 375};
+	assert(cabinet_picture_aspect(rounded, triple, true) == triple);
+	assert(cabinet_picture_aspect(rounded, triple, false) != triple);
+	const auto composition = cabinet_picture_rect({0, 0, 5760, 1080}, triple);
+	const auto viewport = cabinet_composition_viewport(cabinet_layout::side_by_side,
+		5760, 1080, 1, triple, 1, true);
+	const float monitor_aspect = cabinet_picture_aspect(viewport, 64.0f / 9, true);
+	const auto picture = cabinet_picture_rect(viewport, monitor_aspect);
+	assert(monitor_aspect == 64.0f / 9);
+	assert(std::fabs(cabinet_center_display_aspect(composition, picture, monitor_aspect) - 32.0f / 9) < 0.0001f);
+	const auto monitor3 = cabinet_composition_viewport(cabinet_layout::side_by_side, 5760, 1080, 3, triple, 3, true);
+	const auto first3 = cabinet_composition_viewport(cabinet_layout::side_by_side, 5760, 1080, 0, triple, 3, true);
+	const auto second3 = cabinet_composition_viewport(cabinet_layout::side_by_side, 5760, 1080, 1, triple, 3, true);
+	assert(monitor3.x == 1920 && monitor3.w == 1920 && monitor3.y == 0 && monitor3.h == 540);
+	assert(first3.x == 3840 && first3.w == 1920 && first3.y == 0 && first3.h == 540);
+	assert(second3.x == 0 && second3.w == 2880 && second3.y == 540 && second3.h == 540);
+	const auto original3 = cabinet_composition_viewport(cabinet_layout::side_by_side, 5760, 1080, 3, 32.0f / 9, 3, true);
+	assert(original3.x == 960 && original3.w == 1920);
 }
 
 static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
@@ -523,6 +640,17 @@ static bool replay_notice_pictures(SDL_Window *window, SDL_Renderer *renderer, c
 
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !std::strcmp(argv[1], "--triple-display-layout")) {
+		triple_display_geometry_checks();
+		assert(SDL_Init(SDL_INIT_VIDEO));
+		auto *window = SDL_CreateWindow("Triple display menu", 1280, 720, SDL_WINDOW_HIDDEN);
+		assert(window);
+		triple_display_menu_checks(window);
+		SDL_DestroyWindow(window);
+		SDL_Quit();
+		puts("Triple display: monitor geometry and menu layout passed");
+		return 0;
+	}
 	const bool notice_test = argc == 2 && !std::strcmp(argv[1], "--replay-notice-test");
 	if (argc > 1 && !notice_test && (argc != 3 || std::strcmp(argv[1], "--replay-notice-pictures"))) {
 		fprintf(stderr, "usage: host_graphics_test [--replay-notice-test | --replay-notice-pictures output-directory]\n");
@@ -549,6 +677,7 @@ int main(int argc, char **argv)
 	assert(renderer);
 	compose_checks(renderer);
 	menu_checks(window, renderer);
+	triple_display_menu_checks(window);
 	SDL_DestroyRenderer(renderer);
 	renderer = SDL_CreateRenderer(window, "gpu");
 	if (!renderer) fprintf(stderr, "GPU graphics tests: %s\n", SDL_GetError());

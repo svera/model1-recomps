@@ -568,6 +568,41 @@ struct model1_video_test
 		assert(!replay.gpu3d_target() && input_replay::ram_hash(replay) == hash);
 	}
 
+	static void triple_display_overlay_layout()
+	{
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		regions.replay_presentation = true;
+		model1 m(std::move(regions));
+		m.set_aspect(32.0f / 9);
+		assert(m.screen_edge_offset(32, 80) == -m.m_ext);
+		assert(m.screen_edge_offset(352, 448) == m.m_ext);
+		m.set_aspect(48.0f / 9);
+		const int center_ext = int(std::lround((model1::SCREEN_W * (16.0f / 9) / (4.0f / 3) -
+			model1::SCREEN_W) / 2));
+		for (bool wide : {false, true})
+			for (uint8_t phase : {0x10, 0x14}) {
+				m.m_wide_frame = wide;
+				m.write8(0x501138, phase);
+				assert(m.screen_edge_offset(32, 80) == -center_ext);
+				assert(m.screen_edge_offset(352, 448) == center_ext);
+			}
+		m.set_aspect(64.0f / 9);
+		assert(m.screen_edge_offset(32, 80) == -m.m_ext);
+		m.m_layer_cache[1].frame = 42;
+		assert(m.set_hud_safe_aspect(32.0f / 9));
+		const int stacked_ext = int(std::lround((model1::SCREEN_W * (32.0f / 9) / (4.0f / 3) -
+			model1::SCREEN_W) / 2));
+		assert(m.m_layer_cache[1].frame == ~0ull);
+		assert(m.screen_edge_offset(32, 80) == -stacked_ext);
+		m.m_wide_frame = true;
+		m.write8(0x501138, 0x14);
+		assert(m.hud_view_offset(405, 59, true) == stacked_ext);
+		assert(!m.set_hud_safe_aspect(32.0f / 9));
+		assert(m.set_hud_safe_aspect(0));
+		assert(m.screen_edge_offset(32, 80) == -m.m_ext);
+	}
+
 	static void replay_overlay_layout()
 	{
 		model1::regions regions{};
@@ -583,7 +618,7 @@ struct model1_video_test
 		};
 		bitmap_rgb32 overlay;
 		uint64_t key = 0, gen = 0;
-		for (float aspect : {4.0f / 3, 16.0f / 9, 21.0f / 9}) {
+		for (float aspect : {4.0f / 3, 16.0f / 9, 21.0f / 9, 32.0f / 9, 48.0f / 9, 64.0f / 9}) {
 			replay.set_aspect(aspect);
 			replay.m_wide_frame = true;
 			replay.write8(0x501138, 0x14);
@@ -8215,6 +8250,25 @@ struct model1_video_test
 		m.pin_hud_point(&a, offset);
 		m.pin_hud_point(&b, offset);
 		assert(a.fx - b.fx == 50 && offset == ext);
+		m.set_aspect(48.0f / 9);
+		const int center_ext = int(std::lround((model1::SCREEN_W * (16.0f / 9.0f) / (4.0f / 3.0f) -
+			model1::SCREEN_W) / 2));
+		assert(m.hud_edge_extent() == center_ext);
+		assert(m.hud_edge_offset(48, 100) == -center_ext);
+		assert(m.hud_edge_offset(400, 448) == center_ext);
+		assert(m.hud_view_offset(149, 12) == center_ext);
+		assert(m.hud_view_offset(-232, 134) == -center_ext);
+		assert(m.hud_view_offset(405, 59, true) == center_ext);
+		bitmap_rgb32 triple_display;
+		triple_display.allocate(model1::SCREEN_W + 2 * m.m_ext, model1::SCREEN_H);
+		triple_display.fill(KEY);
+		triple_display.pix(100, m.m_ext + 20) = 0x000000ff;
+		triple_display.pix(100, m.m_ext + 400) = 0x00ff0000;
+		m.pin_hud_tiles(triple_display, 1);
+		assert(triple_display.pix(100, m.m_ext - center_ext + 20) == 0x000000ff);
+		assert(triple_display.pix(100, m.m_ext + center_ext + 400) == 0x00ff0000);
+		assert(triple_display.pix(100, m.m_ext + 20) == KEY);
+		assert(triple_display.pix(100, m.m_ext + 400) == KEY);
 		m.m_ram_b[0x1138] = 0x10;
 		model1::point_t unchanged{ .x = -200 };
 		m.m_view->project_point_direct(&unchanged);
@@ -9157,6 +9211,12 @@ struct model1_video_test
 
 int main(int argc, char **argv)
 {
+	if (argc == 2 && std::string(argv[1]) == "--triple-display-overlay") {
+		model1_video_test::triple_display_overlay_layout();
+		model1_video_test::replay_overlay_layout();
+		puts("Triple display: replay and Live Monitor overlay offsets passed");
+		return 0;
+	}
 	if (argc == 3 && std::string(argv[2]) == "--hud-transition") {
 		for (const char *scenario : {"", "intermediate"})
 			model1_video_test::race_grid_hud_transition(argv[1], scenario);

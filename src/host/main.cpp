@@ -122,8 +122,8 @@ static void pin_render_thread()
 #endif
 
 // Picture shapes F6 / View+RB cycle through; zero follows the window.
-static constexpr float ASPECTS[] = { 0.0f, 4.0f / 3, 16.0f / 10, 16.0f / 9, 64.0f / 27, 32.0f / 9 };
-static constexpr const char *ASPECT_NAMES[] = { "auto", "4:3", "16:10", "16:9", "21:9", "32:9" };
+static constexpr float ASPECTS[] = { 0.0f, 4.0f / 3, 16.0f / 10, 16.0f / 9, 64.0f / 27, 32.0f / 9, 48.0f / 9 };
+static constexpr const char *ASPECT_NAMES[] = { "auto", "4:3", "16:10", "16:9", "21:9", "32:9", "48:9" };
 static constexpr int N_ASPECTS = sizeof(ASPECTS) / sizeof(ASPECTS[0]);
 static_assert(sizeof(ASPECT_NAMES) / sizeof(ASPECT_NAMES[0]) == N_ASPECTS);
 
@@ -3165,6 +3165,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				return false;
 			}
 		}
+		join_overlay.set_picture_aspect(ASPECTS[first.config.aspect]);
 		join_overlay.render();
 		if (!SDL_RenderPresent(renderer)) {
 			fprintf(stderr, "two cabinets: current picture present: %s\n", SDL_GetError());
@@ -4767,8 +4768,17 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			viewports[p] = viewport;
 			if (viewport.w <= 0 || viewport.h <= 0) continue;
 			const float max_aspect = monitor_above() && cabinet_count < 3 &&
-				(p == monitor_slot || cabinet_count == 1) ? 64.0f / 9 : 32.0f / 9;
-			const float aspect = std::clamp(float(viewport.w) / viewport.h, 4.0f / 3, max_aspect);
+				(p == monitor_slot || cabinet_count == 1) ? 64.0f / 9 : 48.0f / 9;
+			const float composition_aspect = ASPECTS[c.config.aspect] > 0 ? ASPECTS[c.config.aspect] :
+				std::clamp(float(width) / height, 4.0f / 3, 48.0f / 9);
+			const bool triple_composition = composition_aspect >= 48.0f / 9;
+			const float aspect = cabinet_picture_aspect(viewport, max_aspect, triple_composition);
+			float hud_safe_aspect = 0;
+			if ((p == monitor_slot || (p == 0 && cabinet_count == 1)) && monitor_above() && triple_composition) {
+				const auto composition = cabinet_picture_rect({0, 0, width, height}, composition_aspect);
+				const auto picture = cabinet_picture_rect(viewport, aspect);
+				hud_safe_aspect = cabinet_center_display_aspect(composition, picture, aspect);
+			}
 			picture_aspects[p] = aspect;
 			if (shot_due) {
 				const auto picture = cabinet_picture_rect(viewport, aspect);
@@ -4781,10 +4791,13 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			}
 			const bool replay_active = c.replay_active && bool(c.replay_machine) && !c.replay_player->seeking();
 			const float current_aspect = replay_active ? c.replay_machine->aspect() : c.machine.aspect();
-			const bool shape_changed = std::fabs(current_aspect - aspect) > 0.001f;
+			const bool shape_changed = std::fabs(current_aspect - aspect) > 0.001f ||
+				(current_aspect >= 48.0f / 9) != (aspect >= 48.0f / 9);
+			const bool hud_changed = c.machine.set_hud_safe_aspect(hud_safe_aspect);
+			const bool replay_hud_changed = replay_active && c.replay_machine->set_hud_safe_aspect(hud_safe_aspect);
 			const bool picture_waiting = replay_active ? next_picture[p] && !replay_picture_due[p] :
 				picture_now < next_picture[p];
-			if (picture_waiting && (c.texture || c.composed) && !shape_changed &&
+			if (picture_waiting && (c.texture || c.composed) && !shape_changed && !hud_changed && !replay_hud_changed &&
 				!shot_due && !screenshot_pending) continue;
 			next_picture[p] = next_cabinet_picture(next_picture[p], picture_now, c.config.fps);
 			if (lan_booting) {
@@ -4792,18 +4805,19 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				continue;
 			}
 			const uint64_t render_started = perf_enabled ? SDL_GetTicksNS() : 0;
-			if (shape_changed) {
+			if (shape_changed || hud_changed || replay_hud_changed) {
 				display_trace.log("aspect change/redraw begin", c.display->window);
-				c.machine.set_aspect(aspect); c.machine.redraw();
+				if (shape_changed) c.machine.set_aspect(aspect);
+				c.machine.redraw();
 				if (replay_active) {
-					c.replay_machine->set_aspect(aspect);
+					if (shape_changed) c.replay_machine->set_aspect(aspect);
 					c.replay_machine->redraw();
 				}
 				display_trace.log("aspect change/redraw returned", c.display->window);
 			}
 #ifdef __ANDROID__
 			if (!replay_active && !c.machine.smooth() && !c.arcade_picture_pending &&
-				!shape_changed && (c.texture || c.composed)) {
+				!shape_changed && !hud_changed && (c.texture || c.composed)) {
 				updated[p] = join_overlay.is_open() || shot_due || screenshot_pending;
 				continue;
 			}
@@ -5031,6 +5045,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					return 1;
 				}
 				display_trace.log("menu render begin", window);
+				join_overlay.set_picture_aspect(ASPECTS[cabinets[0]->config.aspect]);
 				join_overlay.render();
 				display_trace.log("menu render returned", window);
 			}
@@ -5561,8 +5576,8 @@ int main(int argc, char **argv)
 #endif
 	if (link_player) m.enable_link([&](const m1comm::memory &out, m1comm::memory &in) { return link.exchange(out, in); });
 	m.enable_sound();
-	// antialiasing draws larger and averages down: within 8x the arcade's size in all (at 32:9 that is
-	// already 10,576 x 3,072 and about 600 MB of buffers; more would fail on ordinary machines)
+	// antialiasing draws larger and averages down: within 8x the arcade's size in all (at 48:9 that is
+	// already 15,872 x 3,072 and close to 1 GB of buffers; more would fail on ordinary machines)
 	auto aa_fit = [](int scale, int aa) { return std::max(1, std::min(aa, 8 / scale)); };
 	m.set_render_scale(scale * aa_fit(scale, cfg.aa));   // antialiasing: drawn larger, averaged down
 	m.set_edge_aa(cfg.aa == 0);                           // or Low: the edges smoothed
@@ -6276,14 +6291,14 @@ int main(int argc, char **argv)
 		SDL_SetTextureScaleMode(tex, m.render_scale() > 1 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
 	};
 	make_texture();
-	// the picture's shape: the chosen one, or the window's (between 4:3 and 32:9)
+	// the picture's shape: the chosen one, or the window's (between 4:3 and 48:9)
 	float shape_now = 4.0f / 3.0f;
 	auto apply_aspect = [&] {
 		float a = ASPECTS[aspect_i];
 		if (a <= 0) {
 			int w = 0, h = 0;
 			SDL_GetWindowSizeInPixels(win, &w, &h);
-			a = h > 0 ? std::clamp(float(w) / float(h), 4.0f / 3.0f, 32.0f / 9.0f) : 16.0f / 9.0f;
+			a = h > 0 ? std::clamp(float(w) / float(h), 4.0f / 3.0f, 48.0f / 9.0f) : 16.0f / 9.0f;
 		}
 		shape_now = a;
 		// (a game's own widescreen mode: its 4:3 picture stretched, not widened)
@@ -8636,6 +8651,7 @@ int main(int argc, char **argv)
 			fprintf(stderr, "replay: session status notice unavailable\n");
 			return 1;
 		}
+		menu.set_picture_aspect(shape_now);
 		menu.render();
 		display_trace.log("menu render returned", win);
 		for (uint64_t i = 0; i < record_frames_due && recorder.active(); i++) {
