@@ -316,6 +316,7 @@ test-model1-video: $(BIN)/model1_video_test
 	$(BIN)/model1_video_test
 	$(BIN)/model1_video_test --raytrace-switch
 	$(BIN)/model1_video_test --raytrace-bvh
+	$(BIN)/model1_video_test --raytrace-receiver-only
 	$(BIN)/model1_video_test --raytrace-banner
 	$(BIN)/model1_video_test --raytrace-stands
 	$(BIN)/model1_video_test --raytrace-surfaces

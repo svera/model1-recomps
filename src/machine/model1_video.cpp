@@ -2223,7 +2223,8 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 					a += offset; b += offset; c += offset; d += offset;
 				}
 			}
-			cquad.rt_source = uint32_t(m_rt_triangles.size() / 2);
+			cquad.rt_source = effect.raytrace_occluder ? uint32_t(m_rt_triangles.size() / 2) :
+				model1_raytrace::receiver_only_source;
 			uint32_t rt_colour = 0;
 			if (rt_reflections_enabled() && tex_adr >= 0x40000) {
 				const uint16_t rt_pen = surface.material & 0x3ff;
@@ -2243,8 +2244,10 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			}
 			const bool single_sided = !(flags & 0x00004000);
 			const uint32_t group = surface.emissive_cluster ? emissive_group : UINT32_MAX;
-			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive, group});
-			m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive, group});
+			if (effect.raytrace_occluder) {
+				m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive, group});
+				m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive, group});
+			}
 		}
 
 		if (!(flags & 0x00004000) && view_determinant(old_p1, old_p0, p0) > 0)
@@ -2393,7 +2396,8 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 				c |= uint32_t(std::lround(float((cquad.col >> sh) & 0xff) * m_object_fade)) << sh;
 			cquad.col = c;
 		}
-		if (cquad.rt_source != UINT32_MAX && rt_reflections_enabled()) {
+		if (cquad.rt_source != UINT32_MAX && cquad.rt_source != model1_raytrace::receiver_only_source &&
+			rt_reflections_enabled()) {
 			m_rt_triangles[cquad.rt_source * 2].color = uint32_t(cquad.col);
 			m_rt_triangles[cquad.rt_source * 2 + 1].color = uint32_t(cquad.col);
 		}
@@ -3524,7 +3528,10 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 								compose_transform(m_view->translation, local, blended);
 								if (m_shade_from && m_shade_to) {
 									const float *previous = object.transform->data();
-									if (size_t(m_replay_slot) < m_extra_pair.size() && n < m_extra_pair[m_replay_slot].size() &&
+									const auto switched = m_extra_switched.find((uint64_t(m_replay_slot) << 32) | n);
+									if (switched != m_extra_switched.end())
+										previous = switched->second.data();
+									else if (size_t(m_replay_slot) < m_extra_pair.size() && n < m_extra_pair[m_replay_slot].size() &&
 										m_extra_pair[m_replay_slot][n] >= 0)
 										previous = (*m_extra_from[m_replay_slot])[m_extra_pair[m_replay_slot][n]].transform->data();
 									compose_transform(m_shade_from, previous, shade_from);

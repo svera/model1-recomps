@@ -1,6 +1,7 @@
 // Virtua Racing in the desktop host (src/host/game_host.h): its set and controls; the rest is the
 // shared host's.
 #include "../../host/game_host.h"
+#include "../../host/raytrace_quality.h"
 #include "../../host/race_replay.h"
 #include "controls.h"
 #include "gameplay.h"
@@ -15,19 +16,6 @@
 
 namespace game::vr {
 namespace {
-
-const char *raytrace_quality(const std::optional<bool> &enabled, bool half)
-{
-	return !enabled.value_or(false) ? "Off" : half ? "Half" : "Full";
-}
-
-void change_raytrace_quality(std::optional<bool> &enabled, bool &half, int direction)
-{
-	const int current = !enabled.value_or(false) ? 0 : half ? 1 : 2;
-	const int next = (current + direction + 3) % 3;
-	enabled = next != 0;
-	if (next) half = next == 1;
-}
 
 class local_link final : public local_cabinet_link
 {

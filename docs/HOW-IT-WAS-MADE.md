@@ -155,8 +155,8 @@ Rebuilding the BVH and tracing at render resolution can be expensive. It only se
 geometry submitted in the same viewport batch: objects
 the game never submits, direct screen-space geometry, and other batches cannot cast
 or receive these shadows. Its hard edges and self-shadowing artifacts are experimental.
-Other original stippled shadows remain. AO, soft shadows and Wing War support are
-not implemented. With the option off, the normal renderer is unchanged.
+Other original stippled shadows remain. AO and soft shadows are not implemented.
+With the option off, the normal renderer is unchanged.
 
 The ROM-free BVH and raster checks are `build/bin/model1_video_test --raytrace-bvh`
 and `M1_RT_SHADOWS=1 build/bin/model1_video_test --raytrace-render` after
@@ -306,6 +306,31 @@ MoltenVK with the Khronos validation layer and synchronization validation enable
 a 2x racing frame was manually inspected. This does not validate native Vulkan
 drivers or Vulkan's direct-texture path. Direct3D shaders were compiled but not
 run here; appearance and performance are not established for every scene or platform.
+
+## Wing War ray tracing
+
+Wing War uses the same viewport-batch ray tracer, with separate Off, Half and Full
+settings for shadows and reflections. Both default to Off. Its gameplay object
+callback excludes the background sky and attract-mode 3D title logo from the BVH
+and suppresses aircraft shadow models in the traced world pass only when shadows
+are enabled; reflections alone retain the original shadows. Water receivers are
+identified by their scenery model, palette entry and upward-facing normal. The
+canyon river, forest lake, city-park lakes and harbor/coast water use the shared
+water reflection material. Harbor water is recognised between y = -2 and its
+gently sloped shorelines at about y = -1, including the separate palette entry
+used under bridges; roofs sharing the water palette entry sit higher and are
+excluded. In widescreen, the artificially extended ground
+remains a receiver but is excluded from the BVH: its huge coplanar triangles
+otherwise produce spurious water shadows and reflections. Harbor/industrial
+ground plates and raised road paint are reflection decals, not shadow casters, so overlapping ground layers
+cannot produce broad false shadows; buildings and other elevated geometry still
+cast shadows. Coplanar window strips and glazed facade artwork are also reflection
+decals when reflections are enabled: only their traced geometry is lifted, so
+window and wall hits no longer alternate colours. Structural walls and roofs
+remain shadow casters, and the original raster geometry is unchanged.
+The renderer still only traces geometry in the
+same viewport batch, and reflections and hard shadows are experimental; CPU
+rendering can be very slow.
 
 ## Virtua Racing ray-traced reflections
 

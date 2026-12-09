@@ -2382,6 +2382,89 @@ struct model1_video_test
 		assert(local_light_color(0x102030, 1) == 0x747238);
 	}
 
+	static void raytrace_receiver_only()
+	{
+		using namespace model1_raytrace;
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		model1 m(std::move(regions));
+		m.set_raytrace_shadows(true);
+		m.set_raytrace_reflections(true);
+		m.m_view->scale = 1;
+		m.m_view->ayyc = 1;
+		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
+		m.m_view->set_viewport(248, 192, 0, 495, 0, 383);
+		m.m_view->set_zoom(128, 128);
+		m.m_gameplay.object = [](uint32_t, uint32_t, uint32_t, uint32_t, const float *) {
+			game::object_effects effect;
+			effect.raytrace_occluder = false;
+			effect.surface = [](int, uint32_t, const std::array<float, 3> &, bool, game::surface_effects &surface) {
+				surface.reflection = game::reflection_surface::water;
+			};
+			return effect;
+		};
+		const float object[] = {-2, -2, 8, 2, -2, 8, 0, 0, -1, 0, -2, 2, 8, 2, 2, 8};
+		float *poly = reinterpret_cast<float *>(m.m_poly_ram.get());
+		std::copy(std::begin(object), std::end(object), poly);
+		const uint32_t flags = 0x4901;
+		std::memcpy(poly + 6, &flags, sizeof flags);
+		m.m_pointpt = m.m_pointdb.get();
+		m.m_quadpt = m.m_quaddb.get();
+		m.m_rt_collect = true;
+		float depth = 0;
+		m.push_object(0x40000, 0x800000, 1, depth, 1);
+		assert(m.m_quadpt - m.m_quaddb.get() == 1);
+		assert(m.m_rt_triangles.empty());
+		assert(m.m_quaddb[0].rt_source == receiver_only_source);
+		assert(m.m_quaddb[0].rt_reflection == RT_WATER);
+
+		const std::array<glm::vec3, 4> points{{{-2, -2, 8}, {2, -2, 8}, {2, 2, 8}, {-2, 2, 8}}};
+		const std::array<glm::vec2, 4> screen{{{40, 40}, {60, 40}, {60, 60}, {40, 60}}};
+		const std::array<triangle, 1> occluders{{{{-10, -10, 5}, {10, -10, 5}, {0, 10, 5}, 42}}};
+		const bvh scene(occluders);
+		const receiver r(points, screen, {0, 0, -1}, receiver_only_source);
+		assert(r.shadowed(scene, 50, 50));
+		const auto reflected = r.reflected(scene, 50, 50);
+		assert(reflected && reflected->source == 42);
+
+		struct mock_gpu : gpu3d {
+			const char *name() const override { return "receiver test"; }
+			bool supports_raytrace_shadows() const override { return true; }
+			bool draw(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
+				uint32_t *, size_t, int, int, int, int, double *) override { return false; }
+		} gpu;
+		m.set_gpu3d(&gpu);
+		m.set_gpu3d_on(true);
+		bitmap_rgb32 bitmap;
+		bitmap.allocate(496, 384);
+		m.gpu3d_begin(bitmap);
+		m.m_rt_triangles.assign(occluders.begin(), occluders.end());
+		m.m_quadind[0] = &m.m_quaddb[0];
+		m.record_quads(m.m_view.get(), 1);
+		assert(m.m_rec_rt_indices.size() == 1 && m.m_rec_rt_indices[0] == 0);
+		assert(m.m_rec_rt_receivers[0].source == receiver_only_source);
+		assert(m.m_rec_rt_receivers[0].flags == (RT_WATER | RT_SHADOW));
+
+		model1::regions wingwar_regions{};
+		wingwar_regions.title = game::id{"wingwar"};
+		model1 wingwar(std::move(wingwar_regions));
+		wingwar.m_view->translation[0] = wingwar.m_view->translation[4] = wingwar.m_view->translation[8] = 1;
+		const auto *rom = wingwar.polygon_data(false);
+		auto object_effect = [&](uint32_t texture, uint32_t polygon, uint32_t size) {
+			return wingwar.m_gameplay.object(0, texture, polygon, size, rom);
+		};
+		assert(object_effect(0x46a75, 0xc6e0f, 8).raytrace_occluder);
+		wingwar.set_aspect(16.0f / 9.0f);
+		wingwar.m_wide_frame = true;
+		for (const auto &[texture, polygon, size] : {
+				std::tuple{0x46a75u, 0xc6e0fu, 8u}, std::tuple{0x46a68u, 0xc6d4du, 5u},
+				std::tuple{0x46aabu, 0xc7ca2u, 20u}}) {
+			const auto effect = object_effect(texture, polygon, size);
+			assert(effect.point && effect.raytrace && !effect.raytrace_occluder);
+		}
+		assert(object_effect(0x46a75, 0xc6e0e, 8).raytrace_occluder);
+	}
+
 	static void raytrace_vr_surfaces()
 	{
 		const float object[] = {
@@ -9224,6 +9307,11 @@ int main(int argc, char **argv)
 	}
 	if (argc > 2 && std::string(argv[2]) == "--expert-billboard") {
 		model1_video_test::expert_billboard_motion(argv[1]);
+		return 0;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--raytrace-receiver-only") {
+		model1_video_test::raytrace_receiver_only();
+		puts("Ray-tracing receiver-only tests passed");
 		return 0;
 	}
 	model1_video_test::world_space_camera_motion();

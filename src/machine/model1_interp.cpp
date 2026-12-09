@@ -2534,12 +2534,9 @@ void model1::smooth_extra(size_t n, const std::array<float, 12> &local, float *o
 	if (!m_replaying || (m_replay_older && !m_replay_extra) || m_replay_slot < 0 || m_replay_slot >= int(m_blend_ok.size()) ||
 		!m_blend_ok[m_replay_slot] || size_t(m_replay_slot) >= m_extra_pair.size()) return;
 	const auto &pairs = m_extra_pair[m_replay_slot];
-	const std::array<float, 12> *switched = nullptr;
-	if (n >= pairs.size() || pairs[n] < 0) {
-		const auto it = m_extra_switched.find((uint64_t(m_replay_slot) << 32) | n);
-		if (it == m_extra_switched.end()) return;
-		switched = &it->second;
-	}
+	const auto it = m_extra_switched.find((uint64_t(m_replay_slot) << 32) | n);
+	const std::array<float, 12> *switched = it != m_extra_switched.end() ? &it->second : nullptr;
+	if (!switched && (n >= pairs.size() || pairs[n] < 0)) return;
 	const auto &from = switched ? *switched : *(*m_extra_from[m_replay_slot])[pairs[n]].transform;
 	for (int k = 0; k < 12; k++) out[k] = float(from[k] + (local[k] - from[k]) * m_extra_alpha);
 	if (swung(from.data(), local.data())) turn_blend(from.data(), local.data(), m_extra_alpha, out);
@@ -3200,6 +3197,20 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 			}
 		}
 		pair_extras(a, b, extra_match);
+		// Copies may move to another scenery anchor between lists. Express the older local
+		// transform in the blended carrier's older coordinates before interpolating it.
+		for (size_t i = 0; i < nb; i++) {
+			if (!m_blend_ok[i] || extra_match[i] < 0 || m_extra_pair[i].empty()) continue;
+			const glm::mat4 rebase = glm::affineInverse(from[i]) * to_mat(a.slots[extra_match[i]].mat);
+			for (size_t n = 0; n < m_extra_pair[i].size(); n++) {
+				const int old = m_extra_pair[i][n];
+				if (old < 0) continue;
+				const auto &local = *(*m_extra_from[i])[old].transform;
+				std::array<float, 12> out;
+				from_mat(rebase * to_mat(local.data()), out.data());
+				m_extra_switched[(uint64_t(i) << 32) | n] = out;
+			}
+		}
 		// A car the game drew before and the draw-distance copies draw now: each copy from the
 		// game's part of the same model, in its slot's older place (a part whose model changed,
 		// a wheel turning, keeps its place on a part that didn't).

@@ -430,6 +430,10 @@ either connection ends the session. LAN cannot be combined with local split-scre
 
 ### Game-specific settings
 
+- **Display > Quality > Ray-traced shadows / Ray-traced reflections:** independently
+  enable experimental scene shadows and water reflections. Both are off by default;
+  Half trades detail for speed and Full traces at full resolution. CPU fallback can
+  be very slow.
 - **Game:** the arcade's Game Assignments: difficulty (1 easy - 8 hard, default 1), expert-mode
   time and aircraft life. Changing one restarts the game when the menu closes.
 - **Game > Service menu:** opens the arcade's own test menu. **9** moves and **F2** selects;

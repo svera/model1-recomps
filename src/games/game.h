@@ -113,6 +113,7 @@ struct object_effects
 {
 	bool hidden = false;
 	bool raytrace = true;
+	bool raytrace_occluder = true; // false keeps receivers but omits this object from the BVH
 	int lightmode = -1;
 	std::function<void(float &, float &, float &)> point;
 	std::function<void(float &, float &, float &)> normal;

@@ -296,15 +296,70 @@ gameplay_callbacks create_gameplay(model1 &machine)
 	};
 	callbacks.object = [&machine](uint32_t, uint32_t texture, uint32_t polygon, uint32_t size, const float *data) {
 		object_effects effect;
-		if (!machine.wide_ext()) return effect;
-		const bool sky = texture == 0x5b471 && polygon == 0xa7 && size == 10 &&
+		const bool rom = data == machine.polygon_data(false);
+		const bool shadows = machine.rt_shadows_enabled();
+		const bool reflections = machine.rt_reflections_enabled();
+		const bool aircraft_shadow = rom && (polygon == 0x43 || polygon == 0xa479 || polygon == 0x10acd ||
+			polygon == 0x17c4c || polygon == 0x1e0de || polygon == 0x28aff ||
+			polygon == 0x31502 || polygon == 0x35f08 ||
+			polygon == 0x4d736 || polygon == 0x4d76f || polygon == 0x4d7bc ||
+			polygon == 0x4d7f5 || polygon == 0x4d82e || polygon == 0x4d8a3 ||
+			polygon == 0x4d936 || polygon == 0x4d9b5);
+		const bool sky_model = texture == 0x5b471 && polygon == 0xa7 && size == 10 &&
 			data == machine.polygon_data(true);
+		const bool title_logo = rom && ((texture == 0x43364 && polygon == 0x48450 && size == 650) ||
+			(texture == 0x43461 && polygon == 0x49dbb && size == 136));
+		if (sky_model || title_logo) effect.raytrace = false;
+		const bool river = rom && polygon == 0xc7453;
+		const bool forest = rom && polygon >= 0x1d0000 && polygon < 0x1f0000;
+		const bool city_park = rom && (polygon == 0x102b4b || polygon == 0x116e31);
+		const bool city_scenery = rom && polygon >= 0x100000 && polygon < 0x170000;
+		const bool harbor_scenery = rom && polygon >= 0x11f000 && polygon < 0x170000;
+		const bool industrial_ground = rom && polygon == 0xc7d71;
+		const bool harbor = rom && (polygon == 0xc6d4d || polygon == 0xc6e0f ||
+			harbor_scenery);
+		if ((shadows && aircraft_shadow) || (reflections && (river || forest || city_park || city_scenery || harbor)) ||
+			((shadows || reflections) && (harbor_scenery || industrial_ground))) {
+			effect.surface = [=](int face, uint32_t flags, const std::array<float, 3> &normal, bool collect, surface_effects &surface) {
+				if (collect && shadows && aircraft_shadow) surface.hidden = true;
+				if ((harbor_scenery || industrial_ground) && normal[0] == 0 &&
+					normal[1] == -1 && normal[2] == 0) {
+					const float y = data[polygon + 6 + face * 10 + 5];
+					// Ground plates and raised road paint must not shadow the ground beneath them.
+					if ((y == 0 || y == 0.15f) && data[polygon + 6 + face * 10 + 8] == y)
+						surface.reflection_decal = true;
+				}
+				const auto pen = surface.material & 0x3ff;
+				// Window artwork is coplanar with walls; lift only its traced geometry.
+				if (reflections && city_scenery && (pen == 0x228 || pen == 0x23a) &&
+					!(flags & 0xc00) && normal[1] == 0 && (normal[0] != 0 || normal[2] != 0))
+					surface.reflection_decal = true;
+				// Harbor water shares its palette entry with roofs. It lies at y = -2 and slopes
+				// up to about y = -1 at shorelines; under bridges it uses pen 0x257.
+				const auto water_level = [&](int offset) {
+					const float y = data[polygon + 6 + face * 10 + offset];
+					return y >= -2.0f && y <= -1.0f;
+				};
+				const bool harbor_water = harbor && (pen == 0xd0 || pen == 0x257) &&
+					water_level(5) && water_level(8);
+				if (reflections && ((river && pen == 0x217) || (forest && pen == 0x2c4) ||
+					(city_park && pen == 0x167) ||
+					harbor_water) &&
+					normal[1] < 0 && normal[1] * normal[1] >= 0.64f *
+						(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]))
+					surface.reflection = reflection_surface::water;
+			};
+		}
+		if (!machine.wide_ext()) return effect;
+		const bool sky = sky_model;
 		const bool city_ground = texture == 0x46a75 && polygon == 0xc6e0f && size == 8 &&
 			data == machine.polygon_data(false);
 		const bool coast_ground = texture == 0x46a68 && polygon == 0xc6d4d && size == 5 &&
 			data == machine.polygon_data(false);
 		const bool countryside_ground = texture == 0x46aab && polygon == 0xc7ca2 && size == 20 &&
 			data == machine.polygon_data(false);
+		// The extended horizon is an artificial, very large coplanar mesh, not an occluder.
+		if (city_ground || coast_ground || countryside_ground) effect.raytrace_occluder = false;
 		if (!sky && !city_ground && !coast_ground && !countryside_ground) return effect;
 		// A banked view needs the corner-to-centre reach, not just the horizontal width.
 		const float width = std::hypot(model1::SCREEN_W / 2.0f + machine.wide_ext(), model1::SCREEN_H / 2.0f) /

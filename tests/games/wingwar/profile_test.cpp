@@ -1,6 +1,8 @@
 #include "../../../src/games/wingwar/controls.h"
 #include "../../../src/games/wingwar/gameplay.h"
+#include "../../../src/machine/model1.h"
 #include <cassert>
+#include <cstring>
 
 int main()
 {
@@ -73,4 +75,155 @@ int main()
 	assert(lod_result(false, LOD_RESULT_READ, 0x12345678) == 0x43800000);
 	assert(lod_result(true, LOD_RESULT_READ, 0x12345678) == 0x12345678);
 	assert(lod_result(false, LOD_RESULT_READ + 1, 0x12345678) == 0x12345678);
+	{
+		model1::regions regions;
+		regions.title = ID;
+		regions.polygons.resize(0x170000 * sizeof(float));
+		const float harbor_level = -2.0f;
+		for (uint32_t polygon : {0x11f5b7u, 0x12346cu, 0xc6e0fu, 0xc6d4du}) {
+			for (int offset : {11, 14})
+				std::memcpy(regions.polygons.data() + (polygon + offset) * sizeof(float), &harbor_level, sizeof(float));
+		}
+		for (const auto &[polygon, near, far] : {std::tuple{0x128ff0u, -2.0f, -1.873f},
+				std::tuple{0x12e873u, -1.62f, -1.241f}}) {
+			std::memcpy(regions.polygons.data() + (polygon + 11) * sizeof(float), &near, sizeof(float));
+			std::memcpy(regions.polygons.data() + (polygon + 14) * sizeof(float), &far, sizeof(float));
+		}
+		for (uint32_t polygon : {0xc7d71u, 0x143d6cu, 0x1455d8u, 0x153920u}) {
+			for (int face = 0; face < 4; face++) {
+				const float y = std::array{0.0f, 0.15f, 7.0f, 0.4f}[face];
+				for (int offset : {11, 14})
+					std::memcpy(regions.polygons.data() + (polygon + face * 10 + offset) * sizeof(float), &y, sizeof(float));
+			}
+		}
+		model1 machine(std::move(regions));
+		auto object = create_gameplay(machine).object;
+		const auto *rom = machine.polygon_data(false);
+		const auto *ram = machine.polygon_data(true);
+		machine.set_raytrace_shadows(true);
+		for (uint32_t polygon : {0x43u, 0x10acdu, 0x28affu, 0x4d736u, 0x4d9b5u}) {
+			const auto shadow = object(0, 0x40000, polygon, 1, rom);
+			assert(shadow.surface);
+			game::surface_effects face{0};
+			shadow.surface(0, 0, {0, -1, 0}, true, face);
+			assert(face.hidden);
+			face.hidden = false;
+			shadow.surface(0, 0, {0, -1, 0}, false, face);
+			assert(!face.hidden);
+			assert(!object(0, 0x40000, polygon, 1, ram).surface);
+		}
+		assert(!object(0, 0x40000, 0x10ace, 1, rom).surface);
+		machine.set_raytrace_shadows(false);
+		assert(!object(0, 0x40000, 0x10acd, 1, rom).surface);
+		machine.set_raytrace_reflections(true);
+		const auto river = object(0, 0x46aa4, 0xc7453, 212, rom);
+		assert(river.surface);
+		game::surface_effects water{0x217};
+		river.surface(0, 0, {0, -1, 0}, true, water);
+		assert(water.reflection == game::reflection_surface::water);
+		game::surface_effects wall{0x217}, land{0x216};
+		river.surface(0, 0, {1, 0, 0}, true, wall);
+		river.surface(0, 0, {0, -1, 0}, true, land);
+		assert(wall.reflection == game::reflection_surface::none && land.reflection == game::reflection_surface::none);
+		assert(!object(0, 0x46aa4, 0xc7453, 212, ram).surface);
+		for (uint32_t polygon : {0x102b4bu, 0x116e31u}) {
+			const auto park = object(0, 0x40000, polygon, 1, rom);
+			assert(park.surface);
+			for (const std::array<float, 3> normal : {std::array{0.0f, -1.0f, 0.0f},
+					std::array{-0.023f, -1.0f, 0.004f}}) {
+				game::surface_effects lake{0x167}, grass{0x166};
+				park.surface(0, 0, normal, true, lake);
+				park.surface(0, 0, normal, true, grass);
+				assert(lake.reflection == game::reflection_surface::water);
+				assert(grass.reflection == game::reflection_surface::none);
+			}
+			for (const std::array<float, 3> normal : {std::array{1.0f, 0.0f, 0.0f},
+					std::array{0.0f, 1.0f, 0.0f}}) {
+				game::surface_effects other{0x167};
+				park.surface(0, 0, normal, true, other);
+				assert(other.reflection == game::reflection_surface::none);
+			}
+			assert(!object(0, 0x40000, polygon, 1, ram).surface);
+			machine.set_raytrace_reflections(false);
+			assert(!object(0, 0x40000, polygon, 1, rom).surface);
+			machine.set_raytrace_reflections(true);
+		}
+		game::surface_effects unrelated_lake{0x167};
+		object(0, 0x40000, 0x102b4c, 1, rom).surface(0, 0, {0, -1, 0}, true, unrelated_lake);
+		assert(unrelated_lake.reflection == game::reflection_surface::none);
+		assert(!object(0, 0x40000, 0x30ce4e, 1, rom).surface);
+		for (const auto &candidate : {std::pair{0x1de4c3u, 0x2c4u},
+				std::pair{0x1dedf2u, 0x2c4u}, std::pair{0x11f5b7u, 0xd0u}, std::pair{0x12346cu, 0xd0u},
+				std::pair{0xc6e0fu, 0xd0u}, std::pair{0xc6d4du, 0xd0u}}) {
+			const auto model = object(0, 0x40000, candidate.first, 1, rom);
+			assert(model.surface);
+			game::surface_effects face{static_cast<uint16_t>(candidate.second)};
+			model.surface(0, 0, {0, -1, 0}, true, face);
+			assert(face.reflection == game::reflection_surface::water);
+		}
+		game::surface_effects roof{0xd0};
+		object(0, 0x40000, 0x12346c, 2, rom).surface(1, 0, {0, -1, 0}, true, roof);
+		assert(roof.reflection == game::reflection_surface::none);
+		// Shoreline water slopes up from y = -2; under bridges it uses pen 0x257.
+		for (const auto &[polygon, pen] : {std::pair{0x128ff0u, 0xd0u}, std::pair{0x12e873u, 0x257u}}) {
+			game::surface_effects shore{static_cast<uint16_t>(pen)}, raised{static_cast<uint16_t>(pen)},
+				roof_trim{0x150};
+			const auto model = object(0, 0x40000, polygon, 2, rom);
+			model.surface(0, 0, {0.002f, -1, 0}, true, shore);
+			model.surface(1, 0, {0, -1, 0}, true, raised);
+			model.surface(0, 0, {0, -1, 0}, true, roof_trim);
+			assert(shore.reflection == game::reflection_surface::water);
+			assert(raised.reflection == game::reflection_surface::none);
+			assert(roof_trim.reflection == game::reflection_surface::none);
+		}
+		assert(!object(0, 0x40000, 0x1cffff, 1, rom).surface);
+		assert(!object(0, 0x5b471, 0xa7, 10, ram).raytrace);
+		assert(object(0, 0x5b471, 0xa7, 10, rom).raytrace);
+		assert(!object(0, 0x43364, 0x48450, 650, rom).raytrace);
+		assert(!object(0, 0x43461, 0x49dbb, 136, rom).raytrace);
+		assert(object(0, 0x43364, 0x48450, 650, ram).raytrace);
+		assert(object(0, 0x43364, 0x48450, 649, rom).raytrace);
+		for (bool shadows : {false, true}) for (bool reflections : {false, true}) {
+			machine.set_raytrace_shadows(shadows);
+			machine.set_raytrace_reflections(reflections);
+			for (uint32_t polygon : {0x1043b7u, 0x1082b4u, 0x114ef9u, 0x153920u}) {
+				const auto building = object(0, 0x40000, polygon, 3, rom);
+				for (uint16_t pen : {0x228, 0x23a}) {
+					game::surface_effects window{pen}, roof{pen}, structural{pen}, wall{0x22b};
+					if (building.surface) {
+						building.surface(0, 0x1020201, {1, 0, 0}, true, window);
+						building.surface(2, 0x1020201, {0, -1, 0}, true, roof);
+						building.surface(0, 0x1020a01, {1, 0, 0}, true, structural);
+						building.surface(0, 0x1020201, {1, 0, 0}, true, wall);
+					}
+					assert(window.reflection_decal == reflections);
+					assert(!roof.reflection_decal && !structural.reflection_decal && !wall.reflection_decal);
+					assert(window.raytrace && !window.hidden && wall.raytrace && !wall.hidden);
+				}
+				assert(!object(0, 0x40000, polygon, 1, ram).surface);
+			}
+		}
+		for (bool shadows : {false, true}) for (bool reflections : {false, true}) {
+			machine.set_raytrace_shadows(shadows);
+			machine.set_raytrace_reflections(reflections);
+			for (uint32_t polygon : {0xc7d71u, 0x143d6cu, 0x1455d8u, 0x153920u}) {
+				const auto model = object(0, 0x40000, polygon, 4, rom);
+				if (!shadows && !reflections) {
+					assert(!model.surface);
+					continue;
+				}
+				assert(model.surface);
+				for (int face = 0; face < 4; face++) {
+					game::surface_effects ground{0};
+					model.surface(face, 0, {0, -1, 0}, true, ground);
+					assert(ground.reflection_decal == (face < 2));
+					assert(ground.raytrace && !ground.hidden);
+				}
+				game::surface_effects wall{0};
+				model.surface(0, 0, {1, 0, 0}, true, wall);
+				assert(!wall.reflection_decal);
+				assert(!object(0, 0x40000, polygon, 4, ram).surface);
+			}
+		}
+	}
 }
