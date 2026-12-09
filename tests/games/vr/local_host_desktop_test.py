@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 
-vr, wingwar, regions, test_host = (Path(arg).resolve() for arg in sys.argv[1:])
+vr, wingwar, regions, test_host = (Path(arg).resolve() for arg in sys.argv[1:5])
 with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
     data = Path(directory)
     for region in regions.glob("*.bin"):
@@ -18,13 +18,374 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
     for key in ("M1_SHOT_AT", "M1_EVENTS_MS", "M1_SCRIPT", "M1_GPU_CHECK", "M1_GPU3D_CHECK"):
         env.pop(key, None)
 
-    def run(events, *options, binary=vr, frames=2000):
+    def run(events, *options, binary=vr, frames=2000, timed_events=None):
+        test_env = dict(env, M1_EVENTS_AT=events, M1_QUIT_AFTER=str(frames))
+        if timed_events is not None:
+            test_env["M1_EVENTS_MS"] = timed_events
         result = subprocess.run(
             [str(binary), str(data), "--scale", "1", *options],
-            env=dict(env, M1_EVENTS_AT=events, M1_QUIT_AFTER=str(frames)),
+            env=test_env,
             capture_output=True, text=True, timeout=120)
         assert result.returncode == 0, result.stderr
         return result.stderr
+
+    if sys.argv[5:] == ["--attract-menu"]:
+        env["SDL_AUDIO_DRIVER"] = "dummy"
+        attract = run(
+            "10:tab,600:up-tab", frames=100000,
+            timed_events="200:status,300:escape,500:status,700:2,750:down,800:return,"
+                         "1000:status,1100:escape,1500:status,1550:up,"
+                         "1600:return,1800:status,1900:close")
+        states = [(int(frame), int(cabinets), phase, int(menu)) for frame, cabinets, phase, menu in re.findall(
+            r"two cabinets: status frame=(\d+) cabinets=(\d+) .*phase=([0-9a-f]+).*menu=(\d+)", attract)]
+        audio = [tuple(map(int, row)) for row in re.findall(r"two cabinets: audio paused=(-?\d+) queued=(-?\d+)", attract)]
+        assert len(states) == len(audio) == 5, attract
+        assert states[0][2] in ("03", "07") and states[1][2] in ("03", "07"), attract
+        assert [state[3] for state in states] == [0, 1, 1, 1, 0], attract
+        assert all(state[1] == 1 for state in states), attract
+        assert all(states[i + 1][0] > states[i][0] for i in range(1, 4)), attract
+        assert [row[0] for row in audio] == [0, 1, 1, 1, 0], attract
+        assert all(row[1] == 0 for row in audio[1:4]), attract
+
+        paused = run(
+            "10:tab,600:up-tab", frames=100000,
+            timed_events="200:p,300:escape,500:status,1500:status,"
+                         "1600:escape,1800:status,1900:close")
+        frames = [int(frame) for frame in re.findall(r"two cabinets: status frame=(\d+)", paused)]
+        assert len(frames) == 3 and frames[0] == frames[1] and frames[2] > frames[1], paused
+        print("VR attract menu: Close menu restores audio; simulation continues silently; explicit pause stays paused")
+        sys.exit(0)
+
+    if sys.argv[5:] == ["--background-filter"]:
+        steps = ",".join(f"{1518 + 4 * i}:down" for i in range(8 + (os.name == "nt")))
+        last = 1518 + 4 * (8 + (os.name == "nt"))
+        output = run(
+            "10:fourpads,20:tap1,100:tab,1494:p,1496:down,1498:return,1502:escape,1504:down,1506:down,1508:return,"
+            f"1510:down,1512:return,{steps},{last}:right,{last + 2}:status,"
+            f"{last + 4}:escape,{last + 6}:escape,{last + 8}:escape,"
+            f"{last + 10}:p,{last + 12}:close",
+            frames=20000)
+        assert "replay player=1 " in output, output
+        assert re.search(r"^background_filter\s*=\s*1\s*$",
+                         (data / "settings.ini").read_text(encoding="utf-8"), re.MULTILINE), output
+        print("VR replay settings: Background filter can be enabled and saved")
+        sys.exit(0)
+
+    if sys.argv[5:] == ["--replay-menu"]:
+        instant = run(
+            "10:fourpads,20:tap1,100:tab,1500:up-tab",
+            frames=100000,
+            timed_events="200:p,230:down,260:return,300:home,700:status,800:escape,1000:status,2000:status,"
+                         "2100:escape,2500:status,2600:space,2700:status,2800:escape,"
+                         "3000:status,4000:status,4100:escape,4200:status,"
+                         "4300:escape,4350:down,4400:return,4500:status,4600:escape,"
+                         "4800:return,5000:status,5200:close")
+        states = [tuple(map(int, row)) for row in re.findall(
+            r"two cabinets: replay player=1 position=(\d+) .*paused=(\d+)", instant)]
+        live = [(phase, int(frame)) for phase, frame in re.findall(
+            r"player=1 phase=([0-9a-f]+) .*machine_frame=(\d+)", instant)]
+        assert len(states) == 9 and len(live) == 10, instant
+        assert states[0][1] == states[1][1] == states[2][1] == states[3][1] == 0, instant
+        assert states[1][0] == states[2][0] and states[3][0] > states[2][0], instant
+        assert all(state[1] == 1 for state in states[4:]), instant
+        assert len({state[0] for state in states[4:]}) == 1, instant
+        assert all(phase == "14" for phase, _ in live), instant
+        assert len(set(live[:9])) == 1 and live[9][1] > live[8][1], instant
+        assert "restarted the solo race" not in instant, instant
+
+        for players in (1, 2):
+            bootstrap = "10:fourpads,20:tap1,100:tab" if players == 1 else "10:fourpads,20:tap1,100:tap2,300:tab"
+            completed = run(
+                bootstrap + ",2500:escape,2504:down,2506:return,2510:up-tab",
+                frames=100000,
+                timed_events="200:status,300:escape,500:status,1500:status,1600:escape,"
+                             "2000:status,2100:escape,2200:return,2300:status,"
+                             "2400:escape,2450:down,2500:down,2550:return,2600:return,"
+                             "2650:down,2700:down,2750:down,2800:down,2850:return,"
+                             "2900:escape,2950:escape,3000:status,3100:escape,"
+                             "3150:down,3200:down,3250:down,3300:down,3350:down,"
+                             "3450:return,3500:status,3600:escape,3700:down,3800:return,"
+                             "4000:status,4200:close")
+            states = [tuple(map(int, row)) for row in re.findall(
+                r"two cabinets: replay player=1 position=(\d+) .*paused=(\d+)", completed)]
+            live = [int(frame) for frame in re.findall(r"player=1 phase=[0-9a-f]+ .*machine_frame=(\d+)", completed)]
+            menu_states = re.findall(r"two cabinets: status frame=\d+ .*menu=(\d+)", completed)
+            assert len(states) == 7 and len(live) == 8, completed
+            assert menu_states == ["0", "1", "1", "0", "0", "0", "0", "0"], completed
+            assert all(state[1] == 0 for state in states), completed
+            assert states[1][0] == states[2][0] and states[3][0] > states[2][0], completed
+            assert live[-1] > live[-2] and "restarted the solo race" not in completed, completed
+            if players == 2:
+                peers = [tuple(map(int, row)) for row in re.findall(
+                    r"two cabinets: replay player=2 position=(\d+) .*paused=(\d+)", completed)]
+                assert len(peers) == 7 and peers[1][0] == peers[2][0], completed
+                assert peers[3][0] > peers[2][0], completed
+        print("VR replay menu: playback holds while open, Back preserves playback and Exit returns to live play")
+        sys.exit(0)
+
+    if sys.argv[5:] == ["--solo-pause-menu"]:
+        env["SDL_AUDIO_DRIVER"] = "dummy"
+        output = run(
+            "10:fourpads,20:tap1,100:tab,1500:p,1502:status,"
+            "1504:down,1506:return,1508:status,1510:escape,1512:down,"
+            "1514:return,1516:status,1518:escape,1520:down,1522:down,1524:down,"
+            "1526:return,1528:left,1530:escape,1532:escape,1534:status,"
+            "1536:escape,1538:return,1540:status,1542:close", frames=20000)
+        live = re.findall(r"two cabinets: status frame=(\d+) .*phase=([0-9a-f]+).*menu=(\d+)", output)
+        replay = re.findall(r"two cabinets: replay player=1 position=(\d+) .*paused=(\d+)", output)
+        audio = re.findall(r"two cabinets: audio paused=(-?\d+) queued=(-?\d+)", output)
+        assert len(live) == 5 and [row[2] for row in live] == ["1", "0", "0", "0", "0"], output
+        assert all(row[1] == "14" for row in live), output
+        assert len(replay) == 3 and all(row[1] == "1" for row in replay), output
+        assert len({row[0] for row in replay}) == 1, output
+        assert [row[0] for row in audio] == ["1", "1", "1", "1", "0"], output
+        assert len({row[0] for row in live[:4]}) == 1 and int(live[4][0]) > int(live[3][0]), output
+        assert re.search(r"^volume\s*=\s*90\s*$", (data / "settings.ini").read_text(encoding="utf-8"), re.MULTILINE), output
+        assert "restarted the solo race" not in output, output
+        for trigger in ("tap1", "menu1"):
+            result = run(
+                f"10:fourpads,20:tap1,100:tab,1500:{trigger},1502:status,"
+                "1504:return,1506:status,1508:close", frames=20000)
+            states = re.findall(r"two cabinets: status frame=(\d+) .*phase=([0-9a-f]+).*menu=(\d+)", result)
+            assert len(states) == 2 and [row[2] for row in states] == ["1", "0"], (trigger, result)
+            assert all(row[1] == "14" for row in states) and int(states[1][0]) > int(states[0][0]), result
+            assert "two cabinets: replay player=" not in result, result
+        for trigger in ("p", "tap1"):
+            result = run(
+                f"10:fourpads,20:tap1,100:tab,1500:p,1502:down,1504:return,1506:home,"
+                f"1508:status,1510:{trigger},1512:status,1514:down,1516:return,1518:status,"
+                f"1520:{trigger},1522:status,1524:return,1526:status,1528:close", frames=20000)
+            states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", result)
+            replay = re.findall(r"two cabinets: replay player=1 .*paused=(\d+)", result)
+            assert len(states) == 5 and [menu for _, menu in states] == ["0", "1", "0", "1", "0"], result
+            assert replay == ["0"] * 4, result
+            assert len({frame for frame, _ in states[:4]}) == 1 and int(states[4][0]) > int(states[3][0]), result
+        combo = run(
+            "10:fourpads,20:tap1,100:tab,1500:menucombo1,1502:status,"
+            "1504:menu1,1506:status,1508:return,1510:status,1512:close", frames=20000)
+        combo_states = re.findall(r"two cabinets: status frame=\d+ .*menu=(\d+)", combo)
+        assert combo_states == ["0", "1", "0"], combo
+        held = run(
+            "10:fourpads,20:tap1,100:tab,1500:up-tab", frames=100000,
+            timed_events="200:holdmenu1,1600:status,1700:upmenu1,1900:status,2000:close")
+        held_states = re.findall(r"two cabinets: status frame=\d+ .*menu=(\d+)", held)
+        assert held_states == ["0", "0"] and held.count("restarted the solo race") == 1, held
+        multiplayer = run(
+            "10:fourpads,20:tap1,100:tap2,300:tab,1500:p,1502:status,"
+            "1504:p,1506:status,1508:tap1,1510:status,1512:close", frames=20000)
+        linked = re.findall(r"two cabinets: status frame=(\d+) cabinets=(\d+) .*menu=(\d+)", multiplayer)
+        assert len(linked) == 3 and all(row[1:] == ("2", "0") for row in linked), multiplayer
+        assert int(linked[1][0]) > int(linked[0][0]) and int(linked[2][0]) > int(linked[1][0]), multiplayer
+        assert "two cabinets: replay player=" not in multiplayer, multiplayer
+        print("VR solo pause menu: P, Start and Select open the menu; Replay and Resume preserve the live race")
+        sys.exit(0)
+
+    if sys.argv[5:] == ["--race-menu"]:
+        for players in (1, 2):
+            bootstrap = "10:fourpads,20:tap1,100:tab" if players == 1 else "10:fourpads,20:tap1,100:tap2,300:tab"
+            race = run(
+                bootstrap + ",1500:escape,1502:status,"
+                "1504:down,1506:down,1508:down,1510:down,1512:down," +
+                ("1513:down," if players == 1 else "") +
+                "1514:return,1516:status,1518:escape,1520:down," +
+                ("1521:down," if players == 1 else "") + "1522:return,1524:return,"
+                "1526:down,1528:down,1530:down,1532:down,1534:down,1536:return,"
+                "1538:escape,1540:escape,1542:status,1544:escape,1546:down,1548:down," +
+                ("1549:down," if players == 1 else "") + "1550:return,1552:left,"
+                "1554:escape,1556:escape,1558:status,1560:close",
+                frames=20000)
+            states = re.findall(r"two cabinets: status frame=(\d+) .*phase=([0-9a-f]+).*menu=(\d+)", race)
+            assert len(states) == 4, race
+            assert [menu for _, _, menu in states] == ["1", "0", "0", "0"], race
+            assert all(phase == "14" for _, phase, _ in states), race
+            assert int(states[-1][0]) > int(states[0][0]), race
+            assert "restarted the solo race" not in race, race
+            assert re.search(rf"^volume\s*=\s*{100 - 10 * players}\s*$",
+                             (data / "settings.ini").read_text(encoding="utf-8"), re.MULTILINE), race
+        print("VR race menu: race-safe actions, sound accessible, no Live Monitor restart")
+        sys.exit(0)
+
+    removed_shortcuts = run(
+        "10:fourpads,20:tap1,100:tab,1500:f8,1502:status,"
+        "1504:share,1506:status,1508:tap1,1509:down,1509:return,1510:status,"
+        "1512:f8,1514:status,1516:share,1518:status,1520:p,1522:status,"
+        "1524:return,1526:status,1528:close",
+        frames=20000)
+    live_states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", removed_shortcuts)
+    replay_states = re.findall(r"two cabinets: replay player=1 .*paused=(\d+)", removed_shortcuts)
+    assert len(live_states) == 7 and replay_states == ["1"] * 4, removed_shortcuts
+    assert int(live_states[1][0]) > int(live_states[0][0]), removed_shortcuts
+    assert live_states[2][0] == live_states[3][0] == live_states[4][0], removed_shortcuts
+    assert live_states[5] == (live_states[4][0], "1"), removed_shortcuts
+    assert int(live_states[6][0]) > int(live_states[5][0]), removed_shortcuts
+    print("VR replay entry: F8 and Share do nothing; P opens the menu and Resume race exits replay")
+
+    for players in (1, 2):
+        bootstrap = "10:fourpads,20:tap1,100:tab" if players == 1 else "10:fourpads,20:tap1,100:tap2,300:tab"
+        completed_replay = run(
+            bootstrap + ",2500:escape,2502:status,2504:down,2506:return,2508:status,"
+            "2510:f8,2512:share,2514:status,2516:escape,2517:down,2518:return,2520:status,"
+            "2522:escape,2524:down," +
+            f"2526:return,2528:status,2530:tap{players},2532:status,2534:close",
+            frames=100000)
+        states = [
+            tuple(map(int, row)) for row in re.findall(
+                r"two cabinets: replay player=1 position=(\d+) .*paused=(\d+) .*length=(\d+)",
+                completed_replay)
+        ]
+        live_states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", completed_replay)
+        assert len(states) == 3 and len(live_states) == 6, completed_replay
+        assert all(paused == 0 and length > 60 for _, paused, length in states), completed_replay
+        assert states[0][0] < 60 and states[2][0] < 60, completed_replay
+        assert states[1][0] >= states[0][0] and states[0][2] == states[1][2] == states[2][2], completed_replay
+        if players == 1:
+            assert live_states[1][0] == live_states[2][0], completed_replay
+        else:
+            assert int(live_states[2][0]) > int(live_states[1][0]), completed_replay
+            assert len(re.findall(r"two cabinets: replay player=2 ", completed_replay)) == 3, completed_replay
+        assert int(live_states[3][0]) > int(live_states[2][0]), completed_replay
+        assert int(live_states[5][0]) > int(live_states[4][0]), completed_replay
+    print("VR Watch replay: completed solo/multiplayer recordings start at the beginning; Exit replay/Start return to live play")
+    if sys.argv[5:] == ["--replay-entry"]:
+        sys.exit(0)
+
+    replay_controls = run(
+        "10:fourpads,20:tap1,100:tab,1494:tap1,1496:down,1498:return,1502:status,"
+        "1504:menu1,1506:status,1508:escape,1510:status,"
+        "1512:replayend,1514:status,1516:replaypause,1518:status,"
+        "1520:menu1,1522:status,1524:escape,1526:status,"
+        "1528:tap1,1530:status,1532:down,1534:return,1536:status,"
+        "1538:tap1,1540:status,1542:return,1544:status,1546:close",
+        frames=20000)
+    states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", replay_controls)
+    replay_states = re.findall(
+        r"two cabinets: replay player=1 .*paused=(\d+)", replay_controls)
+    assert len(states) == 11 and all(frame == states[0][0] for frame, _ in states[:10]), replay_controls
+    assert [menu for _, menu in states] == ["0", "1", "0", "0", "0", "1", "0", "1", "0", "1", "0"], replay_controls
+    assert replay_states == ["1"] * 4 + ["0"] * 6, replay_controls
+    assert int(states[10][0]) > int(states[9][0]), replay_controls
+    print("VR replay controller events: Start opens the menu, A pauses playback, B is unused, Select opens settings")
+
+    escape_menu = run(
+        "10:fourpads,20:tap1,100:tab,1500:escape,1502:status,"
+        "1504:escape,1506:status,1508:p,1509:down,1509:return,1510:status,"
+        "1512:escape,1514:status,1516:escape,1518:status,"
+        "1520:p,1522:status,1524:return,1526:status,1528:close",
+        frames=20000)
+    menu_states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", escape_menu)
+    assert len(menu_states) == 7, escape_menu
+    assert [menu for _, menu in menu_states] == ["1", "0", "0", "1", "0", "1", "0"], escape_menu
+    replay_states = re.findall(r"two cabinets: replay player=1 .*paused=(\d+)", escape_menu)
+    assert replay_states == ["1", "1", "1", "1"], escape_menu
+    assert int(menu_states[1][0]) > int(menu_states[0][0]), escape_menu
+    assert menu_states[2][0] == menu_states[3][0] == menu_states[4][0], escape_menu
+    assert menu_states[5][0] == menu_states[4][0] and int(menu_states[6][0]) > int(menu_states[5][0]), escape_menu
+    print("VR Escape: opens/closes settings during live play and replay; P opens the solo pause menu")
+
+    multiplayer_escape = run(
+        "10:fourpads,20:tap1,100:tap2,300:tab,1500:escape,1502:status,"
+        "1504:escape,1506:status,1508:close",
+        frames=20000)
+    menu_states = re.findall(r"two cabinets: status frame=\d+ .*menu=(\d+)", multiplayer_escape)
+    assert menu_states == ["1", "0"], multiplayer_escape
+    players = re.findall(r"two cabinets: player=(\d+) phase=14", multiplayer_escape)
+    assert players == ["1", "2"] * 2, multiplayer_escape
+    print("VR multiplayer Escape: opens/closes settings and retains both players")
+
+    def replay_actions(controller, camera_key="c"):
+        actions = [
+            ("end-step", ["right"], ["dpadright"]),
+            ("unused-pageup", ["pageup"], ["pageup"]),
+            ("restart", ["home", "space"], ["replayrestart", "replaypause"]),
+            ("unused-pagedown", ["pagedown"], ["pagedown"]),
+            ("step", ["right"], ["dpadright"]),
+            ("step", ["right"], ["dpadright"]),
+            ("restart", ["home", "space"], ["replayrestart", "replaypause"]),
+            ("faster", ["up"], ["replayfaster"]),
+            ("slower", ["down"], ["replayslower"]),
+            ("unused-x", ["x"], ["replayx"]),
+            ("pause", ["return"], ["replaypause"]),
+            ("restart", ["home", "space"], ["replayrestart", "replaypause"]),
+            ("live", ["l"], ["replaylive"]),
+            ("view", [camera_key], ["replayview"]),
+            ("view", [camera_key], ["replayview"]),
+            ("game", ["l"], ["replaylive"]),
+            *[("view", [camera_key], ["replayview"]) for _ in range(4)],
+            ("live", ["l"], ["replaylive"]),
+        ]
+        events = ["10:fourpads", "20:tap1", "100:tab", "1494:tap1", "1496:down", "1498:return", "1502:status"]
+        for index, (_, keyboard, pad) in enumerate(actions):
+            at = 1504 + index * 4
+            for event in pad if controller else keyboard:
+                events.append(f"{at}:{event}")
+                if event in ("replayview", "replaylive", camera_key):
+                    events.append(f"{at + 1}:up-{event}")
+            events.append(f"{at + 2}:status")
+        at += 4
+        events.extend([f"{at}:{'menu1' if controller else 'escape'}", f"{at + 2}:status"])
+        if not controller:
+            events.extend([f"{at + 4}:l", f"{at + 4}:{camera_key}", f"{at + 4}:x",
+                           f"{at + 5}:up-{camera_key}"])
+        events.extend([f"{at + 6}:status", f"{at + 8}:escape",
+                       f"{at + 10}:{'tap1' if controller else 'p'}",
+                       f"{at + 12}:return", f"{at + 14}:status", f"{at + 16}:close"])
+        output = run(",".join(events), frames=20000)
+        states = [
+            {key: value for key, value in re.findall(r"(\w+)=([-\d.]+)", line)}
+            for line in output.splitlines()
+            if line.startswith("two cabinets: replay player=1 ")
+        ]
+        assert len(states) == len(actions) + 3, output
+        initial = states[0]
+        assert initial["paused"] == "1" and initial["position"] == initial["length"], output
+        position = int(initial["position"])
+        speed, paused = "1.00", "1"
+        game_view = view = int(initial["view"])
+        next_view = {0: 3, 3: 2, 2: 1, 1: 0, 4: 5, 5: 4}
+        normalized = []
+        for (action, _, _), state in zip(actions, states[1:]):
+            if action == "step":
+                position += 1
+            elif action == "restart":
+                position, paused = 0, "1"
+            elif action == "faster":
+                speed = "2.00"
+            elif action == "slower":
+                speed = "1.00"
+            elif action == "pause":
+                paused = "0"
+            elif action == "live":
+                game_view, view = view, 5
+            elif action == "view":
+                view = next_view[view]
+            elif action == "game":
+                view = game_view
+            expected = (speed, paused, "1", str(view))
+            actual = tuple(state[key] for key in ("speed", "paused", "direction", "view"))
+            assert actual == expected, (action, state, output)
+            if paused == "1":
+                assert int(state["position"]) == position, (action, state, output)
+            normalized.append(actual)
+        held_keys = ("position", "speed", "paused", "length", "direction", "view")
+        assert all(all(state[key] == states[-3][key] for key in held_keys)
+                   for state in states[-2:]), output
+        live_states = re.findall(r"two cabinets: status frame=(\d+) .*menu=(\d+)", output)
+        assert len(live_states) == len(states) + 1, output
+        assert all(frame == live_states[0][0] for frame, _ in live_states[:-1]), output
+        assert [menu for _, menu in live_states[-3:]] == ["1", "1", "0"], output
+        assert int(live_states[-1][0]) > int(live_states[0][0]), output
+        return normalized
+
+    keyboard_actions = replay_actions(False)
+    assert keyboard_actions == replay_actions(True)
+    (data / "settings.ini").write_text(
+        "renderer_3d = 0\np1_key_camera = F8\n", encoding="utf-8")
+    assert keyboard_actions == replay_actions(False, "f8")
+    (data / "settings.ini").write_text("renderer_3d = 0\n", encoding="utf-8")
+    print("VR replay keyboard/controller parity: frame steps, speed, restart, pause, camera groups, "
+          "remapped Camera key and menu isolation; live race remains frozen until replay ends")
+    if sys.argv[5:] == ["--replay-controls"]:
+        sys.exit(0)
 
     solo = run("10:p,20:p,40:status,60:close", "--split-screen", "--split-layout", "top-bottom")
     assert "1 cabinet(s) running, 0/0 link exchanges" in solo

@@ -16,7 +16,8 @@ import java.util.ArrayList;
 
 final class TouchControls extends View {
     private static final int SOUTH = 0, EAST = 1, WEST = 2, NORTH = 3;
-    private static final int BACK = 4, START = 6, DPAD_UP = 11;
+    private static final int BACK = 4, START = 6, DPAD_UP = 11, DPAD_DOWN = 12;
+    private static final int DPAD_LEFT = 13, DPAD_RIGHT = 14;
     private static final int STICK = -1, THROTTLE = -2, LEFT_TRIGGER = -3;
     private static final int RIGHT_TRIGGER = -4;
     private static final String GAME = BuildConfig.GAME_ARCHIVE;
@@ -24,7 +25,7 @@ final class TouchControls extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final ArrayList<Control> controls = new ArrayList<>();
     private final SparseArray<Pointer> pointers = new SparseArray<>();
-    private boolean active, menu, pcMode = true;
+    private boolean active, menu, replay, pcMode = true;
     private float throttle = GAME.equals("swa.zip") ? 0.5f : 0;
     private int insetLeft, insetTop, insetRight, insetBottom;
 
@@ -76,10 +77,11 @@ final class TouchControls extends View {
         invalidate();
     }
 
-    void setUiState(boolean open, boolean pcMode) {
-        if (menu == open && this.pcMode == pcMode) return;
+    void setUiState(boolean open, boolean pcMode, boolean replayActive) {
+        if (menu == open && this.pcMode == pcMode && replay == replayActive) return;
         menu = open;
         this.pcMode = pcMode;
+        replay = replayActive;
         pointers.clear();
         layoutControls();
         sendState();
@@ -253,14 +255,21 @@ final class TouchControls extends View {
             if (c.action == STICK) {
                 float x = (p.x - c.x) / c.radius, y = (p.y - c.y) / c.radius;
                 float scale = Math.max(1, (float) Math.hypot(x, y));
-                lx = x / scale;
-                ly = y / scale;
+                if (replay && GAME.equals("vr.zip")) {
+                    if (x / scale < -0.5f) buttons |= 1 << DPAD_LEFT;
+                    if (x / scale > 0.5f) buttons |= 1 << DPAD_RIGHT;
+                    if (y / scale < -0.5f) buttons |= 1 << DPAD_UP;
+                    if (y / scale > 0.5f) buttons |= 1 << DPAD_DOWN;
+                } else {
+                    lx = x / scale;
+                    ly = y / scale;
+                }
             } else if (c.action != THROTTLE && c.contains(p.x, p.y)) {
                 if (c.action >= 0) buttons |= 1 << c.action;
                 else if (c.action == LEFT_TRIGGER) lt = 1;
                 else if (c.action == RIGHT_TRIGGER) rt = 1;
             }
         }
-        nativeSetState(active, buttons, lx, ly, 0, ry, lt, rt, GAME.equals("vr.zip"));
+        nativeSetState(active, buttons, lx, ly, 0, ry, lt, rt, GAME.equals("vr.zip") && !replay);
     }
 }

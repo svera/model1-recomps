@@ -5,6 +5,7 @@
 #include "controls.h"
 #include "local_cabinet_link.h"
 #include "menu.h"
+#include "replay_session.h"
 #include "../machine/model1.h"
 #include "../machine/model1_romset.h"
 #include "../../third_party/arcade-lan/include/arcade_lan.h"
@@ -51,6 +52,8 @@ struct host_context
 	std::function<void()> refresh_menu;
 	std::function<void()> restart_cpu_runtime;
 	bool replay = false;                     // --replay-inputs (and its recording): reproduction settings, until a reset ends them
+	bool race_replay_enabled = false;
+	bool race_replay_verify_simulation = false; // retain deterministic replay data for diagnostics
 	int link_player = 0;                     // 0 standalone, 1 first cabinet, 2 other linked cabinet, 3 receive-only monitor
 	bool standalone_cabinet = false;         // force standalone instead of restoring a saved link role
 };
@@ -127,6 +130,10 @@ public:
 	// Before each game frame
 	virtual void before_frame() {}
 	virtual void after_frame() {}
+	virtual replay_support *replay() { return nullptr; }
+	// Whether race-disrupting menu options should be hidden.
+	virtual bool in_active_race() const { return false; }
+	virtual bool in_attract_mode() const { return false; }
 	// Restore a game-owned in-memory snapshot to restart the active race, if supported.
 	virtual bool supports_quick_restart_race() const { return false; }
 	virtual bool quick_restart_race() { return false; }

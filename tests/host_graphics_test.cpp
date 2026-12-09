@@ -1,8 +1,10 @@
 #include <SDL3/SDL.h>
 #include <cassert>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 static int colour_delta = 0;
 static int changed_pixels = 0;
@@ -27,8 +29,10 @@ static SDL_Surface *read_pixels(SDL_Renderer *renderer, const SDL_Rect *rect)
 #undef SDL_RenderReadPixels
 #include "../src/host/cabinet_display.h"
 #include "../src/host/menu.h"
+#include "../src/host/png.h"
 #include "../src/host/crt_colours.h"
 #include <RmlUi/Core.h>
+#include <filesystem>
 
 static void crt_checks(SDL_Renderer *renderer)
 {
@@ -400,10 +404,144 @@ static void menu_checks(SDL_Window *window, SDL_Renderer *renderer)
 	assert(!overlay->IsVisible() && notice->GetNumChildren() == 0);
 }
 
-int main()
+static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
 {
+	game_menu menu;
+	if (!menu.init(window, renderer, "assets")) {
+		fprintf(stderr, "Replay notice test: menu initialization failed\n");
+		return false;
+	}
+	auto *ctx = Rml::GetContext("menu");
+	assert(ctx);
+	auto *overlay = ctx->GetDocument(1);
+	auto *notice = overlay->GetElementById("notice");
+	auto *toast = overlay->GetElementById("toast");
+	assert(notice && toast);
+	assert(menu.set_notice("Paused", false, game_menu::notice_style::notification));
+	menu.render();
+	assert(notice->IsVisible() && notice->IsClassSet("notification"));
+	assert(notice->GetFirstChild()->GetInnerRML() == "Paused");
+	menu.open({"Settings", "", {}});
+	menu.render();
+	assert(!notice->IsVisible());
+	menu.close();
+	menu.render();
+	assert(notice->IsVisible());
+	assert(menu.set_replay_progress(0, "0.25x", "0:00", "2:01"));
+	menu.render();
+	auto *marker = notice->GetElementById("replay-marker");
+	auto *fill = notice->GetElementById("replay-fill");
+	auto *duration = notice->GetElementById("replay-duration");
+	auto *elapsed = notice->GetElementById("replay-elapsed");
+	assert(marker && fill && duration && elapsed);
+	assert(elapsed->GetInnerRML() == "0:00");
+	assert(notice->IsClassSet("progress") && !notice->IsClassSet("notification"));
+	assert(marker->GetInnerRML() == "0.25x" && duration->GetInnerRML() == "2:01");
+	assert(marker->GetLocalProperty(Rml::PropertyId::Left)->value.Get<float>() == 0);
+	SDL_Delay(4100);
+	menu.render();
+	assert(overlay->IsVisible() && notice->IsVisible());
+	assert(menu.set_replay_progress(0.5, "2x", "1:00", "2:01"));
+	assert(notice->GetElementById("replay-elapsed") == elapsed && elapsed->GetInnerRML() == "1:00");
+	assert(marker->GetInnerRML() == "2x");
+	assert(marker->GetLocalProperty(Rml::PropertyId::Left)->value.Get<float>() == 50);
+	assert(fill->GetLocalProperty(Rml::PropertyId::Width)->value.Get<float>() == 50);
+	menu.toast("Replay seek failed", 0.05);
+	menu.render();
+	assert(!toast->IsClassSet("left"));
+	SDL_Delay(60);
+	menu.render();
+	menu.open({"Settings", "", {}});
+	menu.render();
+	assert(overlay->IsVisible() && notice->IsVisible());
+	assert(menu.set_replay_progress(1, "4x", "1:02:03", "1:02:03"));
+	assert(elapsed->GetInnerRML() == "1:02:03");
+	assert(marker->GetInnerRML() == "4x" && duration->GetInnerRML() == "1:02:03");
+	assert(marker->GetLocalProperty(Rml::PropertyId::Left)->value.Get<float>() == 100);
+	assert(fill->GetLocalProperty(Rml::PropertyId::Width)->value.Get<float>() == 100);
+	assert(!menu.set_replay_progress(-0.1, "1x", "0:00", "2:01"));
+	assert(!menu.set_replay_progress(1.1, "1x", "2:01", "2:01"));
+	menu.close();
+	menu.render();
+	assert(overlay->IsVisible() && notice->IsVisible());
+	assert(menu.set_notice("Paused", false, game_menu::notice_style::notification));
+	assert(notice->IsClassSet("notification") && !notice->IsClassSet("progress"));
+	assert(!notice->GetElementById("replay-marker") && notice->GetFirstChild()->GetInnerRML() == "Paused");
+	assert(menu.set_replay_progress(0, "1x", "0:00", "2:01"));
+	assert(notice->GetElementById("replay-marker") && notice->IsClassSet("progress"));
+	assert(menu.set_notice(""));
+	menu.render();
+	assert(!overlay->IsVisible() && !notice->IsClassSet("progress"));
+	return true;
+}
+
+static bool replay_notice_pictures(SDL_Window *window, SDL_Renderer *renderer, const char *directory)
+{
+	game_menu menu;
+	if (!menu.init(window, renderer, "assets")) {
+		fprintf(stderr, "Replay notice export: menu initialization failed\n");
+		return false;
+	}
+	for (const auto &size : {SDL_Point{496, 384}, SDL_Point{1280, 720}, SDL_Point{2560, 1080}})
+		for (int state = 0; state < 5; ++state) {
+			const bool paused = state == 4;
+			const auto path = std::filesystem::path(directory) /
+				("replay-notice-" + std::to_string(size.x) + "-" + std::to_string(state) + ".png");
+			if (std::filesystem::exists(path) || !SDL_SetWindowSize(window, size.x, size.y) ||
+				!SDL_SetRenderDrawColor(renderer, 40, 40, 40, 255) || !SDL_RenderClear(renderer) ||
+				!(paused ? menu.set_notice("Paused", false, game_menu::notice_style::notification)
+					: menu.set_replay_progress(std::array<double, 4>{0, 0.5, 0.8, 1}[state],
+						std::array<const char *, 4>{"0.25x", "1x", "2x", "4x"}[state],
+						std::array<const char *, 4>{"0:00", "1:00", "1:36", "1:02:03"}[state],
+						state == 3 ? "1:02:03" : "2:01"))) {
+				fprintf(stderr, "Replay notice export: could not prepare %s\n", path.string().c_str());
+				return false;
+			}
+			if (state == 2) menu.open({"Settings", "", {{"Resume", "", {}, {}, [&] { menu.close(); }}}});
+			else menu.close();
+			menu.toast("");
+			menu.render();
+			auto surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>(
+				SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
+			auto rgb = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>(
+				surface ? SDL_ConvertSurface(surface.get(), SDL_PIXELFORMAT_XRGB8888) : nullptr, SDL_DestroySurface);
+			if (!rgb) {
+				fprintf(stderr, "Replay notice export: readback failed: %s\n", SDL_GetError());
+				return false;
+			}
+			std::vector<uint32_t> pixels(size_t(rgb->w) * rgb->h);
+			for (int row = 0; row < rgb->h; ++row)
+				std::memcpy(pixels.data() + size_t(row) * rgb->w,
+					static_cast<const uint8_t *>(rgb->pixels) + row * rgb->pitch, size_t(rgb->w) * sizeof(uint32_t));
+			if (!write_png(path.string().c_str(), pixels.data(), rgb->w, rgb->h)) {
+				fprintf(stderr, "Replay notice export: could not write %s\n", path.string().c_str());
+				return false;
+			}
+		}
+	return true;
+}
+
+int main(int argc, char **argv)
+{
+	const bool notice_test = argc == 2 && !std::strcmp(argv[1], "--replay-notice-test");
+	if (argc > 1 && !notice_test && (argc != 3 || std::strcmp(argv[1], "--replay-notice-pictures"))) {
+		fprintf(stderr, "usage: host_graphics_test [--replay-notice-test | --replay-notice-pictures output-directory]\n");
+		return 2;
+	}
 	SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
 	assert(SDL_Init(SDL_INIT_VIDEO));
+	if (argc == 3 || notice_test) {
+		auto *window = SDL_CreateWindow("Replay notice manual inspection", 1280, 720, SDL_WINDOW_HIDDEN);
+		auto *renderer = window ? SDL_CreateRenderer(window, "software") : nullptr;
+		const bool saved = renderer && (notice_test ? replay_notice_checks(window, renderer)
+			: replay_notice_pictures(window, renderer, argv[2]));
+		if (!renderer) fprintf(stderr, "Replay notice export: %s\n", SDL_GetError());
+		SDL_DestroyRenderer(renderer);
+		SDL_DestroyWindow(window);
+		SDL_Quit();
+		if (saved && notice_test) puts("Replay progress: marker/speed/duration updates, persistence, menu visibility and transient-toast coexistence passed");
+		return saved ? 0 : 1;
+	}
 	split_screen_checks();
 	auto *window = SDL_CreateWindow("Graphics regression tests", 1280, 720, SDL_WINDOW_HIDDEN);
 	assert(window);

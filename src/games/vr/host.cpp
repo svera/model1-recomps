@@ -1,14 +1,17 @@
 // Virtua Racing in the desktop host (src/host/game_host.h): its set and controls; the rest is the
 // shared host's.
 #include "../../host/game_host.h"
+#include "../../host/race_replay.h"
 #include "controls.h"
 #include "gameplay.h"
 #include "link.h"
 #include "romset.h"
+#include "replay.h"
 #include "../../machine/linked_pair.h"
 #include <optional>
 #include <charconv>
 #include <cstdlib>
+#include <new>
 
 namespace game::vr {
 namespace {
@@ -50,9 +53,28 @@ private:
 	std::array<model1 *, 5> machines{};
 };
 
-class host final : public game_host
+class host final : public game_host, public replay_support
 {
 public:
+	replay_support *replay() override { return this; }
+	bool replay_enabled() const override { return ctx && ctx->race_replay_enabled; }
+	bool instant_replay_available() const override { return ctx && ctx->machine.work_ram()[0x1138] == 0x14; }
+	bool in_active_race() const override
+	{
+		if (!ctx) return false;
+		const auto phase = ctx->machine.work_ram()[0x1138];
+		return phase >= 0x12 && phase <= 0x14;
+	}
+	bool in_attract_mode() const override { return ctx && game::vr::in_attract_mode(ctx->machine); }
+	bool replay_available() const override
+	{
+		const auto recording = race_recording(!instant_replay_available());
+		return recording && !recording->frames.empty();
+	}
+	std::unique_ptr<replay_session> create_replay_session(model1 &machine) override
+	{
+		return game::vr::make_replay_session(machine, *this);
+	}
 	const romset::definition &romset() const override { return ROMSET; }
 	const control_profile &controls() const override { return CONTROLS; }
 	const local_multiplayer_info *local_multiplayer() const override
@@ -127,15 +149,17 @@ public:
 			if (it->second == "on" || it->second == "off") lod = it->second == "on";
 			else fprintf(stderr, "VR: invalid lod '%s'; expected on or off\n", it->second.c_str());
 		}
+		if (const auto it = settings.find("rival_cars"); it != settings.end()) {
+			if (it->second == "arcade" || it->second == "player") rival_player_model = it->second == "player";
+			else fprintf(stderr, "VR: invalid rival_cars '%s'; expected arcade or player\n", it->second.c_str());
+		}
 		if (const auto it = settings.find("raytracing"); it != settings.end()) {
 			if (it->second == "off" || it->second == "half" || it->second == "full") {
-				raytrace = it->second != "off";
-				if (*raytrace) raytrace_half = it->second == "half";
+				rt_shadows = rt_reflections = it->second != "off";
+				if (*rt_shadows) shadows_half = reflections_half = it->second == "half";
 			} else fprintf(stderr, "VR: invalid raytracing '%s'; expected off, half or full\n", it->second.c_str());
 		} else {
-			std::optional<bool> shadows, reflections;
-			bool shadow_half = false, reflection_half = false;
-			const auto read_legacy = [&](const char *key, std::optional<bool> &value) {
+			const auto read_enabled = [&](const char *key, std::optional<bool> &value) {
 				if (const auto it = settings.find(key); it != settings.end()) {
 					if (it->second == "on" || it->second == "off") value = it->second == "on";
 					else fprintf(stderr, "VR: invalid %s '%s'; expected on or off\n", key, it->second.c_str());
@@ -147,15 +171,10 @@ public:
 					else fprintf(stderr, "VR: invalid %s '%s'; expected half or full\n", key, it->second.c_str());
 				}
 			};
-			read_legacy("raytrace_shadows", shadows);
-			read_legacy("raytrace_reflections", reflections);
-			read_resolution("shadow_resolution", shadow_half);
-			read_resolution("reflection_resolution", reflection_half);
-			if (shadows || reflections) {
-				raytrace = shadows.value_or(false) || reflections.value_or(false);
-				if (*raytrace) raytrace_half = (shadows.value_or(false) && shadow_half) ||
-					(reflections.value_or(false) && reflection_half);
-			}
+			read_enabled("raytrace_shadows", rt_shadows);
+			read_enabled("raytrace_reflections", rt_reflections);
+			read_resolution("shadow_resolution", shadows_half);
+			read_resolution("reflection_resolution", reflections_half);
 		}
 		if (const auto coins = settings.find("arcade_coins"); coins != settings.end()) {
 			int value;
@@ -173,6 +192,7 @@ public:
 		if (ctx) {
 			set_extended_draw_distance(ctx->machine, extended);
 			set_lod(ctx->machine, lod);
+			set_player_model_rivals(ctx->machine, rival_player_model);
 			apply_raytrace(ctx->machine);
 		}
 	}
@@ -180,7 +200,11 @@ public:
 	settings_map shared_display_settings() const override
 	{
 		return {{"draw_distance", extended ? "extended" : "arcade"}, {"lod", lod ? "on" : "off"},
-			{"raytracing", !raytrace.value_or(false) ? "off" : raytrace_half ? "half" : "full"},
+			{"rival_cars", rival_player_model ? "player" : "arcade"},
+			{"raytrace_shadows", rt_shadows.value_or(false) ? "on" : "off"},
+			{"shadow_resolution", shadows_half ? "half" : "full"},
+			{"raytrace_reflections", rt_reflections.value_or(false) ? "on" : "off"},
+			{"reflection_resolution", reflections_half ? "half" : "full"},
 			{"motion_blur", motion_blur == 1 ? "low" : motion_blur == 2 ? "medium" : "off"}};
 	}
 
@@ -189,7 +213,11 @@ public:
 		fprintf(f, "draw_distance = %s\n", extended ? "extended" : "arcade");
 		fprintf(f, "lod = %s\n", lod ? "on" : "off");
 		fprintf(f, "motion_blur = %s\n", motion_blur == 1 ? "low" : motion_blur == 2 ? "medium" : "off");
-		fprintf(f, "raytracing = %s\n", !raytrace.value_or(false) ? "off" : raytrace_half ? "half" : "full");
+		fprintf(f, "rival_cars = %s\n", rival_player_model ? "player" : "arcade");
+		fprintf(f, "raytrace_shadows = %s\n", rt_shadows.value_or(false) ? "on" : "off");
+		fprintf(f, "shadow_resolution = %s\n", shadows_half ? "half" : "full");
+		fprintf(f, "raytrace_reflections = %s\n", rt_reflections.value_or(false) ? "on" : "off");
+		fprintf(f, "reflection_resolution = %s\n", reflections_half ? "half" : "full");
 		if (arcade_coin >= 0) fprintf(f, "arcade_coins = %d\n", arcade_coin);
 	}
 
@@ -204,7 +232,9 @@ public:
 		}
 		set_extended_draw_distance(context.machine, extended);
 		set_lod(context.machine, lod);
-		if (!raytrace) raytrace = context.machine.rt_shadows_enabled() || context.machine.rt_reflections_enabled();
+		set_player_model_rivals(context.machine, rival_player_model);
+		if (!rt_shadows) rt_shadows = context.machine.rt_shadows_enabled();
+		if (!rt_reflections) rt_reflections = context.machine.rt_reflections_enabled();
 		apply_raytrace(context.machine);
 	}
 
@@ -224,10 +254,24 @@ public:
 				set_lod(ctx->machine, lod);
 				ctx->settings_changed();
 			} },
-			{ "Ray tracing", "Experimental shadows, reflections and local lighting. Half traces fewer rays with less detail. Uses the GPU when supported; the CPU fallback can be very slow.",
-			[this] { return raytrace_quality(raytrace, raytrace_half); },
+			{ "Rival cars", "Arcade uses the arcade's simpler rival car models. Player maps each rival's paint onto the player car's more detailed models by matching nearby body surfaces. Colour boundaries may differ. Player can lower performance.",
+			[this] { return rival_player_model ? "Player" : "Arcade"; },
 			[this](int d) {
-				change_raytrace_quality(raytrace, raytrace_half, d);
+				rival_player_model = (int(rival_player_model) + d + 2) % 2;
+				set_player_model_rivals(ctx->machine, rival_player_model);
+				ctx->settings_changed();
+			} },
+			{ "Ray-traced shadows", "Experimental hard shadows. Half traces fewer rays with less detail. Uses the GPU when supported; the CPU fallback can be very slow. Tunnel lighting also requires ray-traced reflections.",
+			[this] { return raytrace_quality(rt_shadows, shadows_half); },
+			[this](int d) {
+				change_raytrace_quality(rt_shadows, shadows_half, d);
+				apply_raytrace(ctx->machine);
+				ctx->settings_changed();
+			} },
+			{ "Ray-traced reflections", "Experimental water and car-paint reflections. Half traces fewer rays with less detail. Tunnel lighting also requires ray-traced shadows. Uses the GPU when supported; the CPU fallback can be very slow.",
+			[this] { return raytrace_quality(rt_reflections, reflections_half); },
+			[this](int d) {
+				change_raytrace_quality(rt_reflections, reflections_half, d);
 				apply_raytrace(ctx->machine);
 				ctx->settings_changed();
 			} },
@@ -388,6 +432,7 @@ public:
 
 	void after_frame() override
 	{
+		finish_recorded_frame();
 		// 0x13 is a brief transition between the grid countdown and racing.
 		const uint8_t phase = ctx ? ctx->machine.work_ram()[0x1138] : 0;
 		if (!ctx || ctx->link_player != 0 || phase < 0x12 || phase > 0x14) {
@@ -423,12 +468,15 @@ public:
 		if (phase < 0x12 || phase > 0x14) return false;
 		auto state = std::dynamic_pointer_cast<gameplay_state>(ctx->machine.game_state());
 		if (!state || !ctx->machine.load_simulation_state(*race_snapshot)) return false;
+		clear_recording();
 		const bool current_extended = state->extended_draw_distance;
 		const bool current_lod = state->lod;
+		const bool current_rivals = state->player_model_rivals;
 		const bool current_standalone_color = state->standalone_car_color;
 		*state = *race_gameplay;
 		state->extended_draw_distance = current_extended;
 		state->lod = current_lod;
+		state->player_model_rivals = current_rivals;
 		state->standalone_car_color = current_standalone_color;
 		menu_wheel = {};
 		steering_frame.reset();
@@ -441,11 +489,12 @@ public:
 
 	bool can_join_local_cabinet() const override
 	{
-		return in_attract_mode(ctx->machine) || in_course_selection(ctx->machine);
+		return game::vr::in_attract_mode(ctx->machine) || in_course_selection(ctx->machine);
 	}
 
 	bool booted() override
 	{
+		clear_recording();
 		race_snapshot.reset();
 		race_gameplay.reset();
 		menu_wheel = {};
@@ -481,6 +530,158 @@ public:
 	}
 
 private:
+	void clear_recording()
+	{
+		recorder.reset();
+		recording_complete = false;
+		recording_failed = false;
+		recording_frozen = false;
+		recording_error.clear();
+		recording_phase = 0xff;
+	}
+
+	void fail_recording(std::string error)
+	{
+		recorder.reset();
+		recording_complete = false;
+		recording_failed = true;
+		recording_error = std::move(error);
+		fprintf(stderr, "VR replay: %s\n", recording_error.c_str());
+	}
+
+	std::function<bool(model1 &)> capture_replay_checkpoint()
+	{
+		auto state = std::dynamic_pointer_cast<gameplay_state>(ctx->machine.game_state());
+		auto snapshot = std::make_shared<model1::simulation_state>();
+		if (!state || !ctx->machine.save_simulation_state(*snapshot, true)) return {};
+		auto gameplay = std::make_shared<gameplay_state>(*state);
+		return [snapshot, gameplay](model1 &machine) {
+			auto target = std::dynamic_pointer_cast<gameplay_state>(machine.game_state());
+			if (snapshot->link && !machine.link())
+				machine.enable_link({}, snapshot->link_external_clock);
+			if (!target || !machine.load_simulation_state(*snapshot, true)) return false;
+			*target = *gameplay;
+			return true;
+		};
+	}
+
+	void begin_race_record_frame() override
+	{
+		if (!ctx || !ctx->race_replay_enabled) return;
+		const uint8_t phase = ctx->machine.work_ram()[0x1138];
+		const bool race_start = phase == 0x12 && recording_phase != 0x12;
+		recording_phase = phase;
+		if (race_start && (!recorder || recording_complete || recording_failed || recording_frozen)) {
+			clear_recording();
+			recording_phase = phase;
+		}
+		if (phase == 0x12 && !recorder && !recording_failed) {
+			// Phase 12 begins before the first race display list has been submitted.
+			if (!ctx->machine.replay_scene_ready()) return;
+			try {
+				std::function<bool(model1 &)> restore;
+				if (ctx->race_replay_verify_simulation) {
+					restore = capture_replay_checkpoint();
+					if (!restore) {
+						fail_recording("Could not capture the race replay checkpoint.");
+						return;
+					}
+				}
+				recorder = std::make_unique<race_replay::race_recorder>(
+					ctx->machine, race_replay::race_recording::MAX_BYTES,
+					ctx->race_replay_verify_simulation ? race_replay::recording_mode::scenes_and_simulation :
+						race_replay::recording_mode::scenes);
+				recording_error = recorder->start();
+				if (recording_error.empty() && restore) recorder->set_restore(std::move(restore));
+			} catch (const std::bad_alloc &) {
+				fail_recording("Could not allocate the race replay recording.");
+				return;
+			}
+			if (!recording_error.empty()) {
+				fail_recording(std::move(recording_error));
+				return;
+			}
+		}
+		if (!recorder || recording_complete || recording_failed || recording_frozen) return;
+		recording_error = recorder->begin_frame();
+		if (!recording_error.empty()) {
+			fail_recording(std::move(recording_error));
+		}
+	}
+
+	void finish_recorded_frame()
+	{
+		if (!recorder || recording_failed || recording_frozen) return;
+		if (recording_complete) {
+			if (ctx->machine.work_ram()[0x1138] == 0x12 && recording_phase != 0x12)
+				clear_recording();
+			return;
+		}
+		if (ctx->machine.recorded_scene_has_model(0x100ede)) {
+			recording_error = recorder->stop_before_frame();
+			if (!recording_error.empty()) {
+				fail_recording(std::move(recording_error));
+				return;
+			}
+			recording_complete = true;
+			return;
+		}
+		recording_error = recorder->end_frame();
+		if (!recording_error.empty()) {
+			fail_recording(std::move(recording_error));
+			return;
+		}
+		if (recorder->checkpoint_due()) {
+			try {
+				auto restore = capture_replay_checkpoint();
+				if (!restore) {
+					fail_recording("Could not capture the race replay checkpoint.");
+					return;
+				}
+				recorder->add_checkpoint(std::move(restore));
+			} catch (const std::bad_alloc &) {
+				fail_recording("Could not allocate the race replay checkpoint.");
+				return;
+			}
+		}
+		const uint8_t phase = ctx->machine.work_ram()[0x1138];
+		if (phase == 0x03 || phase == 0x07 || phase == 0x10) {
+			clear_recording();
+		}
+	}
+
+	std::shared_ptr<const race_replay::race_recording> race_recording(bool completed) const override
+	{
+		if (!recorder || recording_failed || (completed && !recording_complete) ||
+			(!completed && recording_complete) || recorder->data().frames.empty()) return {};
+		return recorder->share();
+	}
+
+	void freeze_race_recording() override
+	{
+		if (!recorder || recording_complete || recording_failed || recording_frozen) return;
+		recorder->stop();
+		recording_frozen = true;
+	}
+
+	void resume_race_recording() override
+	{
+		if (!recording_frozen || !recorder || recording_failed || recording_complete) return;
+		recording_error = recorder->resume();
+		if (!recording_error.empty()) {
+			fail_recording(std::move(recording_error));
+			return;
+		}
+		recording_frozen = false;
+	}
+
+	bool restore_race_recording(model1 &machine) const override
+	{
+		return recorder && recorder->data().restore && recorder->data().restore(machine);
+	}
+
+	const std::string &race_recording_error() const override { return recording_error; }
+
 	menu_steering menu_wheel;
 	std::optional<uint64_t> steering_frame;
 	bool apply_settings()
@@ -514,19 +715,19 @@ private:
 
 	void apply_raytrace(model1 &machine) const
 	{
-		if (!raytrace) return;
-		machine.set_raytrace_shadows_half(raytrace_half);
-		machine.set_raytrace_reflections_half(raytrace_half);
-		machine.set_raytrace_shadows(*raytrace);
-		machine.set_raytrace_reflections(*raytrace);
+		machine.set_raytrace_shadows_half(shadows_half);
+		machine.set_raytrace_reflections_half(reflections_half);
+		if (rt_shadows) machine.set_raytrace_shadows(*rt_shadows);
+		if (rt_reflections) machine.set_raytrace_reflections(*rt_reflections);
 	}
 
 	host_context *ctx = nullptr;
 	bool extended = true;
 	bool lod = false;
 	int motion_blur = 0;
-	std::optional<bool> raytrace;
-	bool raytrace_half = false;
+	bool rival_player_model = false;
+	std::optional<bool> rt_shadows, rt_reflections;
+	bool shadows_half = false, reflections_half = false;
 	bool default_blue_pending = false;
 	camera_cycle cameras;
 	int arcade_coin = -1;
@@ -536,6 +737,10 @@ private:
 	std::array<int, 4> machine_choices{};
 	std::optional<model1::simulation_state> race_snapshot;
 	std::optional<gameplay_state> race_gameplay;
+	std::unique_ptr<race_replay::race_recorder> recorder;
+	bool recording_complete = false, recording_failed = false, recording_frozen = false;
+	uint8_t recording_phase = 0xff;
+	std::string recording_error;
 };
 
 }

@@ -25,8 +25,8 @@ MUSASHI_OBJ = $(OBJ)/musashi/m68kcpu.o $(OBJ)/musashi/m68kops.o $(OBJ)/musashi/m
 # the player's MAME set read at launch: the shared loader (each host adds its game's tables)
 ROMSET = src/machine/model1_romset.cpp
 # the games: each folder in src/games registers itself (src/games/<name>/game.cpp), so every binary
-# has them all; only a host's own part (host.cpp) and its ROM table (romset.cpp) are one game's
-GAMES_SRC = src/games/game.cpp $(filter-out %/host.cpp %/romset.cpp,$(wildcard src/games/*/*.cpp))
+# has them all; host parts, ROM tables and VR's replay session are linked only by their host.
+GAMES_SRC = src/games/game.cpp $(filter-out %/host.cpp %/romset.cpp src/games/vr/replay.cpp,$(wildcard src/games/*/*.cpp))
 # the tools' game parts (tools/tool_game.h: tools/games/<name>/tool.cpp), chosen at run time
 TOOL_GAME = tools/tool_game.cpp $(wildcard tools/games/*/tool.cpp)
 MACHINE = src/machine/model1.cpp src/machine/model1_tgp.cpp src/machine/model1_tgp_lle.cpp src/machine/model1_raytrace.cpp src/machine/model1_video.cpp src/machine/model1_sky.cpp src/machine/model1_interp.cpp src/machine/model1_gpu.cpp src/machine/model1_edge_aa.cpp src/machine/model1io.cpp src/machine/model1io2.cpp $(GAMES_SRC)
@@ -209,7 +209,7 @@ RML_SRC = $(wildcard third_party/rmlui/Source/Core/*.cpp third_party/rmlui/Sourc
 ANDROID_GAME ?= vr
 .PHONY: android-sources
 android-sources:
-	@printf '%s\n' src/host/main.cpp src/host/menu.cpp src/games/$(ANDROID_GAME)/host.cpp $(ROMSET) \
+	@printf '%s\n' src/host/main.cpp src/host/menu.cpp src/games/$(ANDROID_GAME)/host.cpp $($(ANDROID_GAME)_HOST_SRC) $(ROMSET) \
 		src/games/$(ANDROID_GAME)/romset.cpp src/host/stb_image_impl.cpp $(CORE) $(MACHINE) $(SOUND) \
 		$(RT) $(NATIVE) $(RML_SRC) src/rt/rec_table_none.cpp src/rt/coro_arm64.S \
 		src/gpu/gpu3d_sdlgpu.cpp third_party/sljit/sljitLir.c third_party/z80/z80.c \
@@ -395,14 +395,14 @@ $$(BIN)/$(1): $$(BIN)/$(1)-native
 	# Replace the inode so macOS does not reuse a cached signature from the previous executable.
 	cp $$< $$@.tmp && mv -f $$@.tmp $$@
 else
-$$(BIN)/$(1): $$(call objs,src/host/main.cpp src/host/menu.cpp src/games/$(1)/host.cpp $$(ROMSET) src/games/$(1)/romset.cpp src/host/stb_image_impl.cpp $$(CORE) $$(MACHINE) $$(SOUND) $$(RT) $$(RML_SRC)) $$(MUSASHI_OBJ) $$(Z80_OBJ) $$(CORO_OBJ) $$(if $$(filter gen,$$($(1)_HOST_REC)),$$(OBJ)/build/gen/$(1)_rec.o,$$(REC_NONE)) $$(GPU3D_OBJ) $$(LAN_OBJ)
+$$(BIN)/$(1): $$(call objs,src/host/main.cpp src/host/menu.cpp src/games/$(1)/host.cpp $$($(1)_HOST_SRC) $$(ROMSET) src/games/$(1)/romset.cpp src/host/stb_image_impl.cpp $$(CORE) $$(MACHINE) $$(SOUND) $$(RT) $$(RML_SRC)) $$(MUSASHI_OBJ) $$(Z80_OBJ) $$(CORO_OBJ) $$(if $$(filter gen,$$($(1)_HOST_REC)),$$(OBJ)/build/gen/$(1)_rec.o,$$(REC_NONE)) $$(GPU3D_OBJ) $$(LAN_OBJ)
 	@mkdir -p $$(dir $$@)
 	$$(CXX) $$(CXXFLAGS) $$^ -o $$@ $$(LDLIBS) $$(SDL_LIBS) $$(FT_LIBS) $$(GPU3D_LIBS) $$(LAN_LIBS)
 endif
 $(1): $$(BIN)/$(1) $$($(1)_LOCAL_REGIONS)
 all: $$(BIN)/$(1)
 
-$$(BIN)/$(1)-native: $$(OBJ)/src/host/main_native.o $$(call objs,src/host/menu.cpp src/games/$(1)/host.cpp $$(ROMSET) src/games/$(1)/romset.cpp src/host/stb_image_impl.cpp $$(CORE) $$(MACHINE) $$(SOUND) $$(RT) $$(NATIVE) $$(RML_SRC)) $$(REC_NONE) $$(SLJIT_OBJ) $$(MUSASHI_OBJ) $$(Z80_OBJ) $$(CORO_OBJ) $$(GPU3D_OBJ) $$(LAN_OBJ)
+$$(BIN)/$(1)-native: $$(OBJ)/src/host/main_native.o $$(call objs,src/host/menu.cpp src/games/$(1)/host.cpp $$($(1)_HOST_SRC) $$(ROMSET) src/games/$(1)/romset.cpp src/host/stb_image_impl.cpp $$(CORE) $$(MACHINE) $$(SOUND) $$(RT) $$(NATIVE) $$(RML_SRC)) $$(REC_NONE) $$(SLJIT_OBJ) $$(MUSASHI_OBJ) $$(Z80_OBJ) $$(CORO_OBJ) $$(GPU3D_OBJ) $$(LAN_OBJ)
 	@mkdir -p $$(dir $$@)
 	$$(CXX) $$(CXXFLAGS) $$^ -o $$@ $$(LDLIBS) $$(SDL_LIBS) $$(FT_LIBS) $$(GPU3D_LIBS) $$(LAN_LIBS)
 $(1)-native: $$(BIN)/$(1)-native $$($(1)_LOCAL_REGIONS)

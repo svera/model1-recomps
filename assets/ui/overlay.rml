@@ -21,13 +21,13 @@
 			font-effect: outline(3dp #0b1430);
 		}
 		/* a notice that comes and goes, at the bottom right (out of the menu's way and the HUD's) */
-		#toast {
+		#toast, #notice.notification {
 			position: absolute;
 			right: 24dp;
 			bottom: 40dp;
 			max-width: 560dp;
 		}
-		#toast span {
+		#toast span, #notice.notification span {
 			display: block;
 			padding: 8dp 20dp;
 			font-size: 22dp;
@@ -36,6 +36,8 @@
 			text-align: right;
 			color: #0b1430;
 			decorator: horizontal-gradient(#ffd23f #ff8f1f);
+			background-color: transparent;
+			border-top: 0dp;
 		}
 		#notice {
 			position: absolute;
@@ -53,7 +55,69 @@
 			background-color: #0b1430e6;
 			border-top: 2dp #ffd23f;
 		}
+		#notice.notification, #toast.left {
+			left: 24dp;
+			right: auto;
+			width: auto;
+			text-align: left;
+		}
+		#notice.notification span, #toast.left span {
+			text-align: left;
+		}
+		#notice.progress {
+			left: 24dp;
+			right: 24dp;
+			width: auto;
+			bottom: 2dp;
+			height: 26dp;
+			font-size: 24dp;
+			font-weight: 600;
+			color: #ffd23f;
+		}
+		#replay-track {
+			position: absolute;
+			left: 120dp;
+			right: 120dp;
+			top: 11dp;
+			height: 4dp;
+			background-color: #0b1430cc;
+		}
+		#replay-fill {
+			position: absolute;
+			left: 0dp;
+			top: 0dp;
+			height: 4dp;
+			decorator: horizontal-gradient(#ffd23f #ff8f1f);
+		}
+		#replay-marker {
+			position: absolute;
+			top: -11dp;
+			margin-left: -32dp;
+			width: 64dp;
+			height: 26dp;
+			line-height: 26dp;
+			text-align: center;
+			color: #0b1430;
+			decorator: horizontal-gradient(#ffd23f #ff8f1f);
+		}
+		#replay-elapsed, #replay-duration {
+			position: absolute;
+			width: 80dp;
+			height: 26dp;
+			line-height: 26dp;
+			font-effect: outline(1dp #0b1430);
+		}
+		#replay-elapsed {
+			left: 0dp;
+			text-align: right;
+		}
+		#replay-duration {
+			right: 0dp;
+			text-align: left;
+		}
 	</style>
 </head>
-<body><div id="fps"></div><div id="toast"></div><div id="notice"></div></body>
+<body>
+	<div id="fps"></div><div id="toast"></div><div id="notice"></div>
+</body>
 </rml>

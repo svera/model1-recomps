@@ -712,6 +712,27 @@ bool motion_depth(uint index, float2 pixel, out float depth)
 	return false;
 }
 
+bool motion_uncovered(int2 pixel)
+{
+	if (any(pixel < 0) || pixel.x >= int(width) || pixel.y >= int(height)) return false;
+	return !LD(owners, uint(pixel.y) * width + uint(pixel.x));
+}
+
+float motion_edge(uint2 pixel)
+{
+	// Owner IDs are polygon-level, so detect coverage boundaries rather than polygon seams.
+	[unroll] for (int y = -1; y <= 1; y++) {
+		[unroll] for (int x = -1; x <= 1; x++) {
+			if ((x || y) && motion_uncovered(int2(pixel) + int2(x, y))) return 1.0f;
+		}
+	}
+	if (motion_uncovered(int2(pixel) + int2(-2, 0)) ||
+		motion_uncovered(int2(pixel) + int2(2, 0)) ||
+		motion_uncovered(int2(pixel) + int2(0, -2)) ||
+		motion_uncovered(int2(pixel) + int2(0, 2))) return 0.35f;
+	return 0;
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 g : SV_DispatchThreadID)
 {
@@ -719,11 +740,14 @@ void main(uint3 g : SV_DispatchThreadID)
 	const uint at = g.y * width + g.x;
 	const float4 original = asfloat(colours.Load4(at * 16u));
 	const float2 pixel = float2(g.xy) + 0.5f;
+	const uint owner = LD(owners, at);
 	float depth;
-	if (original.a != 0 || !motion_depth(LD(owners, at), pixel, depth)) {
+	if (original.a != 0 || !motion_depth(owner, pixel, depth)) {
 		target[g.xy] = original;
 		return;
 	}
+	const float edge = motion_edge(g.xy);
+	if (edge == 0) { target[g.xy] = original; return; }
 	float2 velocity = (focus - pixel) * strength;
 	const float distance = length(velocity);
 	if (!isfinite(distance)) { target[g.xy] = original; return; }
@@ -731,6 +755,7 @@ void main(uint3 g : SV_DispatchThreadID)
 	// Apply after clamping so saturation cannot flatten the centre-to-edge gradient.
 	velocity *= smoothstep(0.1f, 0.9f, length(2.0f * (pixel - focus) / float2(width, height)));
 	velocity *= lerp(1.0f, 0.2f, smoothstep(64.0f, 512.0f, depth));
+	velocity *= edge;
 	if (length(velocity) < 0.5f) { target[g.xy] = original; return; }
 	float4 sum = original;
 	float count = 1;

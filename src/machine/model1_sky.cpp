@@ -101,6 +101,8 @@ bool model1::load_sky(const std::string &name, std::vector<uint32_t> px, int w, 
 	if (w <= 0 || h <= 0 || px.size() < size_t(w) * h) return false;
 	for (sky_art &a : m_skies)
 		if (a.name == name) {
+			if (m_sky_job.valid() && m_sky_job_for == &a) (void)m_sky_job.get();
+			if (m_sky_scaled_for == &a) m_sky_scaled_for = nullptr;
 			a.px = std::move(px);
 			a.w = w;
 			a.h = h;
@@ -122,9 +124,9 @@ bool model1::prepare_sky(sky_art &a)
 	for (uint32_t code : a.codes)                    // the tiles' pictures (a stage loads them over frames)
 		for (int i = 0; i < 16; i++) sig = (sig ^ m_tiles.char_r(code * 16 + i)) * 1099511628211ull;
 	if (sig == a.pen_sig && !a.px.empty()) return true;
-	if (m_redrawing) return false;                   // drawing a shown picture again: as it was, settling or not
+	if (m_redrawing && !m_replay_camera_active) return false; // live redraws retain the shown sky
 	if (sig != a.pending_sig) { a.pending_sig = sig; a.pending_count = 0; }
-	if (++a.pending_count < 6) return false;
+	if (++a.pending_count < 6 && !m_replay_camera_active) return false;
 	const uint64_t t0 = trace_ns();
 	a.w = 2048;
 	a.h = a.rows * 8;
@@ -351,7 +353,7 @@ void model1::scale_sky_px(const sky_art &a, int s, bool smooth, std::vector<uint
 void model1::scale_sky(const sky_art &a)
 {
 	m_sky_edges_art = nullptr;                      // the edge colours are worked out again
-	scale_sky_px(a, m_scale, m_sky_smooth, m_sky_scaled, [](int n, const std::function<void(int, int)> &f) { parallel_rows(n, f); });
+	scale_sky_px(a, m_scale, sky_filter(), m_sky_scaled, [](int n, const std::function<void(int, int)> &f) { parallel_rows(n, f); });
 	m_sky_scaled_for = &a;
 	m_sky_scaled_s = m_scale;
 	m_sky_gen = ++m_sky_gen_next;
@@ -368,17 +370,17 @@ bool model1::sky_ready(const sky_art &a)
 	if (m_sky_scaled_for == &a && m_sky_scaled_s == m_scale) return true;
 	const uint64_t version = a.original ? a.pen_sig : 0;
 	const bool same_job = m_sky_job.valid() && m_sky_job_for == &a && m_sky_job_s == m_scale &&
-						  m_sky_job_smooth == m_sky_smooth && m_sky_job_version == version;
+						  m_sky_job_smooth == sky_filter() && m_sky_job_version == version;
 	if (!same_job) {
 		if (m_sky_job.valid()) m_sky_job.wait();      // (an old one's, no longer wanted)
-		m_sky_job_for = &a; m_sky_job_s = m_scale; m_sky_job_smooth = m_sky_smooth; m_sky_job_version = version;
+		m_sky_job_for = &a; m_sky_job_s = m_scale; m_sky_job_smooth = sky_filter(); m_sky_job_version = version;
 		m_sky_job_frame = m_frame;
 		m_sky_job_gen = ++m_sky_gen_next;
 		if (getenv("M1_DBG_SKY")) fprintf(stderr, "DBG sky job frame %llu art %p s %d smooth %d version %llx\n", (unsigned long long)m_frame, (const void *)&a, m_scale, int(m_sky_smooth), (unsigned long long)version);
 		auto art = std::make_shared<sky_art>();
 		art->px = a.px; art->w = a.w; art->h = a.h; art->rows = a.rows; art->original = a.original;
 		const int s = m_scale;
-		const bool smooth = m_sky_smooth;
+		const bool smooth = sky_filter();
 		std::vector<uint32_t> *out = &m_sky_job_px;
 		m_sky_job = std::async(std::launch::async, [art, s, smooth, out] {
 			const uint64_t t0 = trace_ns();
@@ -395,7 +397,7 @@ bool model1::sky_ready(const sky_art &a)
 	}
 	// the game stopped (paused or in the menu, a new scale or shape chosen): no frames run to wait
 	// out, so it's taken as soon as it's done (else the sky stayed black until play went on)
-	if (!m_stopped && m_frame < m_sky_job_frame + SKY_LEAD) return false;
+	if (!m_stopped && !m_replay_camera_active && m_frame < m_sky_job_frame + SKY_LEAD) return false;
 	m_work.sky_scale_ns += m_sky_job.get();
 	m_work.sky_scale++;
 	m_sky_scaled.swap(m_sky_job_px);
@@ -442,7 +444,8 @@ void model1::draw_sky(bitmap_rgb32 &bitmap, float sdx, float sdy)
 	// the picture column at output x 0, and the picture row at output y 0 (smooth motion's shift
 	// in arcade pixels, drawn at full resolution)
 	const int ox = sky_shift_x(sdx, s), oy = sky_shift_y(sdy, s);
-	const int x_off = (((m_sky_base - m_ext) * s + ox) % W + W) % W;
+	const bool stretch = sky_stretched();
+	const int x_off = (((m_sky_base - (stretch ? 0 : m_ext)) * s + ox) % W + W) % W;
 	static const bool log = getenv("M1_LOG_SKY") != nullptr;
 	if (log && !m_redrawing) {
 		const sky_sample &cs = m_sky_hist[(m_frame - 1) % SKY_HIST];
@@ -466,7 +469,13 @@ void model1::draw_sky(bitmap_rgb32 &bitmap, float sdx, float sdy)
 		m_sky_bottom_colour = commonest(H - 1);
 		m_sky_edges_for = &m_sky_scaled; m_sky_edges_s = s; m_sky_edges_art = &a;
 	}
-	if (m_parts) { parts_sky(a, x_off, y_base, oy); return; }   // the GPU copies the rows
+	if (m_parts) { parts_sky(a, x_off, y_base, oy, stretch); return; }   // the GPU copies the rows
+	if (stretch) {
+		// the 4:3 picture's columns across the width, as the tile layer is stretched in play
+		m_col_src.resize(out_w);
+		for (int X = 0; X < out_w; X++)
+			m_col_src[X] = (x_off + int((X + 0.5f) * SCREEN_W * s / out_w)) % W;
+	}
 	parallel_rows(SCREEN_H * s, [&](int Y0, int Y1) {
 		for (int Yo = Y0; Yo < Y1; Yo++) {
 			const int ly = std::clamp(int(std::floor(double(Yo + oy) / s)), 0, SCREEN_H - 1);
@@ -478,6 +487,10 @@ void model1::draw_sky(bitmap_rgb32 &bitmap, float sdx, float sdy)
 				continue;
 			}
 			const uint32_t *src = &m_sky_scaled[size_t(Y) * W];
+			if (stretch) {
+				for (int X = 0; X < out_w; X++) d[X] = src[m_col_src[X]];
+				continue;
+			}
 			for (int X = 0, x = x_off; X < out_w;) {
 				const int n = std::min(out_w - X, W - x);
 				memcpy(d + X, src + x, size_t(n) * 4);

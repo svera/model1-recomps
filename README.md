@@ -3,7 +3,8 @@
 <p align="center"><b>SEGA classic arcade games on your computer or Android device, with sharper graphics,
 widescreen support, and smooth motion at up to 120 FPS.</b></p>
 
-This project forks Mr. Finster's superb [Virtua Fighter recomp](https://github.com/mr-finster/vf1-recomp), refactoring it to support the rest of Sega's Model 1 arcade hardware games library as native runtimes for multiple systems: *Virtua Racing*, *Star Wars Arcade* and *Wing War*.
+Play *Virtua Racing*, *Star Wars Arcade* and *Wing War* on modern systems.
+Based on Mr. Finster's [Virtua Fighter recomp](https://github.com/mr-finster/vf1-recomp).
 
 <p align="center">
   <a href="https://github.com/svera/model1-recomps/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/svera/model1-recomps?include_prereleases&amp;label=release"></a>
@@ -23,24 +24,15 @@ This project forks Mr. Finster's superb [Virtua Fighter recomp](https://github.c
 Every game includes:
 
 - Sharper graphics, with widescreen and ultrawide views (up to 32:9) that don't stretch the HUD.
-- **Display:** **Picture** has screen shape, frame rate, fullscreen and free camera; **Quality**
-  has render scale, antialiasing, LOD and draw distance; **Screen filter
-  and colours** has screen filters, CRT colours, brightness and gamma.
-- **Display > Screen filter and colours > CRT colours / Brightness / Gamma:** adjust the picture's colours and tones without changing the menus. These require SDL's GPU renderer (Metal on macOS, Vulkan or Direct3D 12 elsewhere); unsupported renderers show “not with this renderer”. Defaults leave the original picture unchanged.
-- **Display > Quality > LOD:** Off (default) keeps the most detailed models at every distance; On restores
-  the arcade's simpler distant models.
-- **Display > Quality > Draw distance:** Full (default) draws beyond the arcade's original limits; Arcade
-  restores the original draw distance and pop-in.
-- **Display > Picture > Frame rate:** 30 FPS shows the arcade's original motion; 60 and 120 FPS use
-  interpolation for smoother motion. The choice applies immediately and is saved as `fps` in
-  each game's `settings.ini` (default: 120). Game logic and audio timing are unchanged; screen
-  refresh rate and system performance limit the visible frame rate.
+- **Display:** adjust screen shape, frame rate, fullscreen, graphics quality and screen filters.
+- **Screen filter and colours:** CRT colours, brightness and gamma where supported.
+- **Quality:** choose detailed models and full draw distance, or the original arcade appearance.
+- **Frame rate:** choose 30, 60 or 120 FPS, depending on your screen and system performance.
 - Free camera: press **F4**, **View/Back + R3** on a controller, or choose
   **Display > Picture > Free camera**.
   Use **W/A/S/D** to move,
   **Q/E** to move vertically, the **arrow keys** to look, and **R** to reset; hold **Shift**
-  to move faster. Game controls are disabled while it's active. Tile-based text, HUD and
-  foreground 3D overlays.
+  to move faster. Game controls are disabled while it's active.
 - Keyboard and gamepad support, with customizable controls.
 - **Game > Play style:** PC starts without coins; Arcade uses the cabinet's coin settings.
 - **Sound:** adjust the audio levels.
@@ -50,6 +42,7 @@ Every game includes:
 Open the menu with **Esc**, **View / Select**, or the Android **Menu** touch button.
 Higher graphics settings need a faster system;
 if play feels slow, lower the render scale or frame rate.
+During a VR race, game and multiplayer settings are available after the race.
 
 Each game's section below lists what is specific to that game.
 
@@ -74,9 +67,10 @@ Each game's section below lists what is specific to that game.
 ### Features
 
 - All three courses, four camera views, and the original arcade racing.
-- Local split-screen multiplayer: a second controller can press Start to join; disconnecting it returns to solo play.
+- Local split-screen for up to four players, with controllers joining and leaving during play.
 - Experimental LAN rooms for two to four systems: create a room or find and join one without entering IP addresses.
 - Optional original Live Monitor broadcast above the players or in a spectator window.
+- **Race replays:** watch your solo race so far or a completed race, rewind to the beginning, and change cameras or follow other cars. Multiplayer replay does not pause the other players.
 - Saved high scores.
 - Car color, language, and course settings.
 
@@ -128,25 +122,59 @@ the on-screen **Start** button or press **Start** on a controller.
 
 To see or change your actual controller bindings, open **Esc > Controls > Player 1 >
 Pad buttons**.
-External rear views swing around the car so it stays visible; the onboard view turns in place.
-Release the look-back control to return to the selected camera. The keyboard binding can
-be changed in Controls; the right stick's look-back axis is not remappable.
 On Android, hold the on-screen stick down to look back.
 
-Under **Controls > Player 1 > Analog axes > Steering curve**, **Arcade** (formerly
-Linear) keeps the original response. **Standard** (the default) replaces Exponential with a nonlinear
-stick curve, speed-sensitive steering range, and an anti-snap rate limiter.
-It retains full steering range at low speed and progressively reduces it at high
-speed. Keyboard/D-pad steering uses a more strongly smoothed timed accumulator: holding a direction
-ramps toward the speed-limited lock, releasing smoothly returns to center, and
-repeated taps build intermediate steering angles. Reversing direction also ramps
-through center. Arcade retains instant digital steering. Pedals, course selection
-and initials entry are unchanged. Each local player has their own setting; saved Exponential settings
-automatically migrate to Standard. Saved Linear settings remain Arcade.
+### Replays
+
+During a solo race, **P**, **Esc**, **Start** or **View / Select** opens the
+pause menu. Choose **Replay** when a recording is available to view the race at
+the current moment. After a race, choose **Watch replay** from the menu to play
+the completed recording from the beginning.
+Multiplayer replay does not pause the other players and shows their positions
+and car colors.
+
+The solo race stays paused until you exit replay. Playback is silent and pauses
+at the end so you can watch again. During a solo-race replay, **P / Esc / Start /
+View / Select** opens the menu and holds playback; closing the menu returns to
+its previous playback state.
+Choose **Back to replay** to continue watching or **Resume race** to return to
+a paused solo race. The solo race and its replay share Display, Sound and
+Controls settings; replay itself remains silent. Completed and multiplayer
+replays offer **Exit replay**, Display and Controls. Before a recording exists,
+the pause menu does not offer Replay.
+
+| Replay action | Keyboard | Gamepad |
+| --- | --- | --- |
+| Play backward / forward | Left / Right | D-pad Left / Right |
+| Speed (0.25x to 4x) | Down / Up | L / R (LB / RB) |
+| Pause / resume playback | Space / Enter | A (Cross) |
+| Next frame while paused | Right | D-pad Right |
+| Restart from the beginning | Home | Y (Triangle) |
+| Exit completed / multiplayer replay | P | Start |
+| Switch game views / LIVE cameras | L | ZR (RT) |
+| Cycle views in the current group | C (your Camera key) | ZL (LT) |
+| Follow previous / next car | [ / ] | D-pad Up / Down |
+
+LIVE cameras include helicopter and trackside views. To use cockpit views for
+other cars, set **Display > Quality > Rival cars** to **Player**. If a car is
+unavailable at an earlier moment, select your own car to rewind farther.
+
+On Android, the on-screen stick acts as the replay D-pad, **SHIFT+** pauses,
+**VIEW** changes camera, and **Start** opens the menu during a solo-race replay
+or returns to live play in other replays.
 
 ### Game-specific settings
 
-- **Display > Quality > Ray tracing:** experimental hard shadows, water and car-paint reflections, and Medium tunnel lighting. Off by default; Half trades detail for fewer rays, while Full traces at full resolution. Uses the GPU when supported; CPU fallback can be very slow.
+- **Display > Quality > Ray-traced shadows / Ray-traced reflections:** independently
+  control experimental shadows and water and car-paint reflections. Medium tunnel
+  lighting requires both. Off by default; choose Half for better performance or Full
+  for more detail. CPU fallback can be very slow.
+- **Display > Quality > Rival cars:** choose the original Arcade models or more
+  detailed Player models. Player models may reduce performance.
+- **Display > Quality > Background filter:** Smooth softens course backgrounds in
+  live play and replay at render scales above 1x; Off keeps their original pixels.
+- **Controls > Player 1 > Analog axes > Steering curve:** Standard smooths steering
+  for sticks and keyboards; Arcade keeps the original response.
 - **Display > Quality > Motion blur:** experimental Off (default), Low or Medium camera-motion blur.
   Desktop solo races on the SDL GPU renderer only, at 30/60/120 FPS. Cars, sky and HUD stay sharp.
   Bypassed in countdowns, attract, replays, free camera, look-back, LAN, split-screen and Live Monitor;
@@ -176,8 +204,7 @@ If a race is already underway, the join waits until the game returns to
 the demo or course-selection screen, without interrupting Player 1's race.
 If a player's controller disconnects, only that player leaves. The remaining
 players continue the ongoing race with the corresponding split-screen layout.
-The game returns to a single-player view only when one player remains. Original
-race IDs stay fixed until the race ends; the next session uses consecutive IDs.
+The game returns to a single-player view only when one player remains.
 
 With three players and Live Monitor off, Player 1 occupies the top half; Players 2
 and 3 share the bottom half. With Live Monitor enabled, it occupies the top-left
@@ -197,8 +224,7 @@ set. No IP addresses or account are needed.
    **Live Monitor** off.
 2. Wait for the demo or course-selection screen, then open the menu
    (**Esc** on a keyboard) and choose **LAN**.
-   **Your name** starts with a random name and is remembered; select it to change it
-   (up to 10 letters, numbers, spaces, dots or hyphens).
+   Select **Your name** to change your player name.
 3. One player chooses **Create room**. This player is the **host**.
 4. The other players choose **Find rooms**, then select the host's room.
 5. Once everyone is ready, the host chooses **Start linked race**.
@@ -299,10 +325,8 @@ fast-forward, including through attract mode;
 
 ### Game-specific settings
 
-- **Display > Picture > Widescreen cockpit:** On (default) continues the cockpit's canopy struts and side
-  consoles to the edges of a 16:9 or wider screen, following their lines instead of stretching
-  the panel. Off leaves the sides open. Other 2D art, such as the notices and the Rankings,
-  keeps its 4:3 proportions; tiled backgrounds on 4:3 screens continue across the selected shape.
+- **Display > Picture > Widescreen cockpit:** extends the cockpit to the edges of
+  widescreen displays. Turn it off to leave the sides open.
 - **Game:** invert flight Y, and the arcade's difficulty (player, enemy, timer) and attract
   sound settings. Changing one of these restarts the game when the menu closes.
 - **Game > Service menu:** opens the arcade's own test menu. **9** moves and **F2** selects;
@@ -419,9 +443,6 @@ either connection ends the session. LAN cannot be combined with local split-scre
   missiles. CPU opponents are unchanged. Both are off by default and reset when the game restarts.
 - The **Sound** menu also has the arcade's attract-mode sound setting.
 
-Wing War recompiles your ROM's V60 program to native code at startup; use `--interp` to run on the
-Model 1 interpreter instead.
-
 ### Screenshots
 
 | Forest dogfight | Canyon river |
@@ -429,68 +450,14 @@ Model 1 interpreter instead.
 | ![A Yak-141 chasing an Apache over the forest](assets/games/wingwar/screenshots/forest.png) | ![A Yak-141 flying low along a canyon river](assets/games/wingwar/screenshots/canyon.png) |
 
 
-## Shared Model 1 implementation
-
-The shared runtime models the Model 1 board around its main NEC V60 CPU: the Fujitsu MB86233 geometry
-coprocessor (TGP), polygon rasterizer, System 24 tile layers, sound board, and I/O board. The V60 interpreter,
-TGP core, and much of the machine implementation are based on MAME. The SDL 3 host supplies the window, input,
-audio, saves, and menus.
-
-The CPU renderer reproduces the arcade's 1x picture. Optional higher render scales, antialiasing, and GPU rendering
-are host-side features. On supported systems, the GPU renderer is checked against the CPU renderer and falls back
-to the CPU if it detects a difference or error.
-
-The recompiler translates the V60 program at startup using an address-only function map and SLJIT. It reads the
-game program from the user's ROM set; ROM bytes are not shipped. The developer-only ahead-of-time path emits C++
-from analyzed V60 functions and keeps ROM-derived output under `build/`.
-
-## Build and test
-
-Development requires a C++20 compiler, zlib, SDL 3, and FreeType. On macOS, install the latter dependencies with
-`brew install sdl3 freetype`. Games have separate build instructions in their guides.
-Every game has the same make targets, made from its `src/games/<game>/game.mk`: `<game>`, `<game>-native`,
-`<game>-regions`, `<game>-coverage`, `<game>-static`, `<game>-lockstep`, and `<game>-native-lockstep`.
-
-Release packaging is enabled for Virtua Racing, Star Wars Arcade, and Wing War on macOS, Windows,
-and Linux. Each platform's `package.sh` builds all enabled games by default.
-
-Useful shared checks:
-
-```sh
-make test-model1io-adc
-make test-host-gamepads
-make test-host-fullscreen
-make test-host-graphics
-make test-vr-profile test-vr-gameplay test-vr-tgp-track
-make test-wingwar-profile
-```
-
-`test-host-graphics` needs a working SDL graphics driver (it uses a hidden window).
-
-## Repository layout
-
-| Path | Contents |
-| --- | --- |
-| `src/core` | NEC V60 interpreter and Fujitsu MB86233 (TGP) core |
-| `src/machine` | Shared Model 1 memory map, interrupts, TGP, rasterizer, tile chip, sound and I/O boards |
-| `src/rt` | Recompiler runtime and startup native recompilation |
-| `src/host` | SDL 3 host, input, pacing, and RmlUi menu |
-| `src/games/<game>` | Game profiles, OM tables, scripted play and host, and game-specific behavior |
-| `assets/games/<game>` | Game address map, icon and other artwork |
-| `src/gpu` | Metal and SDL_GPU renderers and shaders |
-| `tools/recomp` | Ahead-of-time V60-to-C++ recompiler |
-| `tools/mac`, `tools/win`, `tools/linux` | Each platform's `package.sh [game ...]`: the downloads, the same for every game |
-| `tools/release` | What the platforms share: game settings (`games.sh`), third-party sources (`deps.sh`), `LICENSES.txt` |
-| `tools/games/<game>/release` | A game's download settings (`game.sh`), READMEs and launcher |
-
 ## Project notes
 
-- [How it was made and validated](docs/HOW-IT-WAS-MADE.md)
+- For technical details and development information, see [How it was made](docs/HOW-IT-WAS-MADE.md).
 
 ## Credits and licence
 
 The project incorporates work from MAME, Musashi, ymfm, SLJIT, the Z80 core, RmlUi, GLM, stb_image, SDL 3,
-FreeType, and [arcade-lan](https://github.com/cheviman/arcade-lan). `tools/release/licenses.sh` gathers the third-party notices for distribution packages.
+FreeType, and [arcade-lan](https://github.com/cheviman/arcade-lan).
 
 The project's own code is MIT-licensed: see [LICENSE](LICENSE). Third-party components retain their respective
 licences. This project is not affiliated with or endorsed by Sega.

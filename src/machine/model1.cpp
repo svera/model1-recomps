@@ -67,8 +67,10 @@ void model1::reset()
 	for (int buffer = 0; buffer < 2; buffer++) {
 		m_list_owner[buffer].clear();
 		m_list_rear_target[buffer].reset();
+		m_list_replay_camera_target[buffer].reset();
 		m_list_has_camera[buffer] = false;
 		m_list_visibility[buffer].clear();
+		m_list_replay_camera_rigs[buffer].clear();
 		m_list_visibility_frame[buffer] = ~0ull;
 	}
 	m_still_carried = -1;
@@ -103,9 +105,9 @@ void model1::reset()
 	m_maincpu.reset();
 }
 
-bool model1::save_simulation_state(simulation_state &saved) const
+bool model1::save_simulation_state(simulation_state &saved, bool include_link) const
 {
-	if (m_comm || m_ioboard2) return false;
+	if ((m_comm && !include_link) || m_ioboard2) return false;
 	saved.cpu = m_maincpu.save_state();
 	saved.frame = m_frame;
 	saved.scanline = m_scanline;
@@ -115,6 +117,13 @@ bool model1::save_simulation_state(simulation_state &saved) const
 	saved.ram_b = m_ram_b;
 	saved.display_list0 = m_display_list0_ram;
 	saved.display_list1 = m_display_list1_ram;
+	std::copy(std::begin(m_view->lightparams), std::end(m_view->lightparams), saved.render_lightparams.begin());
+	for (int buffer = 0; buffer < 2; buffer++) {
+		saved.render_owners[buffer] = m_list_owner[buffer];
+		saved.render_camera_follow[buffer] = m_list_camera_follow[buffer];
+		saved.render_camera_targets[buffer] = m_list_replay_camera_target[buffer];
+		saved.render_camera_rigs[buffer] = m_list_replay_camera_rigs[buffer];
+	}
 	saved.palette = m_paletteram16_ram;
 	saved.colour_xlat = m_color_xlat_ram;
 	saved.tile_memory = m_tiles.save_memory();
@@ -169,12 +178,18 @@ bool model1::save_simulation_state(simulation_state &saved) const
 	saved.lle = save_lle_state();
 	if (m_ioboard) saved.io_board = m_ioboard->save_state();
 	else saved.io_board.reset();
+	if (m_comm) saved.link = m_comm->save_state();
+	else saved.link.reset();
+	saved.link_external_clock = m_comm_external_clock;
 	return true;
 }
 
-bool model1::load_simulation_state(const simulation_state &saved)
+bool model1::load_simulation_state(const simulation_state &saved, bool include_link)
 {
-	if (m_comm || m_ioboard2 || bool(m_lle) != bool(saved.lle) ||
+	if ((m_comm && !include_link) || m_ioboard2 ||
+		bool(m_comm) != bool(saved.link) ||
+		(m_comm && m_comm_external_clock != saved.link_external_clock) ||
+		bool(m_lle) != bool(saved.lle) ||
 		bool(m_ioboard) != bool(saved.io_board) ||
 		saved.ram_a.size() != m_ram_a.size() || saved.ram_b.size() != m_ram_b.size() ||
 		saved.display_list0.size() != m_display_list0_ram.size() ||
@@ -250,6 +265,7 @@ bool model1::load_simulation_state(const simulation_state &saved)
 	std::copy(saved.poly_ram.begin(), saved.poly_ram.end(), m_poly_ram.get());
 	if (!restore_lle_state(saved.lle)) return false;
 	if (m_ioboard) m_ioboard->load_state(*saved.io_board);
+	if (m_comm) m_comm->load_state(*saved.link);
 	if (m_audio) m_audio->reset();
 	m_audio_out.clear();
 
@@ -258,12 +274,16 @@ bool model1::load_simulation_state(const simulation_state &saved)
 	m_glist = nullptr;
 	m_picture_buffer = 0;
 	m_tiles_updated = ~0ull;
+	std::copy(saved.render_lightparams.begin(), saved.render_lightparams.end(), std::begin(m_view->lightparams));
 	m_list_written[0] = m_list_written[1] = ~0ull;
 	m_list_extra[0].clear();
 	m_list_extra[1].clear();
 	for (int buffer = 0; buffer < 2; buffer++) {
-		m_list_owner[buffer].clear();
+		m_list_owner[buffer] = saved.render_owners[buffer];
+		m_list_camera_follow[buffer] = saved.render_camera_follow[buffer];
 		m_list_rear_target[buffer].reset();
+		m_list_replay_camera_target[buffer] = saved.render_camera_targets[buffer];
+		m_list_replay_camera_rigs[buffer] = saved.render_camera_rigs[buffer];
 		m_list_has_camera[buffer] = false;
 		m_list_visibility[buffer].clear();
 		m_list_visibility_frame[buffer] = ~0ull;
@@ -339,7 +359,11 @@ void model1::run_scanline()
 	}
 	const int line = m_scanline;
 	if (line == VBLANK_LINE) {
-		if (m_comm && !m_comm_external_clock) m_comm->tick();
+		if (m_comm) {
+			if (replay_link_override) replay_link_override(m_frame, *m_comm);
+			else if (!m_comm_external_clock) m_comm->tick();
+			if (replay_link_observer) replay_link_observer(m_frame, *m_comm);
+		}
 		if (!BIT(m_irq_mask, 1))
 			irq_raise(1);
 		// vblank starts: the display lists are scanned and swapped
@@ -382,10 +406,10 @@ void model1::run_scanline()
 	std::copy(m_frame_inputs.begin(), m_frame_inputs.end(), m_inputs);
 	// MAME draws the screen when vblank ends (VIDEO_UPDATE_AFTER_VBLANK): the 2D layers are
 	// as the vblank handler left them
-	if (m_draw) {
+	if (m_draw || m_scene_recording) {
 		android_frame_trace trace("M1 simulation frame capture");
-		if (m_smooth) record_frame();     // drawn later, for the moment shown (render_smooth)
-		else capture_arcade_frame();
+		if (m_smooth || m_scene_recording) record_frame(m_draw && m_smooth);
+		if (m_draw && !m_smooth) capture_arcade_frame();
 	}
 	m_frame++;
 }
@@ -480,10 +504,15 @@ void model1::uart_tick(int cycles)
 	}
 	// replies from the sound board, at the same rate
 	if (m_uart_rx_left > 0) m_uart_rx_left -= cycles;
-	if (m_audio && m_audio->tx_pending() && m_uart_rx < 0 && m_uart_rx_left <= 0) {
-		m_uart_rx = m_audio->tx_byte();
-		m_uart_rx_left = UART_BYTE_CYCLES;
-		sound_ready();
+	if (m_uart_rx < 0 && m_uart_rx_left <= 0) {
+		const std::optional<uint8_t> reply = replay_sound_reply ? replay_sound_reply(m_frame, m_scanline) :
+			m_audio && m_audio->tx_pending() ? std::optional<uint8_t>(m_audio->tx_byte()) : std::nullopt;
+		if (reply) {
+			m_uart_rx = *reply;
+			if (replay_sound_observer) replay_sound_observer(m_frame, m_scanline, *reply);
+			m_uart_rx_left = UART_BYTE_CYCLES;
+			sound_ready();
+		}
 	}
 }
 
@@ -815,6 +844,34 @@ void model1::set_free_cam_pose(const free_cam_pose &pose)
 			- m_free_cam_matrix[row * 3 + 2] * m_free_cam_pose.position[2];
 }
 
+bool model1::set_replay_camera(std::optional<replay_camera> camera)
+{
+	if (!m_regions.replay_presentation) {
+		fprintf(stderr, "Replay camera: overrides require an isolated playback machine\n");
+		return false;
+	}
+	if (camera) {
+		if (camera->view < 0 || camera->view >= game::replay_camera_rig::VIEW_COUNT) {
+			fprintf(stderr, "Replay camera: invalid view index %d\n", camera->view);
+			return false;
+		}
+		const auto &pose = camera->pose;
+		if (!std::all_of(std::begin(pose.position), std::end(pose.position), [](float v) { return std::isfinite(v); }) ||
+			!std::isfinite(pose.yaw) || !std::isfinite(pose.pitch)) {
+			fprintf(stderr, "Replay camera: non-finite pose\n");
+			return false;
+		}
+	}
+	m_replay_camera = std::move(camera);
+	m_replay_camera_active = false;
+	m_replay_camera_available.store(false, std::memory_order_relaxed);
+	m_replay_camera_sky_shift = {};
+	m_replay_camera_sky_scroll.reset();
+	m_replay_camera_zoom.reset();
+	m_replay_camera_missing_model.reset();
+	return true;
+}
+
 void model1::resize_frame()
 {
 	const int w = (SCREEN_W + 2 * m_ext) * m_scale, h = SCREEN_H * m_scale;
@@ -860,10 +917,20 @@ void model1::redraw()
 		m_redrawing = false;
 		if (old) swap_still();
 	}
+
 	m_unshown = false;
 	m_frame_parts = false;
 	m_render_done = render_done;
 	m_last_quads = quads;
+}
+
+bool model1::copy_picture_from(const model1 &source)
+{
+	if (m_bitmap.width() != source.m_bitmap.width() || m_bitmap.height() != source.m_bitmap.height())
+		return false;
+	std::copy_n(source.m_bitmap.data(), size_t(m_bitmap.width()) * m_bitmap.height(), m_bitmap.data());
+	m_unshown = true;
+	return true;
 }
 
 bool model1::past_boot() const
@@ -1247,7 +1314,7 @@ bool model1::hud_edge_pinning_active() const
 {
 	if (!m_video || !m_video->pin_hud_edges || !m_ext || !m_wide_frame) return false;
 	const uint8_t mode = m_ram_b[0x1138];
-	return mode == 0x03 || mode == 0x07 || mode == 0x12 || mode == 0x14 ||
+	return mode == 0x03 || mode == 0x07 || mode == 0x12 || mode == 0x13 || mode == 0x14 ||
 		mode == 0x15 || mode == 0x16 || mode == 0x19 || mode == 0x1a;
 }
 
@@ -1320,6 +1387,7 @@ void model1::pin_hud_tiles(bitmap_rgb32 &pixels, int layer, hud_plan *plan) cons
 				occupied[cy * COLS + cx] = check_occupied(cx, cy);
 	std::vector<uint32_t> source;
 	std::vector<int> reusable_group;
+	std::vector<std::pair<int, int>> moved;   // (cell, offset) of each part of a moved group
 	const int first_y = first_row * 8;
 	for (int cell = first_row * COLS; cell < COLS * ROWS; cell++) {
 		if (!occupied[cell]) continue;
@@ -1345,10 +1413,8 @@ void model1::pin_hud_tiles(bitmap_rgb32 &pixels, int layer, hud_plan *plan) cons
 		}
 		const int offset = int(hud_edge_offset(left, right));
 		if (!offset) continue;
-		if (plan) {
+		if (plan)
 			for (int part : group) plan->moves[part / COLS].push_back({(part % COLS) * 8, offset, true});
-			for (int part : group) plan->moves[part / COLS].push_back({(part % COLS) * 8, offset, false});
-		}
 		// Freeze the source before the first move; later groups can overlap moved pixels.
 		if (source.empty()) {
 			source.reserve(size_t(SCREEN_H - first_y) * SCREEN_W);
@@ -1363,13 +1429,18 @@ void model1::pin_hud_tiles(bitmap_rgb32 &pixels, int layer, hud_plan *plan) cons
 					const uint32_t value = source[size_t(y - first_y) * SCREEN_W + x];
 					if (value != KEY) pixels.pix(y, m_ext + x) = KEY;
 				}
-		for (int part : group)
-			for (int y = (part / COLS) * 8; y < (part / COLS + 1) * 8; y++)
-				for (int x = (part % COLS) * 8; x < (part % COLS + 1) * 8; x++) {
-					const uint32_t value = source[size_t(y - first_y) * SCREEN_W + x];
-					if (value != KEY) pixels.pix(y, m_ext + x + offset) = value;
-				}
+		for (int part : group) moved.push_back({ part, offset });
 	}
+	// Draw the moved groups only after every group cleared its place: a group that clears its place after an earlier
+	// group moved onto it would erase that group's pixels.
+	if (plan)
+		for (const auto &[part, offset] : moved) plan->moves[part / COLS].push_back({(part % COLS) * 8, offset, false});
+	for (const auto &[part, offset] : moved)
+		for (int y = (part / COLS) * 8; y < (part / COLS + 1) * 8; y++)
+			for (int x = (part % COLS) * 8; x < (part % COLS + 1) * 8; x++) {
+				const uint32_t value = source[size_t(y - first_y) * SCREEN_W + x];
+				if (value != KEY) pixels.pix(y, m_ext + x + offset) = value;
+			}
 }
 
 #if defined(__ANDROID__) || defined(__APPLE__)
@@ -1426,12 +1497,16 @@ bool model1::rebuild_hud_bands(layer_cache &c, uint64_t bands)
 }
 #endif
 
-float model1::hud_edge_offset(float left, float right) const
+float model1::screen_edge_offset(float left, float right) const
 {
-	if (!hud_edge_pinning_active()) return 0;
 	if (right < SCREEN_W / 2.0f - 32) return -float(m_ext);
 	if (left > SCREEN_W / 2.0f + 32) return float(m_ext);
 	return 0;
+}
+
+float model1::hud_edge_offset(float left, float right) const
+{
+	return hud_edge_pinning_active() ? screen_edge_offset(left, right) : 0;
 }
 
 float model1::hud_view_offset(float x, float y, bool viewport) const
@@ -1455,6 +1530,7 @@ void model1::prepare_layers()
 	static const int LAYERS[] = { 6, 2, 0, 7, 5, 3, 1 };
 	int todo[7], n = 0;
 	for (int l : LAYERS) {
+		if (m_regions.replay_presentation && l != 6) continue;
 		const int flags = l == 6 ? segas24_tile::DRAW_OPAQUE : 0;
 		std::array<float, SCREEN_H> slide_rows;
 		const double slide_time = smooth_tile_slide(l, slide_rows) ? m_draw_time : -1;
@@ -1576,16 +1652,83 @@ void model1::fill_backdrop_sides(bitmap_rgb32 &pixels, int layer, int flags)
 	}
 }
 
+bool model1::replay_overlay_image(bitmap_rgb32 &out, uint64_t &key, uint64_t &gen)
+{
+	if (!m_regions.replay_presentation || m_free_cam || !m_gameplay.replay_overlay) return false;
+	const auto tiles = m_gameplay.replay_overlay();
+	if (tiles.empty()) return false;
+	constexpr uint32_t KEY = 0xff000000;
+	// Each group is pinned to the widened screen's edge on its own, like the monitor's caption
+	// (left) and car panel (right).
+	std::vector<int> offsets;
+	for (const auto &t : tiles)
+		offsets.push_back(int(screen_edge_offset(float(t.col * 8), float((t.col + t.w) * 8 - 1))));
+	const int tw = SCREEN_W + 2 * m_ext;
+	uint64_t k = 0x7265706c61790000ull;   // (apart from parts_composite's keys for the same image)
+	auto mix = [&](uint64_t v) { k = (k ^ v) * 1099511628211ull; };
+	mix(uint64_t(m_ext)); mix(m_tile_palette_revision); mix(m_tiles.char_gen);
+	for (size_t i = 0; i < tiles.size(); i++) {
+		const auto &t = tiles[i];
+		mix(uint64_t(t.col) << 48 | uint64_t(t.row) << 32 | uint64_t(t.w) << 16 | uint64_t(t.h));
+		mix(uint64_t(int64_t(offsets[i])));
+		for (uint16_t e : t.entries) mix(e);
+	}
+	if (k == key && out.width() == tw && out.height() == SCREEN_H) return true;
+	key = k;
+	if (out.width() != tw || out.height() != SCREEN_H) out.allocate(tw, SCREEN_H);
+	out.fill(KEY);
+	for (size_t i = 0; i < tiles.size(); i++) {
+		const auto &t = tiles[i];
+		const int offset = offsets[i];
+		for (int ty = 0; ty < t.h; ty++)
+			for (int tx = 0; tx < t.w && size_t(ty * t.w + tx) < t.entries.size(); tx++) {
+				const uint16_t entry = t.entries[size_t(ty * t.w + tx)];
+				const uint32_t code = m_tiles.tile_code(entry), colour = (entry >> 7) & 0xff;
+				for (int y = 0; y < 8; y++) {
+					const int Y = (t.row + ty) * 8 + y;
+					if (Y < 0 || Y >= SCREEN_H) continue;
+					const uint32_t bits = uint32_t(m_tiles.char_r(code * 16 + y * 2)) << 16 | m_tiles.char_r(code * 16 + y * 2 + 1);
+					for (int x = 0; x < 8; x++) {
+						const uint32_t pen = (bits >> (28 - 4 * x)) & 0xf;
+						const int X = m_ext + offset + (t.col + tx) * 8 + x;
+						if (pen && X >= 0 && X < tw) out.pix(Y, X) = m_pens[(colour * 16 + pen) & 0x1fff];
+					}
+				}
+			}
+	}
+	gen++;
+	return true;
+}
+
 // The 2D layers are drawn at the arcade's resolution and scaled up to the render's.
 void model1::draw_tiles(bitmap_rgb32 &bitmap, const rectangle &cliprect, int layer, int flags)
 {
-	if (m_free_cam && layer != 4 && layer != 6) return;
+	if ((m_free_cam || m_regions.replay_presentation) && layer != 4 && layer != 6) {
+		// The recorded HUD stays hidden; a replay's own artwork takes the top layer's place.
+		if (layer == 1 && replay_overlay_image(m_replay_overlay, m_replay_overlay_key, m_replay_overlay_gen)) {
+			const int s = m_scale, w = std::min(m_replay_overlay.width(), bitmap.width() / s);
+			parallel_rows(SCREEN_H, [&](int ya, int yb) {
+				for (int y = ya; y < yb; y++) {
+					const uint32_t *src = &m_replay_overlay.pix(y);
+					for (int x = 0; x < w; x++) {
+						if (src[x] == 0xff000000) continue;
+						for (int dy = 0; dy < s; dy++) {
+							uint32_t *d = &bitmap.pix(y * s + dy, x * s);
+							for (int dx = 0; dx < s; dx++) d[dx] = blend_layer_pixel(src[x], d[dx]);
+						}
+					}
+				}
+			});
+		}
+		return;
+	}
 	static const int skip = getenv("M1_TILE_SKIP") ? strtol(getenv("M1_TILE_SKIP"), nullptr, 16) : 0;
 	if (skip & (1 << layer)) return;
 	std::array<float, SCREEN_H> slide_rows;
 	const bool smooth_slide = smooth_tile_slide(layer, slide_rows);
 	const bool slide_motion = m_tile_slide_interpolating && m_tile_slide_layer == layer;
-	if (m_scale == 1 && m_ext == 0 && !smooth_slide && !slide_motion && !(m_free_cam && layer == 4)) {
+	if (m_scale == 1 && m_ext == 0 && !smooth_slide && !slide_motion &&
+		!((m_free_cam || m_replay_camera_active) && layer == 4)) {
 		m_tiles.m_ox = 0;
 		m_tiles.draw(bitmap, cliprect, layer, 0, flags);
 		return;
@@ -1598,10 +1741,13 @@ void model1::draw_tiles(bitmap_rgb32 &bitmap, const rectangle &cliprect, int lay
 	if (layer == 4 && (flags & segas24_tile::DRAW_OPAQUE)) {
 		// the sky layer: note where each pixel came from, for a hi-res replacement (drawn once a game
 		// frame; which panorama and where, every time)
-		if (m_skies.empty()) init_skies();
-		sky = !m_skies.empty() && m_wide_frame;
+		const bool panorama = !m_video->sky_replay_only || m_replay_camera_active || sky_filter();
+		if (panorama && m_skies.empty()) init_skies();
+		sky = panorama && !m_skies.empty() && m_wide_frame;
 		if (m_l4_frame != m_frame || m_l4_ext != m_ext || m_l4_coords != sky || m_l4_wide != m_wide_frame ||
 			m_tile_tmp.width() != SCREEN_W + 2 * m_ext) {
+			if (m_tile_tmp.width() != SCREEN_W + 2 * m_ext || m_tile_tmp.height() != SCREEN_H)
+				m_tile_tmp.allocate(SCREEN_W + 2 * m_ext, SCREEN_H);
 			m_tile_tmp.fill(KEY);
 			m_tiles.m_ox = m_ext;
 			if (sky) {
@@ -1648,8 +1794,20 @@ void model1::draw_tiles(bitmap_rgb32 &bitmap, const rectangle &cliprect, int lay
 	// smooth motion: the sky between two game frames, moved by the blended scroll at full resolution
 	float sdx = 0, sdy = 0;
 	if (layer == 4 && (flags & segas24_tile::DRAW_OPAQUE)) {
-		smooth_sky_shift(sdx, sdy);
-		if (m_free_cam) sdx += m_free_cam_pose.yaw * (2048.0f / 6.283185307179586f);
+		if (m_replay_camera_active && m_replay_camera_sky_scroll && sky && m_sky_now) {
+			const auto &scroll = *m_replay_camera_sky_scroll;
+			const float x = -scroll[0] - m_sky_base;
+			sdx = x - 2048 * std::round(x / 2048);
+			const float y = scroll[1] - (m_tiles.tile_r(0x5006) & 0x3ff);
+			sdy = y - 1024 * std::round(y / 1024);
+		} else {
+			smooth_sky_shift(sdx, sdy);
+			if (m_free_cam) sdx += m_free_cam_pose.yaw * (2048.0f / 6.283185307179586f);
+			if (m_replay_camera_active) {
+				sdx += m_replay_camera_sky_shift[0];
+				sdy += m_replay_camera_sky_shift[1];
+			}
+		}
 	}
 	// a hi-res sky draws over every row of this layer: nothing to draw beneath it
 	if (sky && m_sky_now) { draw_sky(bitmap, sdx, sdy); return; }
@@ -1741,6 +1899,7 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 	view_t *view = m_view.get();
 	view->ayyc = cos(view->ayy);
 	view->ayys = sin(view->ayy);
+	if (m_regions.replay_presentation) update_replay_camera();
 
 	if (m_tiles_updated != m_frame) {                // (once per game frame)
 		android_frame_trace decode("M1 tile decode");
@@ -1796,6 +1955,7 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 	};
 	static const bool no_polys = getenv("M1_NO_POLYS") != nullptr;   // debug: the 2D layers alone
 	const bool g3 = gpu3d_on() && !no_polys;   // the 3D on the GPU (gpu3d_end), else the CPU's
+	const bool show_hud = !m_free_cam && !m_regions.replay_presentation;
 	const auto layers_below = [&] {
 		draw_tiles(bitmap, cliprect, 6, segas24_tile::DRAW_OPAQUE);
 		draw_tiles(bitmap, cliprect, 4, segas24_tile::DRAW_OPAQUE);
@@ -1812,7 +1972,7 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 			m_parts->ops.push_back(o);
 		} else if (m_screen_now) draw_screen_sides(bitmap);
 		if (m_parts) {
-			if (!m_free_cam) {
+			if (show_hud) {
 				parts_composite(m_mid, m_mid_key, m_mid_gen, { 2, 0 });
 				m_parts->img[TEX_MID] = { &m_mid.pix(0), m_mid.width(), m_mid.height(), size_t(m_mid.width()), m_mid_gen };
 				gpu_op mid; mid.tex = TEX_MID; mid.sw = float(m_mid.width()); mid.sh = SCREEN_H; mid.dw = float(m_mid.width() * m_scale); mid.dh = float(SCREEN_H * m_scale);
@@ -1841,7 +2001,7 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 			android_frame_trace trace("M1 2D beside the 3D");
 			layers();
 			layers_below();
-			if (!m_free_cam) parts_composite(m_top, m_top_key, m_top_gen, { 7, 5, 3, 1 });   // (taken as made, below)
+			if (show_hud) parts_composite(m_top, m_top_key, m_top_gen, { 7, 5, 3, 1 });   // (taken as made, below)
 		});
 	else { layers(); layers_below(); }
 
@@ -1883,8 +2043,12 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 		if (overlap) m_layers_job.wait("M1 2D wait");
 		// In parts the HUD's image is made here, before the game's next frame may start (below):
 		// the layers are made from the tile RAM it writes. (Its place in the parts' list is the same.)
-		if (m_parts && !m_free_cam) {
+		if (m_parts && show_hud) {
 			parts_composite(m_top, m_top_key, m_top_gen, { 7, 5, 3, 1 });
+			m_parts->img[TEX_TOP] = { &m_top.pix(0), m_top.width(), m_top.height(), size_t(m_top.width()), m_top_gen };
+			gpu_op o; o.tex = TEX_TOP; o.sw = float(m_top.width()); o.sh = SCREEN_H; o.dw = float(m_top.width() * m_scale); o.dh = float(SCREEN_H * m_scale);
+			m_parts->ops.push_back(o);
+		} else if (m_parts && replay_overlay_image(m_top, m_top_key, m_top_gen)) {
 			m_parts->img[TEX_TOP] = { &m_top.pix(0), m_top.width(), m_top.height(), size_t(m_top.width()), m_top_gen };
 			gpu_op o; o.tex = TEX_TOP; o.sw = float(m_top.width()); o.sh = SCREEN_H; o.dw = float(m_top.width() * m_scale); o.dh = float(SCREEN_H * m_scale);
 			m_parts->ops.push_back(o);

@@ -3,6 +3,7 @@
 #include "../../../src/machine/model1.h"
 #include "../../../src/host/regions.h"
 #include "../../../src/host/png.h"
+#include "../../../src/host/input_replay.h"
 #include "../../../src/games/script.h"
 #include "../../../src/rt/native.h"
 #include <algorithm>
@@ -50,9 +51,23 @@ static void rear_sky_heading()
 	}
 	machine.cpu().pc_ref() = 0;
 	assert(machine.read32(0x501a2c) == 0x12345678);
+	assert(!std::static_pointer_cast<game::vr::gameplay_state>(machine.game_state())->replay_sky);
+	machine.write32(0x501320, 0x400d00);
+	machine.write16(0x400d2c, 0x2000);
+	machine.write16(0x400d4e, 0x4000);
+	machine.write16(0x400d6e, 0);
+	machine.write16(0x400eb8, 0);
+	machine.cpu().pc_ref() = 0xfe48dc;
+	assert(machine.read32(0x501a2c) == 0x12345678);
+	const auto state = std::static_pointer_cast<game::vr::gameplay_state>(machine.game_state());
+	assert(state->replay_sky && state->replay_sky->heading[0] == 256 && state->replay_sky->heading[1] == 512);
+	machine.write8(0x501d02, 1);
+	machine.write16(0x400d2c, 0x2100);
+	assert(machine.read32(0x501a2c) == 0x12345678);
+	assert(state->replay_sky->heading[0] == 264 && state->replay_sky->previous[0] == 256);
 	machine.set_rear_view(true);
 	machine.reset();
-	assert(!machine.rear_view());
+	assert(!machine.rear_view() && !state->replay_sky);
 }
 
 static void rear_camera_pivot()
@@ -68,10 +83,137 @@ static void rear_camera_pivot()
 		machine.write8(0x501d02, camera);
 		machine.write32(0x500100, 0xfefb46);
 		assert(callbacks.rear_view_pivot(0x400d00) == (camera != 1));
+		assert(callbacks.replay_camera_target(0x400d00));
 		assert(!callbacks.rear_view_pivot(0x400f80));
 		machine.write32(0x500100, 0xfead29);
 		assert(!callbacks.rear_view_pivot(0x400d00));
+		assert(!callbacks.replay_camera_target(0x400d00));
 	}
+	machine.enable_link({});
+	assert(callbacks.replay_camera_target(0x400d00));
+	assert(!callbacks.replay_camera_target(0x400f80));
+	assert(!callbacks.rear_view_pivot(0x400d00));
+}
+
+static void replay_standings()
+{
+	model1::regions regions;
+	regions.title = game::vr::ID;
+	regions.replay_presentation = true;
+	regions.maincpu.resize(0x1000000, 0);
+	auto put = [&](uint32_t address, uint32_t value) {
+		for (int b = 0; b < 4; b++) regions.maincpu[address + b] = uint8_t(value >> (8 * b));
+	};
+	for (uint32_t color = 0; color < 4; color++) {
+		const uint32_t image = 0x200000 + color * 32;
+		put(0xfd49a1 + color * 4, image);
+		put(image, 0x9000 + color * 16);
+		put(image + 4, 1);
+		put(image + 8, 1);
+		regions.maincpu[image + 12] = uint8_t(color);
+	}
+	model1 machine(std::move(regions));
+	machine.work_ram()[0x1138] = 0x14;
+	machine.write32(0x501320, 0x400d00);
+	machine.write8(0x40d833, 0x0f);
+	for (uint32_t i = 0; i < 4; i++) {
+		const uint32_t car = 0x400d00 + i * 0x280;
+		machine.write32(car, 0x80000000);
+		machine.write8(car + 4, i);
+		machine.write8(car + 0xb6, i);
+		machine.write8(car + 0x1b0, 3 - i);
+	}
+	machine.write8(0x40d826, 1);
+	assert(game::vr::replay_standings_tiles(machine).empty());
+	machine.write8(0x40d826, 4);
+	const auto hash = input_replay::ram_hash(machine);
+	const auto standings = game::vr::replay_standings_tiles(machine);
+	assert(input_replay::ram_hash(machine) == hash && standings.size() == 9);
+	assert(standings[0].col == 4 && standings[0].row == 31);
+	for (int i = 0; i < 4; i++) {
+		assert(standings[1 + i * 2].col == 1 && standings[1 + i * 2].row == 34 + i * 3);
+		assert(standings[1 + i * 2].entries.front() == 0x86e6 + i * 6);
+		assert(standings[2 + i * 2].entries.front() == 0x9000 + (3 - i) * 17);
+	}
+	assert(game::vr::replay_caption_tiles(machine) == standings);
+	machine.write8(0x400d00 + 0x1b0, 0);
+	machine.write8(0x401480 + 0x1b0, 3);
+	const auto reordered = game::vr::replay_standings_tiles(machine);
+	assert(reordered[2].entries.front() == 0x9000 && reordered[8].entries.front() == 0x9033);
+	machine.write8(0x40d833, 0x07);
+	assert(game::vr::replay_standings_tiles(machine).empty());
+	machine.write8(0x40d826, 2);
+	machine.write8(0x40d833, 0x03);
+	machine.write8(0x400f80 + 0x1b0, 1);
+	const auto two = game::vr::replay_standings_tiles(machine);
+	assert(two.size() == 5 && two[0].row == 37);
+	assert(two[2].entries.front() == 0x9000 && two[4].entries.front() == 0x9011);
+	machine.work_ram()[0x1138] = 0x10;
+	assert(game::vr::replay_standings_tiles(machine).empty());
+}
+
+static void replay_cockpit_parts()
+{
+	model1::regions regions;
+	regions.title = game::id{"vr"};
+	regions.replay_presentation = true;
+	regions.maincpu.resize(0x1000000, 0xff);
+	auto put = [&](uint32_t address, uint32_t value) {
+		for (int b = 0; b < 4; b++) regions.maincpu[address + b] = uint8_t(value >> (8 * b));
+	};
+	put(0x200000, 500);
+	put(0x200004, 0x40100);
+	put(0x200008, 600);
+	put(0x20000c, 0x40200);
+	put(0x2e06a0, 700);
+	constexpr std::array<uint32_t, 4> wheel_descriptors{0x2e05d0, 0x2e05f0, 0x2e05c0, 0x2e05e0};
+	constexpr std::array<uint32_t, 4> wheel_polygons{0x128975, 0x128d37, 0x128794, 0x128b56};
+	for (size_t i = 0; i < wheel_descriptors.size(); ++i)
+		put(wheel_descriptors[i], wheel_polygons[i]);
+	for (int i = 0; i < 8; ++i) put(0xfd4a19 + i * 4, 0x2e06a0);
+	model1 machine(std::move(regions));
+	const auto callbacks = game::vr::create_gameplay(machine);
+	machine.write32(0x501320, 0x400d00);
+	machine.write32(0x400da2, 0x200000);
+	machine.write32(0x400d18, 0x200008);
+	model1::replay_camera camera;
+	camera.view = 1;
+	camera.cockpit = true;
+	assert(machine.set_replay_camera(camera));
+	for (uint32_t mode : {0u, 1u, 2u}) {
+		machine.write32(0x501a28, mode);
+		const auto ram = input_replay::ram_hash(machine);
+		for (uint32_t owner : {0x400d00u, 0x400f80u}) {
+			uint32_t texture = 0x40000, polygon = 0x128975, size = 100;
+			assert(callbacks.replay_camera_model(owner, texture, polygon, size));
+			assert(texture == 0x40000 && polygon == 0x128975 && size == 100);
+		}
+		uint32_t texture = 0x40200, polygon = 600, size = 100;
+		assert(callbacks.replay_camera_model(0x400d00, texture, polygon, size));
+		assert(texture == 0x40100 && polygon == 500 && size == 0);
+		polygon = 700;
+		assert(!callbacks.replay_camera_model(0x400d00, texture, polygon, size));
+		assert(input_replay::ram_hash(machine) == ram);
+	}
+	camera.view = 0;
+	camera.cockpit = false;
+	for (uint32_t target : {0u, 0x400f80u}) {
+		camera.owner = target;
+		assert(machine.set_replay_camera(camera));
+		const auto ram = input_replay::ram_hash(machine);
+		for (uint32_t wheel : wheel_polygons) {
+			uint32_t texture = 0x40000, polygon = wheel, size = 100;
+			assert(callbacks.replay_camera_model(0x400d00, texture, polygon, size));
+			assert(texture == 0x40000 && polygon == wheel && size == 100);
+		}
+		uint32_t texture = 0x40000, polygon = 800, size = 100;
+		assert(!callbacks.replay_camera_model(0x400d00, texture, polygon, size));
+		assert(input_replay::ram_hash(machine) == ram);
+	}
+	assert(machine.set_replay_camera(std::nullopt));
+	uint32_t texture = 0x40000, polygon = 800, size = 100;
+	assert(callbacks.replay_camera_model(0x400d00, texture, polygon, size));
+	puts("VR replay cockpit: player and rival tires retained without simulation writes");
 }
 
 static void observed_race()
@@ -595,6 +737,83 @@ static void lod_settings()
 	assert(!state->lod);
 }
 
+static void rival_player_models()
+{
+	model1::regions regions;
+	regions.title = game::id{ "vr" };
+	regions.maincpu.resize(0x1000000);
+	const auto write_rom = [&](uint32_t address, uint32_t value) {
+		std::memcpy(regions.maincpu.data() + address, &value, sizeof value);
+	};
+	// Rival row 3 near/far bodies; player livery 5 body and far body.
+	write_rom(0xfcd395 + 3 * 32, 0x200000);
+	write_rom(0xfcd395 + 3 * 32 + 4, 0x200000);
+	write_rom(0xfcd395 + 3 * 32 + 12, 0x200010);
+	write_rom(0xfcd395 + 3 * 32 + 0x14, 2);
+	write_rom(0xfcd195 + 5 * 32 + 4, 0x200020);
+	write_rom(0xfcd195 + 5 * 32 + 12, 0x200030);
+	write_rom(0x200000, 0x1000); write_rom(0x200004, 0x50000);
+	write_rom(0x200010, 0x1100); write_rom(0x200014, 0x50010);
+	write_rom(0x200020, 0x2000); write_rom(0x200024, 0x60000);
+	write_rom(0x200030, 0x2100); write_rom(0x200034, 0x60010);
+	regions.polygons.resize((0x2100 + 6 + 6 * 10 + 1) * 4);
+	for (uint32_t polygon : {0x1000u, 0x2000u, 0x2100u}) {
+		const float initial[] = {0, 0, 0, 0, 1, 0};
+		std::memcpy(regions.polygons.data() + polygon * 4, initial, sizeof initial);
+		for (int face = 0; face < 6; face++) {
+			const uint32_t flags = 0x1201;
+			const float points[] = {0, 0, 1, float(face + 1), 0, 0, float(face + 1), 1, 0};
+			const size_t at = (polygon + 6 + face * 10) * 4;
+			std::memcpy(regions.polygons.data() + at, &flags, sizeof flags);
+			std::memcpy(regions.polygons.data() + at + 4, points, sizeof points);
+		}
+	}
+	model1 machine(std::move(regions));
+	model1::simulation_state saved;
+	assert(machine.save_simulation_state(saved));
+	const std::array<uint16_t, 6> rival_pens{0x104, 0x106, 0x108, 0x10f, 0x13, 0x0d};
+	for (int i = 0; const uint16_t pen : rival_pens)
+		saved.tgp_ram[0x10001 + i++] = pen;
+	for (int i = 0; i < 6; i++)
+		for (uint32_t texture : {0x20001u, 0x20011u})
+			saved.tgp_ram[texture + i] = i == 5 ? 0x0d : i == 4 ? 0x1f : 0x1e6;
+	assert(machine.load_simulation_state(saved));
+	const auto callbacks = game::vr::create_gameplay(machine);
+	machine.write32(0x501320, 0x400d00);
+	const auto replace = [&](uint32_t owner, uint32_t polygon) {
+		uint32_t texture = 0x40000, size = 100;
+		callbacks.object_model(owner, texture, polygon, size);
+		return std::array<uint32_t, 3>{ polygon, texture, size };
+	};
+	assert((replace(0x400d00 + 0x280, 0x1000) == std::array<uint32_t, 3>{ 0x1000, 0x40000, 100 }));
+	std::static_pointer_cast<game::vr::gameplay_state>(callbacks.state)->player_model_rivals = true;
+	assert((replace(0x400d00 + 0x280, 0x1000) == std::array<uint32_t, 3>{ 0x2000, 0x60000, 0 }));
+	const auto paint = callbacks.object(0x400f80, 0x60000, 0x2000, 0, nullptr).surface;
+	assert(paint);
+	for (int i = 0; i < 6; i++) {
+		game::surface_effects surface{uint16_t(0xa000 | (i == 5 ? 0x0d : i == 4 ? 0x1f : 0x1e6))};
+		paint(i, 0x1201, {0, 0, 1}, false, surface);
+		assert(surface.material == (0xa000 | rival_pens[i]));
+	}
+	assert((replace(0x400d00 + 0x280, 0x1100) == std::array<uint32_t, 3>{ 0x2100, 0x60010, 0 }));
+	game::surface_effects far_surface{0x1e6};
+	callbacks.object(0x400f80, 0x60010, 0x2100, 0, nullptr).surface(2, 0x1201, {0, 0, 1}, false, far_surface);
+	assert(far_surface.material == 0x108);
+	assert((replace(0x400d00 + 0x280, 0x1200) == std::array<uint32_t, 3>{ 0x1200, 0x40000, 100 }));
+	assert((replace(0x400d00, 0x1000) == std::array<uint32_t, 3>{ 0x1000, 0x40000, 100 }));
+	assert((replace(1, 0x1000) == std::array<uint32_t, 3>{ 0x1000, 0x40000, 100 }));
+	game::surface_effects untouched{0x1e6};
+	callbacks.object(0x400f80, 0x60000, 0x2000, 0, nullptr).surface(0, 0x1201, {0, 0, 1}, false, untouched);
+	assert(untouched.material == 0x1e6);
+	// Cached geometry follows live material uploads rather than caching the colours.
+	for (int i = 0; i < 6; i++) saved.tgp_ram[0x10001 + i] = 0x108;
+	assert(machine.load_simulation_state(saved));
+	replace(0x400f80, 0x1000);
+	game::surface_effects updated{0x1e6};
+	callbacks.object(0x400f80, 0x60000, 0x2000, 0, nullptr).surface(0, 0x1201, {0, 0, 1}, false, updated);
+	assert(updated.material == 0x108);
+}
+
 static void animated_scenery_settings()
 {
 	model1::regions regions;
@@ -612,14 +831,14 @@ static void animated_scenery_settings()
 		// A gate's read of its record's own cell only notes the result for the renderer.
 		machine.cpu().set_reg(25, 0x407900);
 		for (uint32_t pc : { 0xffd77au, 0xffd928u, 0xffdabau, 0xffc1b2u, 0xffbf7bu, 0xffb57eu,
-			0xffb0ebu, 0xffb769u, 0xffaac4u, 0xffb679u, 0xffd644u, 0xffdc4du, 0xffd0e2u, 0xffcc8cu,
+			0xffb0ebu, 0xffb769u, 0xffaac4u, 0xffb679u, 0xffd644u, 0xffabe0u, 0xffdc4du, 0xffd0e2u, 0xffcc8cu,
 			0xfef9f3u, 0xfefdb2u, 0xfefe08u, 0xfea9d3u, 0xfedd7au, 0xff4198u, 0xff5ce4u,
 			0xff5da2u, 0xff62deu, 0xff7295u, 0xff72e7u, 0u }) {
 			machine.cpu().pc_ref() = pc;
 			const bool wide_mask = pc == 0xffb0eb || pc == 0xffb769 || pc == 0xffaac4 ||
 				pc == 0xffb679 || pc == 0xffdc4d || pc == 0xffd0e2;
 			const bool narrow_mask = pc == 0xffd77a || pc == 0xffd928 || pc == 0xffdaba ||
-				pc == 0xffc1b2 || pc == 0xffbf7b;
+				pc == 0xffc1b2 || pc == 0xffbf7b || pc == 0xffd644 || pc == 0xffabe0 || pc == 0xffb57e;
 			assert(game::vr::animated_prop_gate(pc - 0xf) == (wide_mask || narrow_mask ? pc : 0u));
 			if (wide_mask || narrow_mask)
 				assert(game::vr::animated_prop_mask(pc - 0xf) == (wide_mask ? 0x501ac0u : 0x501aa0u));
@@ -646,7 +865,8 @@ static void animated_scenery_settings()
 		for (uint32_t caller : { 0xffd809u, 0xffd85au, 0xffd9e8u, 0xffda21u, 0xffda67u,
 			0xffdb49u, 0xffdb9au, 0xffdbd5u, 0xffb254u, 0xffb81cu, 0xffb859u, 0xffc235u, 0xffc251u,
 			0xffab97u, 0xffb72cu, 0xffddd4u, 0xffddebu, 0xffde6eu, 0xffdedcu, 0xffdf42u,
-			0xffd19cu, 0xffc0a1u, 0xffb607u, 0xffcec9u, 0xffd5d3u, 0xffd603u, 0xff846fu, 0xffd72bu, 0u }) {
+			0xffd19cu, 0xffc0a1u, 0xffb607u, 0xffcec9u, 0xffd5d3u, 0xffd603u, 0xff846fu, 0xffd72bu,
+			0xffacb3u, 0xffd72eu, 0u }) {
 			machine.write32(0x500100, caller);
 			for (uint32_t pc : { 0xff84a2u, 0xff848au, 0xff8571u }) {
 				machine.cpu().pc_ref() = pc;
@@ -656,7 +876,8 @@ static void animated_scenery_settings()
 					caller == 0xffc251 || caller == 0xffab97 || caller == 0xffb72c ||
 					caller == 0xffddd4 || caller == 0xffddeb || caller == 0xffde6e ||
 					caller == 0xffdedc || caller == 0xffdf42 || caller == 0xffd19c || caller == 0xffc0a1 ||
-					caller == 0xffcec9 || caller == 0xffd5d3 || caller == 0xffd603;
+					caller == 0xffcec9 || caller == 0xffd5d3 || caller == 0xffd603 ||
+					caller == 0xffd72b || caller == 0xffacb3 || caller == 0xffb607;
 				assert(machine.read32(0x5011b0) ==
 					((full || rear) && ((animated && pc != 0xff8571) ||
 						(pending && caller == 0xff846f && pc == 0xff84a2)) ? 0x7fffffffu : 1234u));
@@ -671,8 +892,13 @@ static void car_distance()
 	regions.title = game::id{ "vr" };
 	regions.maincpu.resize(0x1000000);
 	regions.polygons.resize(0x2000);
-	for (const auto &[at, value] : std::array<std::pair<uint32_t, uint32_t>, 3>{ {
-		{ 0x7000, 500 }, { 0x7004, 0x40123 }, { 0x7008, 1 }
+	// descriptors: A8's one-piece car, AC's body, the shadow and the FF13B9 wheel set (index 3)
+	for (const auto &[at, value] : std::array<std::pair<uint32_t, uint32_t>, 15>{ {
+		{ 0x7000, 500 }, { 0x7004, 0x40123 }, { 0x7008, 1 },
+		{ 0x7010, 501 }, { 0x7014, 0x40124 }, { 0x7018, 1 },
+		{ 0x2e06a0, 502 }, { 0x2e06a4, 0x40125 }, { 0x2e06a8, 1 },
+		{ 0x7020, 503 }, { 0x7024, 0x40126 }, { 0x7028, 1 },
+		{ 0xff13b9 + 3 * 4, 0x7020 }, { 0xff13b9, 0x7000 }, { 0xff13b9 + 4, 0x7000 }
 	} })
 		for (int b = 0; b < 4; b++) regions.maincpu[at + b] = uint8_t(value >> (b * 8));
 	model1 m(std::move(regions));
@@ -685,6 +911,10 @@ static void car_distance()
 	for (uint32_t car = 0x400d00; car <= 0x403280; car += 0x280) {
 		m.write32(car, 0x80000000);
 		m.write32(car + 0xa8, 0x7000);
+		m.write32(car + 0xac, 0x7010);
+		m.write16(car + 0xb4, 0x0007);   // (B4 >> 1) & 7: wheel set 3
+		m.write16(car + 0x2e, 0x4000);   // the track's roll: 90 degrees
+		m.write16(car + 0x50, 0x2000);   // the car's roll: 45 degrees
 		m.write16(car + 0x34, 255);
 		for (const auto &[offset, value] : std::array<std::pair<int, float>, 4>{ {
 			{ 0x1e, 10 }, { 0x22, 20 }, { 0x26, 30 }, { 0x52, 0.5f }
@@ -713,22 +943,120 @@ static void car_distance()
 		const auto ram = m.work_ram(), nvram = m.nvram(), rom = m.program_rom();
 		uint32_t word = 0;
 		const auto objects = callbacks.matrix_objects(word);
-		assert(objects.size() == ((full || (rear && nearby)) && phase != 0x10 ? 13 : 0));
+		const size_t parts = lod ? 1 : 3;
+		assert(objects.size() == ((full || (rear && nearby)) && phase != 0x10 ? 13 * parts : 0));
+		const float c45 = std::sqrt(0.5f);
+		auto length = [](const std::array<float, 12> &p, int column) {
+			return std::sqrt(p[column * 3] * p[column * 3] + p[column * 3 + 1] * p[column * 3 + 1] +
+				p[column * 3 + 2] * p[column * 3 + 2]);
+		};
 		for (size_t i = 0; i < objects.size(); i++) {
 			const auto &object = objects[i];
-			assert(object.owner == 0x401480 + i * 0x280);
-			assert(object.texture == 0x40123 && object.polygon == 500 && object.transform);
+			const uint32_t car = 0x401480 + uint32_t(i / parts) * 0x280;
+			assert(object.owner == car && object.transform);
 			const auto &pose = *object.transform;
-			assert(std::fabs(pose[0]) < 0.0001f && std::fabs(pose[2] - 1) < 0.0001f);
-			assert(std::fabs(pose[6] + 1) < 0.0001f && std::fabs(pose[8]) < 0.0001f);
-			assert(pose[9] == 10 && pose[10] == 20.5f && pose[11] == 30);
+			const auto &body = *objects[i / parts * parts + (lod ? 0 : 1)].transform;
+			if (lod || i % 3 == 1) {
+				// the one-piece car or AC's body: yawed 90 degrees, then rolled 45
+				assert(object.texture == (lod ? 0x40123u : 0x40124u) && object.polygon == (lod ? 500u : 501u));
+				assert(object.key == uint64_t(car) << 2);
+				assert(std::fabs(pose[0]) < 0.0001f && std::fabs(pose[1] + c45) < 0.0001f);
+				assert(std::fabs(pose[4] - c45) < 0.0001f && std::fabs(pose[6] + 1) < 0.0001f);
+				assert(pose[9] == 10 && pose[10] == 20.5f && pose[11] == 30);
+			} else if (i % 3 == 0) {
+				// FEFC3F's shadow: on the track's plane (rolled 90 degrees), x narrowed by the car's roll
+				assert(object.texture == 0x40125 && object.polygon == 502 && object.key == ((uint64_t(car) << 2) | 1));
+				assert(std::fabs(length(pose, 0) - c45) < 0.0001f);
+				assert(std::fabs(length(pose, 1) - 1) < 0.0001f && std::fabs(length(pose, 2) - 1) < 0.0001f);
+				assert(std::fabs(pose[4]) < 0.0001f);
+				assert(pose[9] == 10 && pose[10] == 20 && pose[11] == 30);
+			} else {
+				// the wheel set FF13B9 picks from B4, 0.15 down the body's own up axis
+				assert(object.texture == 0x40126 && object.polygon == 503 && object.key == ((uint64_t(car) << 2) | 2));
+				for (int r = 0; r < 3; r++) {
+					assert(pose[r] == body[r] && pose[3 + r] == body[3 + r] && pose[6 + r] == body[6 + r]);
+					assert(std::fabs(pose[9 + r] - (body[9 + r] - 0.15f * body[3 + r])) < 0.0001f);
+				}
+			}
 		}
 		assert(m.work_ram() == ram && m.nvram() == nvram && m.program_rom() == rom);
 	}
-	puts("VR car distance: all 16 records, visible/inactive/player exclusion, original distant poses and no simulation writes");
+	puts("VR car distance: all 16 records, visible/inactive/player exclusion, LOD one-piece and full-detail shadow/body/wheel poses, no simulation writes");
 }
 
 struct model1_video_test {
+	static void replay_camera_transform()
+	{
+		model1::regions live_regions;
+		live_regions.title = game::id{"vr"};
+		model1 live(std::move(live_regions));
+		live.m_view->set_lightparam(7, 0.8f, 0.2f, 0.3f, 4);
+		model1::simulation_state checkpoint;
+		assert(live.save_simulation_state(checkpoint));
+		model1::replay_camera camera;
+		camera.pose.position[1] = -5;
+		camera.pose.position[2] = -10;
+		assert(!live.set_replay_camera(camera));
+		assert(!live.replay_camera_override());
+		for (bool smooth : {false, true}) {
+			auto regions = live.copy_regions();
+			regions.replay_presentation = true;
+			model1 machine(std::move(regions));
+			assert(machine.load_simulation_state(checkpoint));
+			assert(machine.m_view->lightparams[7].d == 0.8f && machine.m_view->lightparams[7].a == 0.2f);
+			const std::array<float, 12> anchor{0, 0, -1, 0, 1, 0, 1, 0, 0, 20, 30, 40};
+			machine.m_view->ayyc = std::cos(0.3f);
+			machine.m_view->ayys = std::sin(0.3f);
+			machine.m_view->vxx = 3;
+			machine.m_view->vyy = 4;
+			machine.m_view->vzz = 5;
+			machine.m_replaying = smooth;
+			if (smooth) {
+				auto &frame = machine.m_logic[1];
+				frame.list.resize(0x8000);
+				frame.slots.push_back({});
+				frame.slots.back().replay_camera_target = true;
+				std::copy(anchor.begin(), anchor.end(), frame.slots.back().mat);
+				frame.slots.back().mat[9] += 100; // The selected frame differs from the interpolated picture.
+				machine.m_blend_ok = {true};
+				machine.m_blend = machine.m_blend_from = machine.m_blend_to = {anchor};
+				machine.m_blend_light.resize(1);
+			} else {
+				machine.m_listctl[1] = 0x1f;
+				machine.m_list_replay_camera_target[0] = 0;
+				for (int i = 0; i < 12; i++) {
+					const uint32_t bits = std::bit_cast<uint32_t>(anchor[i]);
+					machine.m_display_list0[2 + i * 2] = uint16_t(bits);
+					machine.m_display_list0[3 + i * 2] = uint16_t(bits >> 16);
+				}
+			}
+			machine.set_rear_view(true);
+			const auto ram = input_replay::ram_hash(machine);
+			const auto inputs = input_replay::capture(machine);
+			assert(machine.set_replay_camera(camera));
+			machine.update_replay_camera();
+			assert(machine.m_replay_camera_active);
+			model1::point_t point;
+			point.x = 26 * machine.m_view->ayyc - 44 * machine.m_view->ayys;
+			point.y = 36;
+			point.z = 26 * machine.m_view->ayys + 44 * machine.m_view->ayyc;
+			const auto hud = point;
+			machine.free_cam_point(&point, true, true);
+			assert(std::fabs(point.x - (2 * machine.m_view->ayyc - 12 * machine.m_view->ayys)) < 1e-4f);
+			assert(std::fabs(point.y - 11) < 1e-4f);
+			assert(std::fabs(point.z - (2 * machine.m_view->ayys + 12 * machine.m_view->ayyc)) < 1e-4f);
+			point = hud;
+			machine.free_cam_point(&point, false, false);
+			assert(point.x == hud.x && point.y == hud.y && point.z == hud.z);
+			assert(machine.rear_view());
+			assert(input_replay::ram_hash(machine) == ram);
+			assert(input_replay::capture(machine).pressed == inputs.pressed);
+			assert(machine.set_replay_camera(std::nullopt));
+			machine.update_replay_camera();
+			assert(!machine.m_replay_camera_active);
+		}
+		puts("VR replay camera: isolated machines only, smooth/arcade transforms, HUD exclusion and unchanged RAM/inputs");
+	}
 	static void observe_rear_body(model1 &machine, int &replaced)
 	{
 		const auto rear_model = machine.m_gameplay.rear_view_model;
@@ -1478,12 +1806,16 @@ int main(int argc, char **argv)
 	local_join_screens();
 	rear_sky_heading();
 	rear_camera_pivot();
+	replay_standings();
+	replay_cockpit_parts();
 	observed_race();
 	scripted_inputs();
 	scenery_lists();
 	lod_settings();
+	rival_player_models();
 	animated_scenery_settings();
 	car_distance();
+	model1_video_test::replay_camera_transform();
 	if (argc > 2 && (std::string(argv[2]) == "--car-distance" || std::string(argv[2]) == "--car-distance-native"))
 		rom_car_distance(argv[1], std::string(argv[2]) == "--car-distance-native");
 	else if (argc > 2 && (std::string(argv[2]) == "--lod" || std::string(argv[2]) == "--lod-native"))
