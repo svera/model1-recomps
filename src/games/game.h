@@ -98,6 +98,7 @@ struct surface_effects
 {
 	uint16_t material;
 	bool raytrace = true;
+	bool raytrace_occluder = true; // false keeps receivers but omits this face from the BVH
 	bool hidden = false;
 	reflection_surface reflection = reflection_surface::none;
 	float emissive = 0; // relative local-light intensity

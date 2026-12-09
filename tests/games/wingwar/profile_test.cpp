@@ -68,7 +68,7 @@ int main()
 	assert(video.centered_scroll_y0 == 80 && video.centered_scroll_y1 == 304);
 	assert(video.records && video.records->camera == 0);
 	assert(video.records->records_from == 0x400000 && video.records->records_to == 0x410000);
-	assert(video.records->writers.size() == 6);
+	assert(video.records->writers.size() == 7);
 	assert(video.records->writers[0].indirect && video.records->writers[0].record_offset == -6);
 	assert(!gameplay_state{}.lod);
 	assert(gameplay_state{}.extended_draw_distance);
@@ -78,7 +78,7 @@ int main()
 	{
 		model1::regions regions;
 		regions.title = ID;
-		regions.polygons.resize(0x170000 * sizeof(float));
+		regions.polygons.resize(0x303000 * sizeof(float));
 		const float harbor_level = -2.0f;
 		for (uint32_t polygon : {0x11f5b7u, 0x12346cu, 0xc6e0fu, 0xc6d4du}) {
 			for (int offset : {11, 14})
@@ -96,11 +96,41 @@ int main()
 					std::memcpy(regions.polygons.data() + (polygon + face * 10 + offset) * sizeof(float), &y, sizeof(float));
 			}
 		}
+		for (uint32_t polygon : {0xc7453u, 0x19a485u, 0x19c092u}) {
+			for (int face = 0; face < 6; face++) {
+				const float y = std::array{-0.4f, 0.0f, 0.065f, 7.0f, 0.4f, -2.998f}[face];
+				for (int offset : {11, 14})
+					std::memcpy(regions.polygons.data() + (polygon + face * 10 + offset) * sizeof(float), &y, sizeof(float));
+			}
+		}
+		for (int face = 0; face < 4; face++) {
+			const float y = std::array{0.0f, 0.01f, 0.03f, 7.0f}[face];
+			for (int offset : {11, 14})
+				std::memcpy(regions.polygons.data() + (0xd05a6 + face * 10 + offset) * sizeof(float), &y, sizeof(float));
+		}
 		model1 machine(std::move(regions));
 		auto object = create_gameplay(machine).object;
 		const auto *rom = machine.polygon_data(false);
 		const auto *ram = machine.polygon_data(true);
+		machine.set_raytrace_reflections(true);
+		assert(!object(0, 0x40000, 0xd05a6, 4, rom).surface);
+		machine.set_raytrace_reflections(false);
 		machine.set_raytrace_shadows(true);
+		{
+			// Game-over hangar light strips lie just above the floor and must not shadow it.
+			const auto hangar = object(0, 0x40000, 0xd05a6, 4, rom);
+			assert(hangar.surface);
+			for (int face = 0; face < 4; face++) {
+				game::surface_effects floor{0x397};
+				hangar.surface(face, 0, {0, -1, 0}, true, floor);
+				assert(floor.reflection_decal == (face == 1 || face == 2));
+				assert(floor.raytrace_occluder);
+			}
+			game::surface_effects wall{0x362};
+			hangar.surface(1, 0, {1, 0, 0}, true, wall);
+			assert(!wall.reflection_decal);
+			assert(!object(0, 0x40000, 0xd05a6, 4, ram).surface);
+		}
 		for (uint32_t polygon : {0x43u, 0x10acdu, 0x28affu, 0x4d736u, 0x4d9b5u}) {
 			const auto shadow = object(0, 0x40000, polygon, 1, rom);
 			assert(shadow.surface);
@@ -115,6 +145,36 @@ int main()
 		assert(!object(0, 0x40000, 0x10ace, 1, rom).surface);
 		machine.set_raytrace_shadows(false);
 		assert(!object(0, 0x40000, 0x10acd, 1, rom).surface);
+		machine.set_raytrace_shadows(true);
+		machine.set_raytrace_reflections(true);
+		machine.write8(0x40f006, 0x0c);
+		machine.write8(0x40f007, 3);
+		for (uint16_t selection : {0, 1, 2, 3, 4, 5, 6}) {
+			machine.write16(0x40c000, selection);
+			for (const auto *data : {rom, ram}) {
+				assert(!object(0, 0x40000, 0x12346c, 1, data).raytrace);
+				assert(!object(0, 0x40000, 0x10acd, 1, data).surface);
+			}
+			assert(machine.rt_shadows_enabled() && machine.rt_reflections_enabled());
+		}
+		machine.write8(0x40f007, 8);
+		for (const auto *data : {rom, ram}) {
+			assert(!object(0, 0x40000, 0x12346c, 1, data).raytrace);
+			assert(!object(0, 0x40000, 0x10acd, 1, data).surface);
+		}
+		assert(machine.rt_shadows_enabled() && machine.rt_reflections_enabled());
+		for (uint8_t subphase : {7, 9, 0x0a, 0x0f}) {
+			machine.write8(0x40f007, subphase);
+			assert(object(0, 0x40000, 0x12346c, 1, rom).raytrace);
+			assert(object(0, 0x40000, 0x10acd, 1, rom).surface);
+		}
+		machine.write8(0x40f006, 2);
+		machine.write8(0x40f007, 3);
+		assert(object(0, 0x40000, 0x12346c, 1, rom).raytrace);
+		machine.write8(0x40f006, 0);
+		machine.write8(0x40f007, 0);
+		machine.write16(0x40c000, 0);
+		machine.set_raytrace_shadows(false);
 		machine.set_raytrace_reflections(true);
 		const auto river = object(0, 0x46aa4, 0xc7453, 212, rom);
 		assert(river.surface);
@@ -126,6 +186,44 @@ int main()
 		river.surface(0, 0, {0, -1, 0}, true, land);
 		assert(wall.reflection == game::reflection_surface::none && land.reflection == game::reflection_surface::none);
 		assert(!object(0, 0x46aa4, 0xc7453, 212, ram).surface);
+		for (const auto &[polygon, pen] : {std::pair{0xc7453u, uint16_t{0x217}},
+				std::pair{0x170abfu, uint16_t{0x217}}, std::pair{0x1949efu, uint16_t{0x217}},
+				std::pair{0x1976d6u, uint16_t{0x217}}, std::pair{0x1cb1eau, uint16_t{6}},
+				std::pair{0x1cbaddu, uint16_t{6}}, std::pair{0x300000u, uint16_t{6}},
+				std::pair{0x300be1u, uint16_t{6}}, std::pair{0x302dc1u, uint16_t{6}}}) {
+			for (bool reflections : {false, true}) {
+				machine.set_raytrace_shadows(true);
+				machine.set_raytrace_reflections(reflections);
+				const auto lake = object(0, 0x40000, polygon, 1, rom);
+				assert(lake.surface);
+				game::surface_effects water{pen}, bank{0x216}, side{pen}, ceiling{pen};
+				lake.surface(0, 0, {0, -1, 0}, true, water);
+				lake.surface(0, 0, {0, -1, 0}, true, bank);
+				lake.surface(0, 0, {1, 0, 0}, true, side);
+				lake.surface(0, 0, {0, 1, 0}, true, ceiling);
+				assert((water.reflection == game::reflection_surface::water) == reflections);
+				assert(!water.raytrace_occluder && water.raytrace && !water.hidden);
+				assert(bank.reflection == game::reflection_surface::none);
+				assert(bank.raytrace_occluder);
+				assert(side.reflection == game::reflection_surface::none && side.raytrace_occluder);
+				assert(ceiling.reflection == game::reflection_surface::none && ceiling.raytrace_occluder);
+				assert(!object(0, 0x40000, polygon, 1, ram).surface);
+			}
+		}
+		game::surface_effects outside_cave{6};
+		object(0, 0x40000, 0x1cbade, 1, rom).surface(0, 0, {0, -1, 0}, true, outside_cave);
+		assert(outside_cave.reflection == game::reflection_surface::none && outside_cave.raytrace_occluder);
+		assert(!object(0, 0x40000, 0x300be2, 1, rom).surface);
+		for (uint32_t beam : {0xcf417u, 0xcf57cu}) {
+			assert(!object(0, 0x40000, beam, 1, rom).raytrace_occluder);
+			assert(object(0, 0x40000, beam, 1, ram).raytrace_occluder);
+		}
+		assert(object(0, 0x40000, 0xcf418, 1, rom).raytrace_occluder);
+		game::surface_effects outside_desert{0x217};
+		object(0, 0x40000, 0x1d0000, 1, rom).surface(0, 0, {0, -1, 0}, true, outside_desert);
+		assert(outside_desert.reflection == game::reflection_surface::none);
+		assert(outside_desert.raytrace_occluder);
+		machine.set_raytrace_shadows(false);
 		for (uint32_t polygon : {0x102b4bu, 0x116e31u}) {
 			const auto park = object(0, 0x40000, polygon, 1, rom);
 			assert(park.surface);
@@ -176,7 +274,22 @@ int main()
 			assert(raised.reflection == game::reflection_surface::none);
 			assert(roof_trim.reflection == game::reflection_surface::none);
 		}
-		assert(!object(0, 0x40000, 0x1cffff, 1, rom).surface);
+		// The countryside river uses a body pen and a lighter streak pen.
+		for (const auto &[polygon, pen] : {std::pair{0x1d9325u, 0x1f2u}, std::pair{0x1db1eeu, 0x1f3u},
+				std::pair{0xc7fcdu, 0x1f2u}}) {
+			game::surface_effects stream{static_cast<uint16_t>(pen)}, bank{static_cast<uint16_t>(pen)};
+			const auto model = object(0, 0x40000, polygon, 1, rom);
+			assert(model.surface);
+			model.surface(0, 0, {0.109f, -0.934f, 0.34f}, true, stream);
+			model.surface(0, 0, {1, 0, 0}, true, bank);
+			assert(stream.reflection == game::reflection_surface::water);
+			assert(bank.reflection == game::reflection_surface::none);
+		}
+		assert(!object(0, 0x40000, 0xc7fce, 1, rom).surface);
+		game::surface_effects outside_forest{0x2c4};
+		const auto outside = object(0, 0x40000, 0x1cffff, 1, rom);
+		if (outside.surface) outside.surface(0, 0, {0, -1, 0}, true, outside_forest);
+		assert(outside_forest.reflection == game::reflection_surface::none);
 		assert(!object(0, 0x5b471, 0xa7, 10, ram).raytrace);
 		assert(object(0, 0x5b471, 0xa7, 10, rom).raytrace);
 		assert(!object(0, 0x43364, 0x48450, 650, rom).raytrace);
@@ -186,6 +299,30 @@ int main()
 		for (bool shadows : {false, true}) for (bool reflections : {false, true}) {
 			machine.set_raytrace_shadows(shadows);
 			machine.set_raytrace_reflections(reflections);
+			for (const auto &[polygon, face, pen] : {std::tuple{0xc7453u, 0, 0x216u},
+					std::tuple{0xc7453u, 5, 0x11u},
+					std::tuple{0x19a485u, 1, 0x216u}, std::tuple{0x19c092u, 2, 0x293u},
+					std::tuple{0x19c092u, 2, 0x295u}}) {
+				const auto model = object(0, 0x40000, polygon, 6, rom);
+				if (!shadows && !reflections) {
+					assert(!model.surface);
+					continue;
+				}
+				assert(model.surface);
+				game::surface_effects ground{static_cast<uint16_t>(pen)}, raised{static_cast<uint16_t>(pen)},
+					wall{static_cast<uint16_t>(pen)}, other{0x297};
+				model.surface(face, 0, {0, -1, 0}, true, ground);
+				model.surface(3, 0, {0, -1, 0}, true, raised);
+				model.surface(face, 0, {1, 0, 0}, true, wall);
+				model.surface(face, 0, {0, -1, 0}, true, other);
+				const bool river_backdrop = polygon == 0xc7453 && pen == 0x11;
+				assert(ground.reflection_decal == !river_backdrop);
+				assert(ground.raytrace_occluder == !river_backdrop);
+				assert(ground.raytrace && !ground.hidden);
+				assert(!raised.reflection_decal && !wall.reflection_decal && !other.reflection_decal);
+				assert(raised.raytrace_occluder && wall.raytrace_occluder && other.raytrace_occluder);
+				assert(!object(0, 0x40000, polygon, 5, ram).surface);
+			}
 			for (uint32_t polygon : {0x1043b7u, 0x1082b4u, 0x114ef9u, 0x153920u}) {
 				const auto building = object(0, 0x40000, polygon, 3, rom);
 				for (uint16_t pen : {0x228, 0x23a}) {

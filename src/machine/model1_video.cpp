@@ -2223,7 +2223,8 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 					a += offset; b += offset; c += offset; d += offset;
 				}
 			}
-			cquad.rt_source = effect.raytrace_occluder ? uint32_t(m_rt_triangles.size() / 2) :
+			const bool occluder = effect.raytrace_occluder && surface.raytrace_occluder;
+			cquad.rt_source = occluder ? uint32_t(m_rt_triangles.size() / 2) :
 				model1_raytrace::receiver_only_source;
 			uint32_t rt_colour = 0;
 			if (rt_reflections_enabled() && tex_adr >= 0x40000) {
@@ -2244,7 +2245,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			}
 			const bool single_sided = !(flags & 0x00004000);
 			const uint32_t group = surface.emissive_cluster ? emissive_group : UINT32_MAX;
-			if (effect.raytrace_occluder) {
+			if (occluder) {
 				m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive, group});
 				m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive, group});
 			}

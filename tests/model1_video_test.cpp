@@ -2445,6 +2445,30 @@ struct model1_video_test
 		assert(m.m_rec_rt_receivers[0].source == receiver_only_source);
 		assert(m.m_rec_rt_receivers[0].flags == (RT_WATER | RT_SHADOW));
 
+		const float next_face[] = {0, 0, -1, 0, -2, 4, 8, 2, 4, 8};
+		std::copy(std::begin(next_face), std::end(next_face), poly + 16);
+		std::memcpy(poly + 16, &flags, sizeof flags);
+		m.m_gameplay.object = [](uint32_t, uint32_t, uint32_t, uint32_t, const float *) {
+			game::object_effects effect;
+			effect.surface = [](int face, uint32_t, const std::array<float, 3> &, bool, game::surface_effects &surface) {
+				if (face == 0) {
+					surface.raytrace_occluder = false;
+					surface.reflection = game::reflection_surface::water;
+				}
+			};
+			return effect;
+		};
+		m.m_pointpt = m.m_pointdb.get();
+		m.m_quadpt = m.m_quaddb.get();
+		m.m_rt_triangles.clear();
+		m.push_object(0x40000, 0x800000, 2, depth, 1);
+		assert(m.m_quadpt - m.m_quaddb.get() == 2);
+		assert(m.m_rt_triangles.size() == 2);
+		assert(m.m_quaddb[0].rt_source == receiver_only_source);
+		assert(m.m_quaddb[0].rt_reflection == RT_WATER);
+		assert(m.m_quaddb[1].rt_source == 0);
+		assert(m.m_quaddb[1].rt_reflection == 0);
+
 		model1::regions wingwar_regions{};
 		wingwar_regions.title = game::id{"wingwar"};
 		model1 wingwar(std::move(wingwar_regions));

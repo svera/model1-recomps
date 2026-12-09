@@ -313,20 +313,40 @@ Wing War uses the same viewport-batch ray tracer, with separate Off, Half and Fu
 settings for shadows and reflections. Both default to Off. Its gameplay object
 callback excludes the background sky and attract-mode 3D title logo from the BVH
 and suppresses aircraft shadow models in the traced world pass only when shadows
-are enabled; reflections alone retain the original shadows. Water receivers are
+are enabled; reflections alone retain the original shadows. Mode and aircraft
+selection, the stage-intro bracket/versus screen and their camera transitions
+retain the original lighting, bypassing RT
+without changing the player's shadow or reflection settings. Water receivers are
 identified by their scenery model, palette entry and upward-facing normal. The
-canyon river, forest lake, city-park lakes and harbor/coast water use the shared
-water reflection material. Harbor water is recognised between y = -2 and its
+canyon river and desert lakes (both distant and detailed scenery), forest lake
+and countryside stream (including its distant strip model), city-park lakes and
+harbor/coast water use the shared
+water reflection material. The desert tunnel's stepped pools use a separate
+dark-blue material, restricted to its five pool models (two in desert scenery,
+three continuing in the high scenery bank) and upward-facing surfaces.
+Harbor water is recognised between y = -2 and its
 gently sloped shorelines at about y = -1, including the separate palette entry
 used under bridges; roofs sharing the water palette entry sit higher and are
 excluded. In widescreen, the artificially extended ground
 remains a receiver but is excluded from the BVH: its huge coplanar triangles
 otherwise produce spurious water shadows and reflections. Harbor/industrial
 ground plates and raised road paint are reflection decals, not shadow casters, so overlapping ground layers
-cannot produce broad false shadows; buildings and other elevated geometry still
-cast shadows. Coplanar window strips and glazed facade artwork are also reflection
-decals when reflections are enabled: only their traced geometry is lifted, so
-window and wall hits no longer alternate colours. Structural walls and roofs
+cannot produce broad false shadows. The desert's overlapping base terrain, flat
+ground tiles and raised road paint use the same policy; rocks, trees, cliffs,
+buildings and other elevated geometry still
+cast shadows. Desert water faces are receiver-only: they remain visible, reflect
+scenery and receive shadows, but are omitted from the BVH so overlapping water
+layers cannot cast false shadows or reflect one another's dark undersides.
+The coarse flat river backdrop intersects the detailed water and is likewise
+receiver-only, preventing its underside from forming a dark band in reflections.
+The continue screen's translucent searchlight beams are omitted from the BVH, so
+they neither cast shadows nor appear as solid reflection hits.
+The game-over hangar paints its diagonal light strips 1–3 cm above the floor;
+these are decals too, so they no longer cast striped shadows across the floor
+and the GAME OVER lettering.
+Coplanar window strips and glazed facade artwork are also reflection decals when
+reflections are enabled: only their traced geometry is lifted, so window and wall
+hits no longer alternate colours. Structural walls and roofs
 remain shadow casters, and the original raster geometry is unchanged.
 The renderer still only traces geometry in the
 same viewport batch, and reflections and hard shadows are experimental; CPU
@@ -1989,6 +2009,20 @@ frame for its first second, and every list of it was drawn unblended, at 30 pict
 units or more. Static scenery, including renderer-only Full-distance copies, follows one camera motion;
 extra copies keep their current anchor-relative offsets instead of blending unrelated anchors.
 The arcade simulation, original display-list bytes, and 30 FPS default are unchanged.
+
+The animated `YOU LOST` and `YOU WON` messages use scratch matrices outside the moving-record
+range, but their glyphs move in view space, not with the scenery. Their eight distinct glyph
+models use the existing foreground-overlay metadata, like VR's rotating `GAME OVER`. Each letter
+blends from its own older on-screen pose, including the two occurrences of `O`, without inheriting
+flight-camera movement. Newly appearing letters retain their current pose until a matching older
+letter exists; the arcade animation and timing remain unchanged.
+
+The forest waterfall's falling sheets swap ROM models every game frame. They're drawn through the shared
+routine at `0x279a`, called from `0x38314`, with R24 holding a moving-object record. Without a known
+writer, they had no owner: the new model couldn't pair with the old one, so they were drawn at the
+newer camera's pose while the scenery followed the interpolated camera, and they wobbled against the
+cliff. That writer and caller are registered as a non-camera-follow record writer. Each sheet now
+pairs by its record and blends in world space with the scenery.
 
 `make test-wingwar-interpolation` runs 3,200 attract frames with Arcade and Full distance,
 checking recovered camera poses against completed matrices, stable moving-record pairing,

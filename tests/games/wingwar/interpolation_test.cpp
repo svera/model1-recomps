@@ -164,6 +164,90 @@ struct model1_video_test
 		}
 	}
 
+	// The forest waterfall's sheets swap models every game frame; their record keeps them paired
+	// and moving in the world, not left where the newer camera puts them.
+	static void waterfall(model1 &m)
+	{
+		const uint32_t stack = 0x40ff00, saved = m.read32(stack);
+		m.write32(stack, 0x038314);
+		m.cpu().set_reg(31, stack);
+		m.cpu().set_reg(32, 0x00279a);
+		m.cpu().set_reg(24, 0x401600);
+		m.list_written(0, 0x100);
+		m.write32(stack, saved);
+		assert(m.m_list_owner[0][0x100] == 0x401600 && !m.m_list_camera_follow[0][0x100]);
+
+		model1::logic_frame a, b;
+		a.has_camera = b.has_camera = true;
+		a.frame = 10;
+		b.frame = 12;
+		a.camera = b.camera = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
+		b.camera[9] = -4;
+		auto sheet = [](uint32_t poly, float x, float y) {
+			model1::slot s;
+			s.owner = 0x401600;
+			s.camera_follow = false;
+			s.polys = { poly };
+			s.mat[0] = s.mat[4] = s.mat[8] = 1;
+			s.mat[9] = x;
+			s.mat[10] = y;
+			s.mat[11] = 100;
+			return s;
+		};
+		a.slots = { sheet(0x2cbaa1, 10, -2) };
+		b.slots = { sheet(0x2cbdf0, 6, 0) };
+		m.blend_slots(a, b, .5);
+		assert(!m.m_blend_cut && m.m_blend_ok[0]);
+		assert(std::abs(m.m_blend[0][9] - 8) < 0.01f && std::abs(m.m_blend[0][10] + 1) < 0.01f);
+	}
+
+	static void result_letters(model1 &m)
+	{
+		for (const std::vector<uint32_t> &word : {
+			std::vector<uint32_t>{ 0xdd9cf, 0xdc921, 0xdd5f3, 0xdc6f0, 0xdc921, 0xdd257, 0xdd574 },
+			std::vector<uint32_t>{ 0xdd9cf, 0xdc921, 0xdd5f3, 0xdd7e1, 0xdc921, 0xdc866 } }) {
+			model1::logic_frame a, b;
+			a.frame = 10;
+			b.frame = 12;
+			a.has_camera = b.has_camera = true;
+			a.camera = b.camera = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
+			b.camera[9] = -6;
+			for (size_t i = 0; i < word.size(); i++) {
+				model1::slot old;
+				old.owner = 1; // The text writer uses a scratch matrix, not a world object record.
+				old.polys = { word[i] };
+				old.mat[0] = old.mat[4] = old.mat[8] = 1;
+				old.mat[9] = float(i) * 3 - 10;
+				old.mat[10] = 1;
+				old.mat[11] = 20 + float(i);
+				a.slots.push_back(old);
+				auto current = old;
+				current.mat[0] = current.mat[8] = std::cos(.2f);
+				current.mat[2] = -std::sin(.2f);
+				current.mat[6] = std::sin(.2f);
+				current.mat[9] += .8f + float(i) * .1f;
+				current.mat[10] -= .4f;
+				current.mat[11] -= 1.5f;
+				b.slots.push_back(current);
+			}
+			for (float alpha : { 0.0f, .25f, .5f, .75f, .99f }) {
+				m.blend_slots(a, b, alpha);
+				assert(!m.m_blend_cut);
+				for (size_t i = 0; i < word.size(); i++) {
+					assert(m.m_blend_ok[i]);
+					for (int k = 0; k < 12; k++) {
+						assert(std::abs(m.m_blend_from[i][k] - a.slots[i].mat[k]) < 1e-5f);
+						const float expected = std::lerp(a.slots[i].mat[k], b.slots[i].mat[k], alpha);
+						assert(std::abs(m.m_blend[i][k] - expected) < 1e-5f);
+					}
+				}
+			}
+			a.slots.pop_back();
+			m.blend_slots(a, b, .5);
+			assert(!m.m_blend_ok.back()); // A newly appearing letter has no older pose.
+		}
+	}
+
 	// "Take control!": no camera, a floor of 256 tiles in one sloping plane scrolling past the
 	// plane and the controls. The move fitted to the tiles' places must be a turn: a shear fits
 	// places in a plane as well, and taken back by it each tile started 150 units off.
@@ -447,6 +531,8 @@ int main(int argc, char **argv)
 		m.reset();
 		m.set_smooth(true);
 		model1_video_test::letters(m);
+		model1_video_test::result_letters(m);
+		model1_video_test::waterfall(m);
 	}
 	{
 		model1 m(load_regions(argv[1], game::wingwar::ID));
