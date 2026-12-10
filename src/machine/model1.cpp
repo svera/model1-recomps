@@ -7,6 +7,7 @@
 #include <optional>
 #include <unordered_map>
 #include "model1.h"
+#include "../games/vr/profile.h"
 
 namespace {
 constexpr int CPU_CLOCK = 16000000;          // 32 MHz XTAL / 2
@@ -266,6 +267,7 @@ bool model1::load_simulation_state(const simulation_state &saved, bool include_l
 	if (m_comm) m_comm->load_state(*saved.link);
 	if (m_audio) m_audio->reset();
 	m_audio_out.clear();
+	m_audio_effects_out.clear();
 
 	m_shown = m_unshown = false;
 	m_render_done = false;
@@ -393,7 +395,8 @@ void model1::run_scanline()
 	if (sample) sample->io += end_io - begin_io;
 #endif
 	if (m_audio)
-		m_audio->run(CYCLES_PER_LINE * 1e6 / CPU_CLOCK, m_audio_out);
+		m_audio->run(CYCLES_PER_LINE * 1e6 / CPU_CLOCK, m_audio_out,
+			m_effects_recording ? &m_audio_effects_out : nullptr);
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
 	if (sample && m_audio) sample->audio += sample->now() - end_io;
 #endif
@@ -516,7 +519,8 @@ void model1::uart_tick(int cycles)
 
 void model1::enable_sound()
 {
-	m_audio = std::make_unique<m1audio>(m_regions.sndcpu, m_regions.pcm1, m_regions.pcm2);
+	m_audio = std::make_unique<m1audio>(m_regions.sndcpu, m_regions.pcm1, m_regions.pcm2,
+		m_regions.title == game::vr::ID);
 	if (!m_regions.mpegcpu.empty() && !m_regions.mpeg.empty())
 		m_audio->attach_dsb(m_regions.mpegcpu, m_regions.mpeg);
 	m_audio->reset();

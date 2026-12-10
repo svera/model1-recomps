@@ -448,6 +448,8 @@ public:
 	void set_volumes(float music, float effects);   // music / effects and voices, 1 = as the cabinet
 	m1audio *audio() { return m_audio.get(); }
 	std::vector<int16_t> m_audio_out;
+	void set_effects_recording(bool on) { m_effects_recording = on; m_audio_effects_out.clear(); }
+	std::vector<int16_t> m_audio_effects_out;
 
 	struct spoint_t
 	{
@@ -984,6 +986,7 @@ private:
 	int m_uart_txbuf = -1, m_uart_shift = -1, m_uart_rx = -1;
 	int m_uart_shift_left = 0, m_uart_rx_left = 0;
 	std::unique_ptr<class m1audio> m_audio;
+	bool m_effects_recording = false;
 	void uart_write(uint8_t v);
 	uint8_t uart_status();
 	uint8_t uart_read();

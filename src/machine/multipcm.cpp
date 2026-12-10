@@ -435,12 +435,14 @@ void gew_pcm_device::reset()
 //  sound_stream_update - handle a stream update
 //-------------------------------------------------
 
-void gew_pcm_device::generate(int16_t *outl, int16_t *outr, int samples)
+void gew_pcm_device::generate(int16_t *outl, int16_t *outr, int samples,
+	int16_t *effects_l, int16_t *effects_r, uint32_t effects_mask)
 {
 	for (int32_t i = 0; i < samples; ++i)
 	{
 		int32_t smpl = 0;
 		int32_t smpr = 0;
+		int32_t effect_l = 0, effect_r = 0;
 		int32_t send = 0;
 		for (int32_t sl = 0; sl < m_voices; ++sl)
 		{
@@ -512,8 +514,14 @@ void gew_pcm_device::generate(int16_t *outl, int16_t *outr, int samples)
 
 				sample = (sample * envelope_generator_update(slot)) >> 10;
 
-				smpl += (m_left_pan_table[vol] * sample) >> TL_SHIFT;
-				smpr += (m_right_pan_table[vol] * sample) >> TL_SHIFT;
+				const int32_t left = (m_left_pan_table[vol] * sample) >> TL_SHIFT;
+				const int32_t right = (m_right_pan_table[vol] * sample) >> TL_SHIFT;
+				smpl += left;
+				smpr += right;
+				if (effects_l && (effects_mask & (1u << sl))) {
+					effect_l += left;
+					effect_r += right;
+				}
 
 				// the effect send is mono and taken before the pan
 				if (slot.m_dsp_send)
@@ -523,6 +531,10 @@ void gew_pcm_device::generate(int16_t *outl, int16_t *outr, int samples)
 
 		outl[i] = int16_t(std::clamp(smpl, -32768, 32767));
 		outr[i] = int16_t(std::clamp(smpr, -32768, 32767));
+		if (effects_l) {
+			effects_l[i] = int16_t(std::clamp(effect_l, -32768, 32767));
+			effects_r[i] = int16_t(std::clamp(effect_r, -32768, 32767));
+		}
 		(void)send;
 	}
 }

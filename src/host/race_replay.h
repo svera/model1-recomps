@@ -262,6 +262,7 @@ public:
 	std::string begin_frame()
 	{
 		if (!m_active || m_in_frame || m_machine.scanline()) return "invalid replay frame boundary";
+		m_machine.m_audio_effects_out.clear();
 		if (!grow(m_data->frames)) return m_error;
 		m_data->frames.emplace_back();
 		auto &frame = m_data->frames.back();
@@ -294,13 +295,13 @@ public:
 			bool(m_machine.link()) != bool(m_data->frames.back().simulation->link))
 			m_error = "replay link event was not captured";
 		if (m_error.empty()) m_data->frames.back().ram_hash = input_replay::ram_hash(m_machine);
-		if (m_error.empty() && !m_machine.m_audio_out.empty()) {
-			const size_t samples = m_machine.m_audio_out.size();
+		if (m_error.empty() && !m_machine.m_audio_effects_out.empty()) {
+			const size_t samples = m_machine.m_audio_effects_out.size();
 			if (samples > SIZE_MAX / sizeof(int16_t)) return m_error = "replay recording memory limit reached";
 			if (!can_allocate(samples * sizeof(int16_t))) return m_error;
 			try {
 				auto &audio = m_data->frames.back().audio;
-				audio = m_machine.m_audio_out;
+				audio = m_machine.m_audio_effects_out;
 				const size_t allocated = audio.capacity() * sizeof(int16_t);
 				if (allocated > m_max_bytes - m_bytes) return m_error = "replay recording memory limit reached";
 				m_bytes += allocated;
@@ -353,6 +354,7 @@ public:
 			m_machine.replay_sound_observer = {};
 		}
 		if (m_scenes) m_machine.set_scene_recording(false);
+		m_machine.set_effects_recording(false);
 		m_active = false;
 		m_in_frame = false;
 	}
@@ -376,6 +378,7 @@ private:
 	{
 		try {
 			m_active = true;
+			m_machine.set_effects_recording(true);
 			if (m_scenes) m_machine.set_scene_recording(true);
 			if (!m_simulation) return {};
 			m_machine.replay_link_observer = [this](uint64_t number, const m1comm &link) {

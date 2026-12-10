@@ -2599,7 +2599,12 @@ menu time. During a solo race, the pause menu offers Resume race, Replay when
 the current recording is available, Display, Sound, Controls and Quit. Entering
 replay replaces Replay with Back to replay; Resume race exits replay and restores
 the live race. Sound settings remain available. Free camera is available during replay and operates
-on the replay viewer; Live Monitor remains hidden. Recorded replay sound plays
+on the replay viewer; Live Monitor remains hidden. Replay recording captures
+an effects-only stereo mix separately from live audio. Virtua Racing shares both
+MultiPCMs between music and effects: its ROM command descriptors identify track
+ownership, including voices reused for effects. Music voices are excluded before
+mixing; reserved engine/tire voices and FM effects remain audible. Live volumes
+are unchanged. Recorded replay sound plays
 in either direction at every speed, with SDL adjusting its speed and pitch
 from 0.25x to 4x. Rewind reverses recorded stereo sample frames while preserving
 the left and right channels; changing direction clears queued audio. Paused

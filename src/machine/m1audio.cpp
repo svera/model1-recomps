@@ -6,6 +6,7 @@ extern "C" {
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <stdexcept>
 
 namespace {
 m1audio *g_board;
@@ -43,9 +44,12 @@ struct m1audio::ym_glue : ymfm::ymfm_interface
 	}
 };
 
-m1audio::m1audio(std::vector<uint8_t> &sndcpu, std::vector<uint8_t> &pcm1, std::vector<uint8_t> &pcm2)
+m1audio::m1audio(std::vector<uint8_t> &sndcpu, std::vector<uint8_t> &pcm1, std::vector<uint8_t> &pcm2,
+	bool vr_replay_audio)
 	: m_rom(sndcpu), m_pcm1_rom(pcm1), m_pcm2_rom(pcm2), m_ram(0x10000), m_ym(std::make_unique<ym_glue>())
 {
+	m_vr_replay_audio = vr_replay_audio;
+	if (m_vr_replay_audio) init_vr_replay_audio();
 	if (g_board) m68k_get_context(g_board->m_cpu_context.data());
 	m_pcm1.read_byte = [this](uint32_t a) -> uint8_t {
 		a &= 0x3fffff;
@@ -91,6 +95,7 @@ void m1audio::reset()
 	m_uart_mode_next = true;
 	m_uart_cmd = 0;
 	m_bank1 = m_bank2 = 0;
+	m_replay_music_voices[0] = m_replay_music_voices[1] = 0;
 	m_pcm1.reset();
 	m_pcm2.reset();
 	m_ym->chip.reset();
@@ -101,6 +106,49 @@ void m1audio::reset()
 	// without it the slice's last interpolation would often need a sample not produced yet.
 	m_dsb_buf.l.assign(DSB_LEAD, 0); m_dsb_buf.r.assign(DSB_LEAD, 0); m_dsb_buf.pos = 0;
 	find_idle_loops();
+}
+
+void m1audio::init_vr_replay_audio()
+{
+	// VR's command table distinguishes music (which clears prior tracks) from effects.
+	// Each descriptor contains a destination track and its initial sequence pointer.
+	if (m_rom.size() < 0x982) throw std::runtime_error("VR replay audio: sound command table is missing");
+	auto read32 = [this](size_t a) {
+		return uint32_t(m_rom[a]) << 24 | uint32_t(m_rom[a + 1]) << 16 |
+			uint32_t(m_rom[a + 2]) << 8 | m_rom[a + 3];
+	};
+	for (size_t a = 0x58a; a < 0x982; a += 8) {
+		const size_t descriptor = read32(a);
+		const uint32_t handler = read32(a + 4);
+		if (handler != 0x9f6 && handler != 0xa00 && handler != 0xa5e) continue;
+		if (descriptor >= m_rom.size() || m_rom.size() - descriptor < 2 ||
+			size_t(m_rom[descriptor]) > (m_rom.size() - descriptor - 2) / 14)
+			throw std::runtime_error("VR replay audio: invalid sound track descriptor");
+		for (size_t track = 0; track < m_rom[descriptor]; ++track) {
+			const uint32_t sequence = read32(descriptor + 8 + track * 14);
+			if (sequence >= m_rom.size())
+				throw std::runtime_error("VR replay audio: invalid sound sequence");
+			const bool music = handler == 0x9f6;
+			auto [entry, inserted] = m_replay_sequences.emplace(sequence, music);
+			if (!inserted && entry->second != music)
+				throw std::runtime_error("VR replay audio: ambiguous sound sequence");
+		}
+	}
+}
+
+void m1audio::update_replay_voice(uint32_t address)
+{
+	if (!m_vr_replay_audio || address < 0xf00400 || address >= 0xf01200 ||
+		(address & 0x3f) != 5) return;
+	const uint32_t track = (address - 0xf00400) / 0x40;
+	const size_t a = (address & ~0x3fu) - 0xf00000 + 2;
+	const uint32_t sequence = uint32_t(m_ram[a]) << 24 | uint32_t(m_ram[a + 1]) << 16 |
+		uint32_t(m_ram[a + 2]) << 8 | m_ram[a + 3];
+	const auto entry = m_replay_sequences.find(sequence);
+	if (entry == m_replay_sequences.end()) return;
+	const uint32_t voice = 1u << (track % 28);
+	if (entry->second) m_replay_music_voices[track / 28] |= voice;
+	else m_replay_music_voices[track / 28] &= ~voice;
 }
 
 // ---- the sound program's busy loops ----
@@ -245,7 +293,12 @@ void m1audio::write16(uint32_t a, uint16_t v)
 {
 	a &= 0xfffffe;
 	m_changes++;
-	if (a >= 0xf00000 && a < 0xf10000) { m_ram[a - 0xf00000] = v >> 8; m_ram[a - 0xf00000 + 1] = uint8_t(v); return; }
+	if (a >= 0xf00000 && a < 0xf10000) {
+		m_ram[a - 0xf00000] = v >> 8;
+		m_ram[a - 0xf00000 + 1] = uint8_t(v);
+		update_replay_voice(a + 1);
+		return;
+	}
 	if (a == 0xc50000) { m_bank1 = v & 3; return; }
 	if (a == 0xc70000) { m_bank2 = v & 3; return; }
 	write8(a + 1, uint8_t(v));
@@ -254,7 +307,11 @@ void m1audio::write16(uint32_t a, uint16_t v)
 void m1audio::write8(uint32_t a, uint8_t v)
 {
 	m_changes++;
-	if (a >= 0xf00000 && a < 0xf10000) { m_ram[a - 0xf00000] = v; return; }
+	if (a >= 0xf00000 && a < 0xf10000) {
+		m_ram[a - 0xf00000] = v;
+		update_replay_voice(a);
+		return;
+	}
 	if ((a & ~1u) == 0xc50000) { if (a & 1) m_bank1 = v & 3; return; }
 	if ((a & ~1u) == 0xc70000) { if (a & 1) m_bank2 = v & 3; return; }
 	if (!(a & 1)) return;
@@ -285,7 +342,7 @@ int m1audio::irq_ack(int) { return M68K_INT_ACK_AUTOVECTOR; }
 
 // ---- running and mixing ----
 
-void m1audio::run(double usec, std::vector<int16_t> &out)
+void m1audio::run(double usec, std::vector<int16_t> &out, std::vector<int16_t> *effects_out)
 {
 	activate();
 	// a received byte reaches the UART's buffer when the previous one has been read
@@ -313,13 +370,19 @@ void m1audio::run(double usec, std::vector<int16_t> &out)
 	if (npcm > 0) {
 		// (kept between calls: this runs every scanline, and a new buffer each time was ~100k allocations a second)
 		auto &l1 = m_tmp[0], &r1 = m_tmp[1], &l2 = m_tmp[2], &r2 = m_tmp[3];
+		auto &e1l = m_tmp[4], &e1r = m_tmp[5], &e2l = m_tmp[6], &e2r = m_tmp[7];
 		for (auto &t : m_tmp) t.resize(npcm);
-		m_pcm1.generate(l1.data(), r1.data(), npcm);
-		m_pcm2.generate(l2.data(), r2.data(), npcm);
+		m_pcm1.generate(l1.data(), r1.data(), npcm, m_vr_replay_audio ? e1l.data() : nullptr,
+			m_vr_replay_audio ? e1r.data() : nullptr, ~m_replay_music_voices[0]);
+		m_pcm2.generate(l2.data(), r2.data(), npcm, m_vr_replay_audio ? e2l.data() : nullptr,
+			m_vr_replay_audio ? e2r.data() : nullptr, ~m_replay_music_voices[1]);
 		for (int i = 0; i < npcm; i++) {
 			// MAME's routes: each MultiPCM at 0.5 (times the player's music and effects volumes)
 			m_pcm_buf.l.push_back(0.5f * (m_music * l1[i] + m_effects * l2[i]));
 			m_pcm_buf.r.push_back(0.5f * (m_music * r1[i] + m_effects * r2[i]));
+			// Keep interpolation history ready when recording starts mid-race.
+			m_effects_buf.l.push_back(0.5f * m_effects * (m_vr_replay_audio ? int(e1l[i]) + e2l[i] : l2[i]));
+			m_effects_buf.r.push_back(0.5f * m_effects * (m_vr_replay_audio ? int(e1r[i]) + e2r[i] : r2[i]));
 		}
 	}
 	for (int i = 0; i < nym; i++) {
@@ -329,6 +392,10 @@ void m1audio::run(double usec, std::vector<int16_t> &out)
 		// MAME's route: 0.30
 		m_ym_buf.l.push_back(0.30f * m_music * o.data[0]);
 		m_ym_buf.r.push_back(0.30f * m_music * o.data[1]);
+		if (m_vr_replay_audio) {
+			m_ym_effects_buf.l.push_back(0.30f * m_effects * o.data[0]);
+			m_ym_effects_buf.r.push_back(0.30f * m_effects * o.data[1]);
+		}
 	}
 
 	if (m_dsb) {
@@ -360,6 +427,17 @@ void m1audio::run(double usec, std::vector<int16_t> &out)
 		if (m_dsb) take(m_dsb_buf, dstep, k, dl, dr);
 		out.push_back(int16_t(std::clamp(pl + yl + dl, -32768.0f, 32767.0f)));
 		out.push_back(int16_t(std::clamp(pr + yr + dr, -32768.0f, 32767.0f)));
+		if (effects_out) {
+			float el, er;
+			take(m_effects_buf, pstep, k, el, er);
+			if (m_vr_replay_audio) {
+				float fl, fr;
+				take(m_ym_effects_buf, ystep, k, fl, fr);
+				el += fl; er += fr;
+			}
+			effects_out->push_back(int16_t(std::clamp(el, -32768.0f, 32767.0f)));
+			effects_out->push_back(int16_t(std::clamp(er, -32768.0f, 32767.0f)));
+		}
 	}
 	// drop consumed input, keep one sample of history for the interpolation
 	auto consume = [](src_buf &b, double step, int k) {
@@ -371,6 +449,8 @@ void m1audio::run(double usec, std::vector<int16_t> &out)
 		b.pos -= drop;
 	};
 	consume(m_pcm_buf, pstep, nout);
+	consume(m_effects_buf, pstep, nout);
 	consume(m_ym_buf, ystep, nout);
+	if (m_vr_replay_audio) consume(m_ym_effects_buf, ystep, nout);
 	if (m_dsb) consume(m_dsb_buf, dstep, nout);
 }
