@@ -3163,8 +3163,9 @@ At recorded tick 900, native and interpreter ROM-backed checks found 16 captured
 targets for 16 active cars. This is sampled coverage, not a guarantee for all
 scenes or draw-distance settings. With LOD Off, supplemented cars use the same
 full-detail shadow, body and wheels as visible ones; with LOD On or Arcade
-distance, rival geometry can still be a coarse one-piece model. Player-model substitution can supply a detailed body and nose, but scenery
-coverage and separately submitted parts still depend on the captured scene.
+distance, Arcade-model rivals can still be a coarse one-piece model. Player-model
+substitution uses a detailed body and wheels, but scenery coverage still depends
+on the captured scene.
 
 Target discovery excludes screen-space and above-HUD objects and matches each
 active car's body or distant-model descriptor, including retained rigs whose
@@ -3451,13 +3452,11 @@ redraw. Player mode allows the rival cockpit preset and preserves it when
 switching cars. Returning to Arcade while in a rival cockpit selects external
 view 0; the recorded player's four views remain available in either mode.
 
-The original Player-model replacement retains distance-based detail: the rival
-table's distant descriptor maps to the player's simpler model. For the selected
-replay rival only, replacement instead uses the detailed body (player table field
-4) externally or nose (field 8) in cockpit. Both reuse the existing livery-5
-surface-paint mapping and cache. Unselected rivals keep the normal model/detail
-policy. The recorded player is rendered externally when following another car's
-cockpit, rather than incorrectly replacing its body with a nose.
+Player-model replacement maps near and distant rival descriptors to the detailed
+player body (player table field 4). The selected replay rival instead uses the
+player nose (field 8) in cockpit. Both reuse the existing livery-5 surface-paint
+mapping and cache. The recorded player is rendered externally when following
+another car's cockpit, rather than incorrectly replacing its body with a nose.
 
 ROM-backed descriptor checks cover near and distant source models for two rival
 slots, both replacement views and preservation of the recorded player's body.
@@ -3467,23 +3466,23 @@ cockpit fallback when the option is disabled. RAM and live state remain unchange
 scene playback executes zero CPU calls, and the actual game build matches
 `vr-native`. All four views for cars 2 and 16, non-smooth cockpit views and CPU
 ray tracing were manually inspected without automated pixel comparisons.
-For the followed Player-model rival, all four missing wheel assemblies are added
-relative to the captured, interpolated body transform. The renderer follows
+For each Player-model rival, all four missing wheel assemblies are added
+relative to its body transform, including in live play and replay. The renderer follows
 FF10F1: ROM offsets at FD3856, the car's recorded steering at +162 and wheel
 spin at +B4, suspension tilt at +E5/+E9, and detached-wheel flags. It uses the
 original front/rear left/right wheel descriptors, applies steering only to the
 front pair and the arcade's 1.2x rear-wheel width on the undamaged path, and skips
-a wheel already present in the selected render history, including extra objects.
-For this followed rival only, the original combined wheel model selected from
-FF13B9 is suppressed during rendering; retaining it alongside the four detailed
-assemblies drew a second, displaced set. This applies equally to arcade-listed
-and supplemented cars. Other rivals, Arcade-model replay and the recorded
-player's captured wheels retain their existing behavior. ROM-backed native and
-interpreter tests count exactly one wheel set for every followed rival in chase,
-cockpit and trackside views at three fractions with smooth motion on and off,
-and require unselected rivals' wheel sets to remain intact.
+a wheel already present in the selected replay history, including extra objects.
+The original combined wheel model selected from FF13B9 is suppressed for these
+rivals; retaining it alongside the four detailed assemblies draws a second,
+displaced set. This applies equally to arcade-listed and supplemented cars.
+Arcade-model rivals and the recorded player's wheels retain their existing behavior.
+ROM-backed nonvisual checks count the wheel models in solo and linked live play
+and replay with smooth motion on and off, including a linked human rival,
+distant LOD cars and unselected replay rivals.
 A Car 9 first-corner trackside fixture was also manually inspected: it shows one
-four-wheel set, with no displaced duplicate assemblies.
+four-wheel set, with no displaced duplicate assemblies before this extension.
+The extension has not been manually visually checked.
 The detailed replacement body does not include rear wheels; these must be added
 alongside the front pair. No simulation calls, RAM writes or additional recorded
 scene fields are involved.

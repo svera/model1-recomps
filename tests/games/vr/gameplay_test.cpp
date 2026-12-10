@@ -756,6 +756,15 @@ static void rival_player_models()
 	write_rom(0x200010, 0x1100); write_rom(0x200014, 0x50010);
 	write_rom(0x200020, 0x2000); write_rom(0x200024, 0x60000);
 	write_rom(0x200030, 0x2100); write_rom(0x200034, 0x60010);
+	for (uint32_t i = 0; i < 8; ++i) {
+		write_rom(0xff13b9 + i * 4, 0x200100 + i * 16);
+		write_rom(0x200100 + i * 16, 0x3000 + i);
+	}
+	constexpr std::array<uint32_t, 4> wheel_descriptors{0x2e05d0, 0x2e05f0, 0x2e05c0, 0x2e05e0};
+	for (uint32_t i = 0; i < wheel_descriptors.size(); ++i) {
+		write_rom(wheel_descriptors[i], 0x4000 + i);
+		write_rom(wheel_descriptors[i] + 4, 0x70000 + i);
+	}
 	regions.polygons.resize((0x2100 + 6 + 6 * 10 + 1) * 4);
 	for (uint32_t polygon : {0x1000u, 0x2000u, 0x2100u}) {
 		const float initial[] = {0, 0, 0, 0, 1, 0};
@@ -780,12 +789,19 @@ static void rival_player_models()
 	assert(machine.load_simulation_state(saved));
 	const auto callbacks = game::vr::create_gameplay(machine);
 	machine.write32(0x501320, 0x400d00);
+	constexpr uint32_t rival = 0x400f80;
+	machine.write32(rival, 0x80000000);
+	machine.write32(rival + 0x18, 0x200000);
+	machine.write32(rival + 0xa8, 0x200010);
+	machine.write32(rival + 0xac, 0x200000);
 	const auto replace = [&](uint32_t owner, uint32_t polygon) {
 		uint32_t texture = 0x40000, size = 100;
 		callbacks.object_model(owner, texture, polygon, size);
 		return std::array<uint32_t, 3>{ polygon, texture, size };
 	};
 	assert((replace(0x400d00 + 0x280, 0x1000) == std::array<uint32_t, 3>{ 0x1000, 0x40000, 100 }));
+	assert(callbacks.object_parts(rival, 0x1000).empty());
+	assert(callbacks.object_visible(rival, 0x3000));
 	std::static_pointer_cast<game::vr::gameplay_state>(callbacks.state)->player_model_rivals = true;
 	assert((replace(0x400d00 + 0x280, 0x1000) == std::array<uint32_t, 3>{ 0x2000, 0x60000, 0 }));
 	const auto paint = callbacks.object(0x400f80, 0x60000, 0x2000, 0, nullptr).surface;
@@ -795,10 +811,25 @@ static void rival_player_models()
 		paint(i, 0x1201, {0, 0, 1}, false, surface);
 		assert(surface.material == (0xa000 | rival_pens[i]));
 	}
-	assert((replace(0x400d00 + 0x280, 0x1100) == std::array<uint32_t, 3>{ 0x2100, 0x60010, 0 }));
+	assert((replace(0x400d00 + 0x280, 0x1100) == std::array<uint32_t, 3>{ 0x2000, 0x60000, 0 }));
 	game::surface_effects far_surface{0x1e6};
-	callbacks.object(0x400f80, 0x60010, 0x2100, 0, nullptr).surface(2, 0x1201, {0, 0, 1}, false, far_surface);
+	callbacks.object(0x400f80, 0x60000, 0x2000, 0, nullptr).surface(2, 0x1201, {0, 0, 1}, false, far_surface);
 	assert(far_surface.material == 0x108);
+	for (uint32_t body : {0x1000u, 0x1100u}) {
+		const auto before = machine.nvram();
+		const auto wheels = callbacks.object_parts(rival, body);
+		assert(wheels.size() == 4 && machine.nvram() == before);
+		for (uint32_t i = 0; i < wheels.size(); ++i)
+			assert(wheels[i].owner == rival && wheels[i].polygon == 0x4000 + i &&
+				wheels[i].texture == 0x70000 + i && wheels[i].transform);
+	}
+	assert(!callbacks.object_visible(rival, 0x3000));
+	assert(callbacks.object_visible(rival, 0x1000));
+	assert(callbacks.object_visible(0x400d00, 0x3000));
+	assert(callbacks.object_parts(0x400d00, 0x1000).empty());
+	machine.write16(rival + 0x191, 1);
+	machine.write32(rival, 0x80000000 | (1u << 20));
+	assert(callbacks.object_parts(rival, 0x1000).size() == 3);
 	assert((replace(0x400d00 + 0x280, 0x1200) == std::array<uint32_t, 3>{ 0x1200, 0x40000, 100 }));
 	assert((replace(0x400d00, 0x1000) == std::array<uint32_t, 3>{ 0x1000, 0x40000, 100 }));
 	assert((replace(1, 0x1000) == std::array<uint32_t, 3>{ 0x1000, 0x40000, 100 }));
