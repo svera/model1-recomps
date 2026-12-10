@@ -564,7 +564,16 @@ default host-axis mappings. The shared I/O board models the ADC channels and sec
 be supplied to the headless VR runner with `VR_WHEEL`, `VR_ACCEL`, and `VR_BRAKE` when the optional Model 1 I/O-board
 ROM is available. The SDL host now builds as separate `vf` and `vr` executables; the VR binary loads the VR region
 directory, has its own settings/save directory, and exposes VR-profiled shift, steering, and pedal controls without
-showing VF's arcade settings or cheats. VR's TGP track, collision, and vehicle-operation handlers are in
+showing VF's arcade settings or cheats.
+
+The host maps pedal trigger travel onto the arcade calibration ranges: `0x38` to
+`0xc0` for the accelerator (`FE67D4`) and `0x38` to `0xa0` for the brake (`FE683E`).
+Using the full ADC byte range instead made the game saturate before the trigger
+reached its end. Keys remain digital; analog trigger samples and replay input bars
+use the calibrated ranges. A ROM-backed test sends independent partial trigger
+values through SDL and executes the game's pedal calibration to check the result.
+
+VR's TGP track, collision, and vehicle-operation handlers are in
 `src/games/vr/tgp.cpp` (`game::vr::tgp_track_hle`, which owns their state), while the shared machine keeps common TGP
 operations and dispatch. VR runs its real TGP program, so they wait for a VR HLE table; VF's table, which never sends
 them, leaves them out. Both hosts read the player's

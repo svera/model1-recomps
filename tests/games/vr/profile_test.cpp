@@ -8,6 +8,77 @@
 
 using screen = game::vr::menu_steering::screen;
 
+static void pedal_mapping()
+{
+	const auto &io = game::vr::IO_PROFILE;
+	for (size_t channel : {size_t(1), size_t(2)}) {
+		const uint8_t neutral = io.analog_host(channel, io.analog_neutral[channel]);
+		int previous = -1;
+		for (int raw = 0; raw <= 32767; raw += 1024) {
+			const auto host = player_controls::analog_value(raw, game::analog_kind::pedal, neutral);
+			const int port = io.analog_port(channel, host);
+			const int calibrated = (port - 0x38) * 255 / (channel == 1 ? 0x88 : 0x68);
+			assert(std::abs(calibrated - raw * 255 / 32767) <= 2);
+			assert(calibrated > previous);
+			previous = calibrated;
+		}
+		assert(io.analog_port(channel, player_controls::analog_value(0, game::analog_kind::pedal, neutral)) == 0x38);
+		assert(io.analog_port(channel, player_controls::analog_value(32767, game::analog_kind::pedal, neutral)) ==
+			(channel == 1 ? 0xc0 : 0xa0));
+	}
+	puts("VR pedals: proportional trigger travel without early saturation passed");
+}
+
+static void pedal_calibration_with_roms(const char *dir)
+{
+	model1 machine(load_regions(dir, game::vr::ID));
+	machine.reset();
+	SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+	assert(SDL_Init(SDL_INIT_GAMEPAD));
+	SDL_VirtualJoystickDesc desc;
+	SDL_INIT_INTERFACE(&desc);
+	desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+	desc.name = "VR analog pedal regression pad";
+	desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+	desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+	desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
+	desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
+	const auto id = SDL_AttachVirtualJoystick(&desc);
+	assert(id && SDL_IsGamepad(id));
+	auto *pad = SDL_OpenGamepad(id);
+	assert(pad);
+	const auto controls = player_controls::defaults(0, game::vr::CONTROLS);
+	const auto &io = game::vr::IO_PROFILE;
+	for (int percent : {0, 10, 25, 50, 75, 90, 100}) {
+		auto *joystick = SDL_GetGamepadJoystick(pad);
+		assert(SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,
+			int16_t(percent * 65535 / 100 - 32768)));
+		assert(SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER,
+			int16_t((100 - percent) * 65535 / 100 - 32768)));
+		SDL_UpdateJoysticks();
+		for (size_t channel : {size_t(1), size_t(2)}) {
+			const int raw = player_controls::axis_value(pad, controls.analog_axis[channel]);
+			const auto host = player_controls::analog_value(raw, io.analog_kinds[channel],
+				io.analog_host(channel, io.analog_neutral[channel]));
+			const auto port = io.analog_port(channel, host);
+			assert(machine.set_analog_input(int(channel), port));
+			machine.write8(channel == 1 ? 0x501014 : 0x501018, port);
+		}
+		machine.cpu().pc_ref() = 0xfe67d4;
+		for (int step = 0; step < 100 && machine.cpu().pc() != 0xfe688f; ++step)
+			machine.cpu().step();
+		assert(machine.cpu().pc() == 0xfe688f);
+		const int accelerator = int(machine.read32(0x501064));
+		const int brake = int(machine.read32(0x501068));
+		assert(std::abs(accelerator - percent * 255 / 100) <= 2);
+		assert(std::abs(brake - (100 - percent) * 255 / 100) <= 2);
+	}
+	SDL_CloseGamepad(pad);
+	assert(SDL_DetachVirtualJoystick(id));
+	SDL_Quit();
+	puts("VR ROM pedals: SDL analog triggers retain independent partial gas/brake through arcade calibration");
+}
+
 static void steering_curve()
 {
 	using wheel_t = game::vr::menu_steering;
@@ -302,6 +373,11 @@ static void pad_initials(const char *dir)
 
 int main(int argc, char **argv)
 {
+	pedal_mapping();
+	if (argc == 3 && std::string(argv[2]) == "--pedals") {
+		pedal_calibration_with_roms(argv[1]);
+		return 0;
+	}
 	steering_curve();
 	digital_steering();
 	using wheel_t = game::vr::menu_steering;

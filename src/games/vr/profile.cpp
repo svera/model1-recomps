@@ -21,7 +21,9 @@ const io_profile IO_PROFILE{
 	{ 0x80, 0x30, 0x30, 0xff, 0xff, 0xff, 0xff, 0xff },
 	{ host_axis::left_x, host_axis::right_trigger, host_axis::left_trigger,
 	  host_axis::none, host_axis::none, host_axis::none, host_axis::none, host_axis::none },
-	{ analog_kind::centered, analog_kind::pedal, analog_kind::pedal }
+	{ analog_kind::centered, analog_kind::pedal, analog_kind::pedal },
+	// FE67D4/FE683E clamp the pedals before scaling them to 0-255.
+	{ { {}, { 0x38, 0xc0 }, { 0x38, 0xa0 } } }
 };
 
 }
