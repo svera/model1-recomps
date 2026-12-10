@@ -2606,9 +2606,12 @@ when all local players have completed recordings; it keeps other players running
 in multiplayer. Opening settings holds replay playback without changing its
 play/pause state; closing settings restores that state without catching up elapsed
 menu time. During a solo race, the pause menu offers Resume race, Replay when
-the current recording is available, Display, Sound, Controls and Quit. Entering
-replay replaces Replay with Back to replay; Resume race exits replay and restores
-the live race. Sound settings remain available. Free camera is available during replay and operates
+the current recording is available, Settings, Restart race when supported, and
+Quit race. Settings groups Display, Sound and Controls with a Back action; outside
+a race these remain top-level entries. During instant replay, the menu offers only Resume race
+and Back to replay; Resume race exits replay and restores the live race.
+Settings, Restart race and Quit race remain in the live-game menu,
+not the replay menu. Free camera is available during replay and operates
 on the replay viewer; Live Monitor remains hidden. Replay recording captures
 an effects-only stereo mix separately from live audio. Virtua Racing shares both
 MultiPCMs between music and effects: its ROM command descriptors identify track
@@ -2623,13 +2626,13 @@ in either direction at every speed, with SDL adjusting its speed and pitch
 from 0.25x to 4x. Rewind reverses recorded stereo sample frames while preserving
 the left and right channels; changing direction clears queued audio. Paused
 playback remains muted.
-Completed and multiplayer replay menus offer Back to replay, Exit replay, Display,
-Controls and Quit. Live Monitor remains hidden during replay, and race-disrupting choices remain
+Completed and multiplayer replay menus offer Back to replay, Exit replay and Quit.
+Live Monitor remains hidden during replay, and race-disrupting choices remain
 unavailable during a race.
 Opening the menu during an unpaused, non-LAN Virtua Racing attract sequence
 instead leaves the simulation running with game inputs suppressed and audio
-silenced until the menu closes. The running attract menu offers Close menu
-instead of Resume. This applies only when all local cabinets are in attract
+silenced until the menu closes. In this mode there is no dedicated close-menu
+item; dismiss controls close it. This applies only when all local cabinets are in attract
 mode when the menu opens; explicitly paused games stay paused.
 F8 and the controller Share button are not replay shortcuts.
 Page Up and Page Down have no dedicated replay action; timeline seeking, Home

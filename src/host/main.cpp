@@ -2827,29 +2827,14 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			}});
 			if (solo_replay)
 				page.items.push_back({"Back to replay", "Close the menu and return to replay.", {}, {}, [&] { join_overlay.close(); }});
-			page.items.push_back({"Display", "Picture, quality, screen filter and colours.",
-				{}, {}, [&] { join_overlay.push(display_page()); }});
-			if (solo_replay)
-				page.items.push_back({"Sound", "Overall volume, music and effects.", {}, {}, [&] { join_overlay.push(sound_page()); }});
-			page.items.push_back({"Controls", "Configure each player's controller and keyboard.", {}, {},
-				[&] { join_overlay.push(controls_page()); }});
-			if (solo_replay && on_demand && !join_pending && cabinets[0]->game->supports_quick_restart_race())
-				page.items.push_back(restart_race_item());
-			if (solo_replay)
-				page.items.push_back({"Quit race", "End the race and return to attract mode.", {}, {}, [&] {
-					quit_race_requested = true;
-					join_overlay.close();
-				}});
-			else page.items.push_back(quit_item([&] { running = false; }));
+			if (!solo_replay) page.items.push_back(quit_item([&] { running = false; }));
 			return page;
 		}
 		bool racing = false;
 		for (int p = 0; p < cabinet_count; ++p) racing |= cabinets[p]->game->in_active_race();
 		const bool solo_race = racing && cabinet_count == 1 && !network_cabinet.active() &&
 			lan.role() == LAN_OFF && cabinets[0]->game->replay();
-		if (menu_plays_attract)
-			page.items.push_back({"Close menu", "Close the menu and return to attract mode.", {}, {}, [&] { join_overlay.close(); }});
-		else
+		if (!menu_plays_attract)
 			page.items.push_back({solo_race ? "Resume race" : "Resume", "Return to the live game.", {}, {}, [&] {
 				resume_requested = host_game().name == "vr" && cabinet_count == 1 && !network_cabinet.active();
 				join_overlay.close();
@@ -2868,12 +2853,18 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				watch_replay_requested = true;
 				join_overlay.close();
 			}});
-		page.items.push_back({"Display", "Picture, quality, screen filter and colours.",
-			{}, {}, [&] { join_overlay.push(display_page()); }});
-		page.items.push_back({"Sound", "Overall volume, music and effects.", {}, {}, [&] { join_overlay.push(sound_page()); }});
-		page.items.push_back({"Controls", "Configure each player's controller and keyboard.", {}, {},
-			[&] { join_overlay.push(controls_page()); }});
 		if (racing) {
+			page.items.push_back({"Settings", "Display, sound and controls.", {}, {}, [&] {
+				menu_page settings{"Settings", "", {}};
+				settings.items.push_back({"Display", "Picture, quality, screen filter and colours.",
+					{}, {}, [&] { join_overlay.push(display_page()); }});
+				settings.items.push_back({"Sound", "Overall volume, music and effects.", {}, {},
+					[&] { join_overlay.push(sound_page()); }});
+				settings.items.push_back({"Controls", "Configure each player's controller and keyboard.", {}, {},
+					[&] { join_overlay.push(controls_page()); }});
+				settings.items.push_back(back_item());
+				join_overlay.push(std::move(settings));
+			}});
 			if (solo_race && on_demand && !join_pending && cabinets[0]->game->supports_quick_restart_race())
 				page.items.push_back(restart_race_item());
 			page.items.push_back({"Quit race", "End the race and return to attract mode.", {}, {}, [&] {
@@ -2882,6 +2873,11 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			}});
 			return page;
 		}
+		page.items.push_back({"Display", "Picture, quality, screen filter and colours.",
+			{}, {}, [&] { join_overlay.push(display_page()); }});
+		page.items.push_back({"Sound", "Overall volume, music and effects.", {}, {}, [&] { join_overlay.push(sound_page()); }});
+		page.items.push_back({"Controls", "Configure each player's controller and keyboard.", {}, {},
+			[&] { join_overlay.push(controls_page()); }});
 		page.items.push_back({"Game", local_info->game_help, {}, {},
 			[&] { join_overlay.push(game_page()); }});
 		if (cabinet_count == 1) {
@@ -7168,26 +7164,12 @@ int main(int argc, char **argv)
 			} });
 			if (solo_replay)
 				p.items.push_back({ "Back to replay", "Close the menu and return to replay.", {}, {}, [&] { menu.close(); } });
-			p.items.push_back({ "Display", "Picture, quality, screen filter and colours.",
-								{}, {}, [&] { menu.push(display_page()); } });
-			if (solo_replay)
-				p.items.push_back({ "Sound", "The overall, music and effects volumes.", {}, {}, [&] { menu.push(sound_page()); } });
-			p.items.push_back({ "Controls", "Each player's controller, keys and buttons.", {}, {}, [&] { menu.push(controls_page()); } });
-			if (solo_replay && game_part.supports_quick_restart_race())
-				p.items.push_back(restart_race_item());
-			if (solo_replay)
-				p.items.push_back({ "Quit race", "End the race and return to attract mode.", {}, {}, [&] {
-					quit_race_requested = true;
-					menu.close();
-				} });
-			else p.items.push_back(quit_item([&] { running = false; }));
+			if (!solo_replay) p.items.push_back(quit_item([&] { running = false; }));
 			return p;
 		}
 		const bool racing = game_part.in_active_race();
 		const bool solo_race = racing && game_ctx.race_replay_enabled && !link_player;
-		if (menu_plays_attract)
-			p.items.push_back({ "Close menu", "Close the menu and return to attract mode.", {}, {}, [&] { menu.close(); } });
-		else
+		if (!menu_plays_attract)
 			p.items.push_back({ solo_race ? "Resume race" : "Resume", "Back to the live game.", {}, {}, [&] {
 				resume_requested = game_ctx.race_replay_enabled && !link_player;
 				menu.close();
@@ -7202,11 +7184,18 @@ int main(int argc, char **argv)
 				watch_replay_requested = true;
 				menu.close();
 			} });
-		p.items.push_back({ "Display", "Picture, quality, screen filter and colours.",
-							{}, {}, [&] { menu.push(display_page()); } });
-		p.items.push_back({ "Sound", "The overall, music and effects volumes.", {}, {}, [&] { menu.push(sound_page()); } });
 		if (racing) {
-			p.items.push_back({ "Controls", "Each player's controller, keys and buttons.", {}, {}, [&] { menu.push(controls_page()); } });
+			p.items.push_back({ "Settings", "Display, sound and controls.", {}, {}, [&] {
+				menu_page settings{ "Settings", "", {} };
+				settings.items.push_back({ "Display", "Picture, quality, screen filter and colours.",
+					{}, {}, [&] { menu.push(display_page()); } });
+				settings.items.push_back({ "Sound", "The overall, music and effects volumes.", {}, {},
+					[&] { menu.push(sound_page()); } });
+				settings.items.push_back({ "Controls", "Each player's controller, keys and buttons.", {}, {},
+					[&] { menu.push(controls_page()); } });
+				settings.items.push_back(back_item());
+				menu.push(std::move(settings));
+			} });
 			if (solo_race && game_part.supports_quick_restart_race())
 				p.items.push_back(restart_race_item());
 			p.items.push_back({ "Quit race", "End the race and return to attract mode.", {}, {}, [&] {
@@ -7215,6 +7204,9 @@ int main(int argc, char **argv)
 			} });
 			return p;
 		}
+		p.items.push_back({ "Display", "Picture, quality, screen filter and colours.",
+							{}, {}, [&] { menu.push(display_page()); } });
+		p.items.push_back({ "Sound", "The overall, music and effects volumes.", {}, {}, [&] { menu.push(sound_page()); } });
 		p.items.push_back({ "Game", game_part.has_play_style() ? "Play style and reset." : "Reset the game.",
 							{}, {}, [&] { menu.push(game_page()); } });
 		for (menu_item &i : game_part.menu_items()) p.items.push_back(std::move(i));   // (the game's own pages)
