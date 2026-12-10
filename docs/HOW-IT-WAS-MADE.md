@@ -1062,13 +1062,14 @@ The free-camera and recording features from upstream commits `e82fe453` and `441
 for Virtua Racing, Star Wars Arcade, and Wing War, rather than enabled for Virtua Fighter. **F4** or
 **View/Back + R3** toggles the camera, which can also be enabled from **Display > Free camera**. The
 shared machine applies an extra transform after the game's camera transform; this is an offset from
-the game camera, not a world-anchored replacement. The host disables gameplay controls while free
-camera is active.
+the game camera, not a world-anchored replacement. In live play, the host disables gameplay
+controls while free camera is active.
 
 VR's default local-multiplayer mode uses a separate host loop, even with only one player.
 That loop has its own F4 handler, movement controls and Display menu entry, applying the free-camera
-state to the active cabinets and optional Live Monitor. The split-screen regression checks both
-F4 toggling and menu activation.
+state to the active replay viewer or live cabinets. During replay, arrow keys and R control camera
+look and reset instead of replay direction and speed. The split-screen regression checks F4 toggling
+during replay as well as menu activation.
 
 ### Scripted camera paths
 
@@ -2597,10 +2598,12 @@ play/pause state; closing settings restores that state without catching up elaps
 menu time. During a solo race, the pause menu offers Resume race, Replay when
 the current recording is available, Display, Sound, Controls and Quit. Entering
 replay replaces Replay with Back to replay; Resume race exits replay and restores
-the live race. Sound settings remain available but playback stays silent.
+the live race. Sound settings remain available. Free camera is available during replay and operates
+on the replay viewer; Live Monitor remains hidden. Recorded replay sound plays only
+during forward playback at 1x; paused, reverse, and other-speed playback are muted.
 Completed and multiplayer replay menus offer Back to replay, Exit replay, Display,
-Controls and Quit. Live Monitor and free camera are hidden during replay, and
-race-disrupting choices remain unavailable during a race.
+Controls and Quit. Live Monitor remains hidden during replay, and race-disrupting choices remain
+unavailable during a race.
 Opening the menu during an unpaused, non-LAN Virtua Racing attract sequence
 instead leaves the simulation running with game inputs suppressed and audio
 silenced until the menu closes. The running attract menu offers Close menu

@@ -220,6 +220,19 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
     assert int(live_states[6][0]) > int(live_states[5][0]), removed_shortcuts
     print("VR replay entry: F8 and Share do nothing; P opens the menu and Resume race exits replay")
 
+    free_camera_replay = run(
+        "10:fourpads,20:tap1,100:tab,2500:escape,2502:status,"
+        "2504:down,2506:return,2508:status,2510:f8,2512:share,2514:status,"
+        "2516:escape,2517:down,2518:return,2520:status,2522:escape,2524:down,"
+        "2526:return,2528:status,2529:f4,2530:status,2531:f4,2532:status,2534:close",
+        frames=100000)
+    free_camera_states = re.findall(
+        r"two cabinets: status frame=\d+ .*free_camera=(\d+) menu=", free_camera_replay)
+    assert len(free_camera_states) == 7 and free_camera_states[-3:] == ["0", "1", "0"], free_camera_replay
+    print("VR replay free camera: F4 toggles the replay view without changing the live camera")
+    if sys.argv[5:] == ["--replay-free-camera"]:
+        sys.exit(0)
+
     for players in (1, 2):
         bootstrap = "10:fourpads,20:tap1,100:tab" if players == 1 else "10:fourpads,20:tap1,100:tap2,300:tab"
         completed_replay = run(

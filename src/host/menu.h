@@ -2,6 +2,7 @@
 // The host builds the pages; the menu handles the keyboard, pads and mouse.
 #pragma once
 #include <SDL3/SDL.h>
+#include <array>
 #include <functional>
 #include <memory>
 #include <string>
@@ -30,13 +31,20 @@ struct menu_page
 	std::vector<menu_item> items;
 };
 
+struct menu_image
+{
+	int width = 0, height = 0;
+	std::vector<uint8_t> rgba;             // Straight-alpha RGBA pixels.
+};
+
 class game_menu
 {
 public:
 	game_menu();
 	~game_menu();
 	// Loads the fonts and the document from assets_dir; false if they aren't there.
-	bool init(SDL_Window *win, SDL_Renderer *ren, const std::string &assets_dir);
+	bool init(SDL_Window *win, SDL_Renderer *ren, const std::string &assets_dir,
+		std::array<menu_image, 2> replay_images = {});
 	bool ready() const;
 	void set_footer(const std::string &text);
 	enum class toast_side { right, left };
@@ -47,6 +55,9 @@ public:
 	bool set_notice(const std::string &text, bool over_menu = false,
 		notice_style style = notice_style::banner);  // persistent status; empty hides it, false if its element is missing
 	bool set_replay_progress(double fraction, const std::string &speed, const std::string &elapsed, const std::string &duration);
+	bool set_replay_inputs(float steering, float accelerator, float brake);
+	void clear_replay_inputs();
+	void toggle_replay_inputs();
 
 	bool is_open() const { return m_open; }
 	bool capturing() const { return bool(m_capture); }   // (a key or a seed being typed: every key its)
@@ -64,8 +75,8 @@ public:
 
 	// Takes the event if the menu is open; true when it was used.
 	bool handle_event(const SDL_Event &e);
-	// Draws the menu over what has been rendered so far (in window pixels).
-	void render();
+	// The menu uses window pixels; an optional game-picture rectangle anchors and scales the HUD.
+	void render(const SDL_FRect *game_viewport = nullptr);
 
 	struct impl;
 private:
@@ -74,6 +85,9 @@ private:
 	std::string m_fps;
 	std::string m_notice;
 	bool m_notice_over_menu = false;
+	bool m_replay_inputs_visible = false;
+	bool m_replay_inputs_enabled = true;
+	std::array<float, 3> m_replay_input_values{};
 	notice_style m_notice_style = notice_style::banner;
 	uint64_t m_toast_until = 0;   // (SDL_GetTicks)
 	double m_toast_wait = 0;      // (a notice's seconds, counted from the first picture drawn with the menu closed)

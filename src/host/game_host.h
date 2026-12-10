@@ -128,6 +128,8 @@ public:
 	virtual void before_frame() {}
 	virtual void after_frame() {}
 	virtual replay_support *replay() { return nullptr; }
+	// Wheel and pedal artwork; empty images keep the generic replay indicators.
+	virtual std::array<menu_image, 2> replay_input_images() { return {}; }
 	// Whether race-disrupting menu options should be hidden.
 	virtual bool in_active_race() const { return false; }
 	virtual bool in_attract_mode() const { return false; }

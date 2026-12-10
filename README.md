@@ -32,7 +32,9 @@ Every game includes:
   **Display > Picture > Free camera**.
   Use **W/A/S/D** to move,
   **Q/E** to move vertically, the **arrow keys** to look, and **R** to reset; hold **Shift**
-  to move faster. Game controls are disabled while it's active.
+  to move faster. During replay, these controls move the replay camera; arrow keys and **R** no
+  longer change replay speed or direction while free camera is active. In live play, game controls
+  are disabled while it's active.
 - Keyboard and gamepad support, with customizable controls.
 - **Game > Play style:** PC starts without coins; Arcade uses the cabinet's coin settings.
 - **Sound:** adjust the audio levels.
@@ -131,15 +133,26 @@ pause menu. Choose **Replay** when a recording is available to view the race at
 the current moment. After a race, choose **Watch replay** from the menu to play
 the completed recording from the beginning.
 Multiplayer replay does not pause the other players and shows their positions
-and car colors.
+and car colors. A large, smoothly filtered steering wheel on the left rotates
+with the replay car's steering, alongside accelerator and brake bars, without a
+panel, title or pedal icons.
+During replay, the HUD stays inside the displayed game picture, including
+letterboxing and split-screen layouts, rather than following the window edges.
+Virtua Racing uses its original wheel icon, loaded from your ROM at runtime;
+no ROM artwork is bundled with the replay HUD.
 
-The solo race stays paused until you exit replay. Playback is silent and pauses
-at the end so you can watch again. During a solo-race replay, **P / Esc / Start /
-View / Select** opens the menu and holds playback; closing the menu returns to
-its previous playback state.
+The solo race stays paused until you exit replay. Recorded sound plays only
+during forward playback at 1x; replay is silent while paused, rewinding, or at
+other speeds. Playback pauses at the end so you can watch again. During a
+solo-race replay, **P / Esc / Start / View / Select** opens the menu and holds
+playback; closing the menu returns to its previous playback state.
+The replay progress bar, wheel and input bars hide while the menu is open.
+Press **H** or **X / Square** on a controller during replay to toggle the wheel
+and pedal bars without hiding the progress bar. This choice lasts until you close
+the game.
 Choose **Back to replay** to continue watching or **Resume race** to return to
 a paused solo race. The solo race and its replay share Display, Sound and
-Controls settings; replay itself remains silent. Completed and multiplayer
+Controls settings. Completed and multiplayer
 replays offer **Exit replay**, Display and Controls. Before a recording exists,
 the pause menu does not offer Replay.
 
@@ -150,6 +163,7 @@ the pause menu does not offer Replay.
 | Pause / resume playback | Space / Enter | A (Cross) |
 | Next frame while paused | Right | D-pad Right |
 | Restart from the beginning | Home | Y (Triangle) |
+| Show / hide wheel and pedal bars | H | X (Square) |
 | Exit completed / multiplayer replay | P | Start |
 | Switch game views / LIVE cameras | L | ZR (RT) |
 | Cycle views in the current group | C (your Camera key) | ZL (LT) |

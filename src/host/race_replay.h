@@ -2,6 +2,7 @@
 
 #include "input_replay.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <new>
 #include <optional>
@@ -130,6 +131,11 @@ inline double progress_fraction(size_t position, size_t length, const playback_c
 	return length ? std::clamp((double(position) + clock.presentation_offset()) / double(length), 0.0, 1.0) : 0;
 }
 
+inline bool audio_enabled(const playback_clock &clock, bool paused)
+{
+	return !paused && clock.direction() > 0 && clock.speed() == 1;
+}
+
 inline std::string time_label(uint64_t seconds)
 {
 	const auto two = [](uint64_t value) { return (value < 10 ? "0" : "") + std::to_string(value); };
@@ -166,7 +172,9 @@ struct replay_frame
 {
 	uint64_t number = 0;
 	uint64_t ram_hash = 0;
+	std::array<int16_t, 3> analog_input{ -1, -1, -1 };
 	std::shared_ptr<const model1::render_scene> scene;
+	std::vector<int16_t> audio;
 	std::unique_ptr<replay_simulation_frame> simulation;
 };
 
@@ -258,6 +266,9 @@ public:
 		m_data->frames.emplace_back();
 		auto &frame = m_data->frames.back();
 		frame.number = m_machine.frame_number();
+		for (size_t channel = 0; channel < frame.analog_input.size(); channel++)
+			frame.analog_input[channel] = m_machine.has_analog_input(int(channel))
+				? m_machine.m_analog_inputs[channel] : -1;
 		if (m_simulation) {
 			if (!can_allocate(sizeof(replay_simulation_frame))) return m_error;
 			try {
@@ -283,6 +294,20 @@ public:
 			bool(m_machine.link()) != bool(m_data->frames.back().simulation->link))
 			m_error = "replay link event was not captured";
 		if (m_error.empty()) m_data->frames.back().ram_hash = input_replay::ram_hash(m_machine);
+		if (m_error.empty() && !m_machine.m_audio_out.empty()) {
+			const size_t samples = m_machine.m_audio_out.size();
+			if (samples > SIZE_MAX / sizeof(int16_t)) return m_error = "replay recording memory limit reached";
+			if (!can_allocate(samples * sizeof(int16_t))) return m_error;
+			try {
+				auto &audio = m_data->frames.back().audio;
+				audio = m_machine.m_audio_out;
+				const size_t allocated = audio.capacity() * sizeof(int16_t);
+				if (allocated > m_max_bytes - m_bytes) return m_error = "replay recording memory limit reached";
+				m_bytes += allocated;
+			} catch (const std::bad_alloc &) {
+				return m_error = "replay recording allocation failed";
+			}
+		}
 		if (m_error.empty() && m_scenes) {
 			try {
 				auto scene = m_data->frames.size() > 1 ? m_data->frames[m_data->frames.size() - 2].scene
@@ -547,6 +572,18 @@ public:
 	size_t position() const { return m_position; }
 	size_t target() const { return m_target; }
 	size_t length() const { return m_recording ? m_recording->frames.size() : 0; }
+	const std::vector<int16_t> &audio(size_t frame) const
+	{
+		static const std::vector<int16_t> empty;
+		return m_recording && frame < m_recording->frames.size() ? m_recording->frames[frame].audio : empty;
+	}
+	const std::array<int16_t, 3> *analog_input_at(double position) const
+	{
+		if (!m_recording || m_recording->frames.empty() || !std::isfinite(position)) return nullptr;
+		const double index = std::clamp(std::ceil(position) - 1, 0.0,
+			double(m_recording->frames.size() - 1));
+		return &m_recording->frames[size_t(index)].analog_input;
+	}
 
 private:
 	std::string show_scene(size_t position)
