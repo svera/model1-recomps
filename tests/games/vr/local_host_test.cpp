@@ -1017,13 +1017,24 @@ static void replay_audio_capture_and_gate()
 	assert(race_replay::audio_enabled(clock, false));
 	assert(!race_replay::audio_enabled(clock, true));
 	clock.set_direction(-1, now);
-	assert(!race_replay::audio_enabled(clock, false));
+	assert(race_replay::audio_enabled(clock, false));
 	clock.set_direction(1, now);
 	clock.change_speed(-1, now);
-	assert(clock.speed() == 0.5 && !race_replay::audio_enabled(clock, false));
+	assert(clock.speed() == 0.5 && race_replay::audio_enabled(clock, false));
+	clock.change_speed(-1, now);
+	assert(clock.speed() == 0.25 && race_replay::audio_enabled(clock, false));
 	clock.change_speed(1, now);
 	clock.change_speed(1, now);
-	assert(clock.speed() == 2 && !race_replay::audio_enabled(clock, false));
+	clock.change_speed(1, now);
+	assert(clock.speed() == 2 && race_replay::audio_enabled(clock, false));
+	clock.change_speed(1, now);
+	assert(clock.speed() == 4 && race_replay::audio_enabled(clock, false));
+	assert(!race_replay::audio_enabled(clock, true));
+	clock.set_direction(-1, now);
+	assert(race_replay::audio_enabled(clock, false));
+	assert(!race_replay::audio_enabled(clock, true));
+	clock.set_direction(1, now);
+	clock.change_speed(-1, now);
 	clock.change_speed(-1, now);
 	assert(race_replay::audio_enabled(clock, false));
 
@@ -1041,9 +1052,27 @@ static void replay_audio_capture_and_gate()
 	assert(recorder.end_frame().empty());
 	assert(recorder.data().frames.size() == 1);
 	assert(recorder.data().frames[0].audio == std::vector<int16_t>({123, -456, 789, -1011}));
+	assert(recorder.begin_frame().empty());
+	machine.run_frame();
+	machine.m_audio_out = {11, 12, 21, 22, 31, 32};
+	assert(recorder.end_frame().empty());
+	assert(recorder.begin_frame().empty());
+	machine.run_frame();
+	machine.m_audio_out.clear();
+	assert(recorder.end_frame().empty());
 	race_replay::race_player player(machine, recorder.share(), race_replay::race_player::mode::scenes);
 	assert(player.audio(0) == std::vector<int16_t>({123, -456, 789, -1011}));
-	puts("VR replay audio capture and forward-1x gate passed");
+	std::vector<int16_t> forward, reverse, split, empty;
+	assert(race_replay::append_audio(player, 0, 3, forward).empty());
+	assert(forward == std::vector<int16_t>({123, -456, 789, -1011, 11, 12, 21, 22, 31, 32}));
+	assert(race_replay::append_audio(player, 3, 0, reverse).empty());
+	assert(reverse == std::vector<int16_t>({31, 32, 21, 22, 11, 12, 789, -1011, 123, -456}));
+	assert(race_replay::append_audio(player, 3, 1, split).empty());
+	assert(race_replay::append_audio(player, 1, 0, split).empty());
+	assert(split == reverse);
+	assert(race_replay::append_audio(player, 1, 1, empty).empty() && empty.empty());
+	assert(!race_replay::append_audio(player, 4, 0, empty).empty());
+	puts("VR replay audio: forward/reverse capture, stereo sample order, chunk continuity and pause gate passed");
 }
 
 static void replay_pad_layout()

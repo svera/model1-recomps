@@ -2599,8 +2599,11 @@ menu time. During a solo race, the pause menu offers Resume race, Replay when
 the current recording is available, Display, Sound, Controls and Quit. Entering
 replay replaces Replay with Back to replay; Resume race exits replay and restores
 the live race. Sound settings remain available. Free camera is available during replay and operates
-on the replay viewer; Live Monitor remains hidden. Recorded replay sound plays only
-during forward playback at 1x; paused, reverse, and other-speed playback are muted.
+on the replay viewer; Live Monitor remains hidden. Recorded replay sound plays
+in either direction at every speed, with SDL adjusting its speed and pitch
+from 0.25x to 4x. Rewind reverses recorded stereo sample frames while preserving
+the left and right channels; changing direction clears queued audio. Paused
+playback remains muted.
 Completed and multiplayer replay menus offer Back to replay, Exit replay, Display,
 Controls and Quit. Live Monitor remains hidden during replay, and race-disrupting choices remain
 unavailable during a race.

@@ -141,9 +141,10 @@ letterboxing and split-screen layouts, rather than following the window edges.
 Virtua Racing uses its original wheel icon, loaded from your ROM at runtime;
 no ROM artwork is bundled with the replay HUD.
 
-The solo race stays paused until you exit replay. Recorded sound plays only
-during forward playback at 1x; replay is silent while paused, rewinding, or at
-other speeds. Playback pauses at the end so you can watch again. During a
+The solo race stays paused until you exit replay. Recorded sound plays in both
+directions, reversing along with the picture when rewinding. Its speed and pitch
+follow the replay speed (0.25x to 4x); replay is silent while paused.
+Playback pauses at the end so you can watch again. During a
 solo-race replay, **P / Esc / Start / View / Select** opens the menu and holds
 playback; closing the menu returns to its previous playback state.
 The replay progress bar, wheel and input bars hide while the menu is open.

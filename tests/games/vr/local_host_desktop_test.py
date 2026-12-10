@@ -29,6 +29,21 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         assert result.returncode == 0, result.stderr
         return result.stderr
 
+    if sys.argv[5:] == ["--replay-audio"]:
+        env["SDL_AUDIO_DRIVER"] = "dummy"
+        output = run(
+            "10:fourpads,20:tap1,100:tab,1500:up-tab", frames=100000,
+            timed_events="200:p,230:down,260:return,300:home,500:status,"
+                         "600:down,800:status,900:down,1100:status,"
+                         "1200:up,1400:up,1600:up,1800:status,1900:up,2100:status,"
+                         "2200:space,2400:status,2500:left,2650:status,2700:right,2750:status,"
+                         "2800:escape,2900:return,3100:status,3200:close")
+        audio_states = [(float(speed), int(eligible)) for speed, eligible in re.findall(
+            r"two cabinets: audio paused=-?\d+ queued=-?\d+ speed=([0-9.]+) replay=(\d+)", output)]
+        assert audio_states == [(1, 1), (0.5, 1), (0.25, 1), (2, 1), (4, 1), (4, 0), (4, 1), (4, 1), (1, 0)], output
+        print("VR replay audio: 0.25x-4x forward/reverse playback, pause mute and exit restores 1x")
+        sys.exit(0)
+
     if sys.argv[5:] == ["--attract-menu"]:
         env["SDL_AUDIO_DRIVER"] = "dummy"
         attract = run(

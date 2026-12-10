@@ -7,6 +7,17 @@
 #include <mach/mach_time.h>
 #endif
 
+inline bool set_audio_playback_speed(SDL_AudioStream *audio, float speed)
+{
+	const float previous = SDL_GetAudioStreamFrequencyRatio(audio);
+	if (previous > 0 && previous == speed) return true;
+	if (previous <= 0 || !SDL_SetAudioStreamFrequencyRatio(audio, speed)) {
+		fprintf(stderr, "sound: cannot set playback speed to %.2fx: %s\n", speed, SDL_GetError());
+		return false;
+	}
+	return true;
+}
+
 class audio_wake_clock {
 	Uint64 last;
 

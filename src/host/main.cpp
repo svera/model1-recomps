@@ -1209,6 +1209,7 @@ struct local_cabinet
 	bool gpu_crashed = false, gpu_retry_pending = false, gpu_marker_owned = false;
 	bool replay_active = false;
 	size_t replay_audio_cursor = 0;
+	int replay_audio_direction = 1;
 	bool replay_camera_was = false;
 	bool replay_live_was = false, replay_vr_was = false;
 	int replay_target_was = 0;
@@ -3456,6 +3457,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				c.replay_machine = c.replay_session->machine();
 				c.replay_player = c.replay_session->player();
 				c.replay_audio_cursor = c.replay_player->position();
+				c.replay_audio_direction = c.replay_session->clock().direction();
 				c.replay_gpu_failed = 0;
 				c.replay_active = true;
 				c.compose.reset();
@@ -3806,9 +3808,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 							status.phase, join_pending, status.role,
 							cabinets[0]->display->fullscreen.active(cabinets[0]->display->window),
 							!pc_mode, cabinets[0]->display->icon_set, free_camera_machine(0).free_cam(), join_overlay.is_open());
-						fprintf(stderr, "two cabinets: audio paused=%d queued=%d\n",
+						fprintf(stderr, "two cabinets: audio paused=%d queued=%d speed=%.2f replay=%d\n",
 							audio ? int(SDL_AudioDevicePaused(SDL_GetAudioStreamDevice(audio.get()))) : -1,
-							audio ? SDL_GetAudioStreamQueued(audio.get()) : -1);
+							audio ? SDL_GetAudioStreamQueued(audio.get()) : -1,
+							audio ? SDL_GetAudioStreamFrequencyRatio(audio.get()) : 0, replay_audio_eligible);
 						for (int p = 0; p < cabinet_count; p++) {
 							const auto cabinet_status = cabinets[p]->game->local_status(cabinets[p]->machine);
 							fprintf(stderr, "two cabinets: player=%d phase=%02x subphase=%02x role=%u participants=%u machine_frame=%llu\n",
@@ -4598,6 +4601,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			last = now;
 		}
 		const double elapsed = std::min(0.1, double(now - last) / 1e9);
+		if (audio && !replay_active() && !set_audio_playback_speed(audio.get(), 1)) return 1;
 		last = now;
 		if (paused) frame_clock.reset();
 		else if ((fast_forward && !menu_plays_attract) || lan_booting) {
@@ -4766,21 +4770,30 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			}
 			bool audio_eligible_now = !replay_menu_held;
 			bool active_replay_now = false;
+			float playback_speed = 1;
 			for (int p = 0; p < cabinet_count; p++) {
 				auto &c = *cabinets[p];
 				if (!c.replay_active) continue;
+				if (!active_replay_now) playback_speed = float(c.replay_session->clock().speed());
 				active_replay_now = true;
 				audio_eligible_now &= race_replay::audio_enabled(c.replay_session->clock(), c.replay_session->paused());
+				audio_eligible_now &= !c.replay_player->seeking();
 			}
 			audio_eligible_now &= active_replay_now;
+			if (audio && !set_audio_playback_speed(audio.get(), playback_speed)) return 1;
 			bool reset_audio = false;
+			bool audio_direction_changed = false;
 			for (int p = 0; p < cabinet_count; p++) {
 				auto &c = *cabinets[p];
 				if (!c.replay_active) continue;
 				const size_t position = c.replay_player->position();
-				if (position < c.replay_audio_cursor) reset_audio = true;
+				const int direction = c.replay_session->clock().direction();
+				audio_direction_changed |= direction != c.replay_audio_direction;
+				c.replay_audio_direction = direction;
+				if ((direction > 0 && position < c.replay_audio_cursor) ||
+					(direction < 0 && position > c.replay_audio_cursor)) reset_audio = true;
 			}
-			if (reset_audio || (replay_audio_eligible && !audio_eligible_now)) {
+			if (reset_audio || audio_direction_changed || (replay_audio_eligible && !audio_eligible_now)) {
 				if (audio && !SDL_ClearAudioStream(audio.get()))
 					fprintf(stderr, "two cabinets: replay audio clear: %s\n", SDL_GetError());
 			}
@@ -4796,9 +4809,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 						auto &c = *cabinets[p];
 						if (!c.replay_active) continue;
 						const size_t position = c.replay_player->position();
-						for (size_t frame = c.replay_audio_cursor; frame < position; frame++) {
-							const auto &frame_audio = c.replay_player->audio(frame);
-							tracks[p].insert(tracks[p].end(), frame_audio.begin(), frame_audio.end());
+						if (const auto error = race_replay::append_audio(*c.replay_player, c.replay_audio_cursor, position, tracks[p]);
+							!error.empty()) {
+							fprintf(stderr, "two cabinets: replay audio: %s\n", error.c_str());
+							return 1;
 						}
 						c.replay_audio_cursor = position;
 						samples = std::max(samples, tracks[p].size());
@@ -6745,6 +6759,9 @@ int main(int argc, char **argv)
 	};
 	game_ctx.refresh_menu = [&] { menu.refresh(); };
 	bool race_replay_active = false, menu_plays_attract = false;
+	size_t race_replay_audio_cursor = 0;
+	int race_replay_audio_direction = 1;
+	bool race_replay_audio_eligible = false;
 	auto free_camera_machine = [&]() -> model1& {
 		return race_replay_active && race_replay_machine ? *race_replay_machine : m;
 	};
@@ -7375,6 +7392,8 @@ int main(int argc, char **argv)
 		race_replay_player = nullptr;
 		race_replay_machine = nullptr;
 		race_replay_active = false;
+		race_replay_audio_cursor = 0;
+		race_replay_audio_eligible = false;
 		gc.reset();
 		show_target = false;
 		paused = race_replay_was_paused;
@@ -7416,6 +7435,9 @@ int main(int argc, char **argv)
 			}
 			race_replay_machine = race_session->machine();
 			race_replay_player = race_session->player();
+			race_replay_audio_cursor = race_replay_player->position();
+			race_replay_audio_direction = race_session->clock().direction();
+			race_replay_audio_eligible = false;
 			race_replay_gpu_failed = 0;
 			race_replay_active = true;
 			gc.reset();
@@ -8398,8 +8420,54 @@ int main(int argc, char **argv)
 			fprintf(stderr, "clock: sleep-inclusive clock detected a gap; restarting playback\n");
 			resume_clock(true);
 		} else if (sound_recovery.update(audio, spec, hidden ? 0 : cfg.volume / 100.0f,
-			!paused && !menu.is_open() && !SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_TAB], SDL_GetTicks(), false, menu.is_open()))
+			(!paused || race_replay_active) && !menu.is_open() &&
+				!SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_TAB], SDL_GetTicks(), false, menu.is_open()))
 			resume_clock();
+		const bool replay_audio_now = race_replay_active && !menu.is_open() && !menu_was_open &&
+			!race_replay_player->seeking() && race_replay::audio_enabled(race_session->clock(), race_session->paused());
+		const int replay_audio_direction = race_replay_active ? race_session->clock().direction() : 1;
+		if (audio) {
+			const float playback_speed = race_replay_active ? float(race_session->clock().speed()) : 1;
+			if (!set_audio_playback_speed(audio.get(), playback_speed)) return 1;
+			const bool reset_audio = race_replay_active &&
+				(replay_audio_direction > 0 ? race_replay_player->position() < race_replay_audio_cursor
+					: race_replay_player->position() > race_replay_audio_cursor);
+			if ((reset_audio || replay_audio_direction != race_replay_audio_direction ||
+				(race_replay_audio_eligible && !replay_audio_now)) && !SDL_ClearAudioStream(audio.get())) {
+				fprintf(stderr, "replay: cannot clear audio: %s\n", SDL_GetError());
+				return 1;
+			}
+			if (replay_audio_now && !reset_audio) {
+				try {
+					std::vector<int16_t> samples;
+					if (const auto error = race_replay::append_audio(*race_replay_player, race_replay_audio_cursor,
+						race_replay_player->position(), samples); !error.empty()) {
+						fprintf(stderr, "replay: cannot prepare audio: %s\n", error.c_str());
+						return 1;
+					}
+					if (samples.size() > size_t(INT_MAX) / sizeof(int16_t)) {
+						fprintf(stderr, "replay: audio batch is too large\n");
+						return 1;
+					}
+					const int bytes = int(samples.size() * sizeof(int16_t));
+					if (bytes && !SDL_PutAudioStreamData(audio.get(), samples.data(), bytes)) {
+						fprintf(stderr, "replay: cannot queue audio: %s\n", SDL_GetError());
+						return 1;
+					}
+					sound_recovery.submitted(bytes);
+				} catch (const std::bad_alloc &) {
+					fprintf(stderr, "replay: audio allocation failed\n");
+					return 1;
+				}
+				if (!race_replay_audio_eligible && !SDL_ResumeAudioStreamDevice(audio.get())) {
+					fprintf(stderr, "replay: cannot resume audio: %s\n", SDL_GetError());
+					return 1;
+				}
+			}
+		}
+		race_replay_audio_cursor = race_replay_active ? race_replay_player->position() : 0;
+		race_replay_audio_direction = replay_audio_direction;
+		race_replay_audio_eligible = replay_audio_now;
 		if (!paused && (!menu.is_open() || menu_plays_attract)) {
 			// Run the game by its clock (frame_clock): the frames it has passed, however often the
 			// screen comes round (a 30 or 15 fps limit runs 2 or 4 frames a pass), and more at once if

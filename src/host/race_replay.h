@@ -133,7 +133,7 @@ inline double progress_fraction(size_t position, size_t length, const playback_c
 
 inline bool audio_enabled(const playback_clock &clock, bool paused)
 {
-	return !paused && clock.direction() > 0 && clock.speed() == 1;
+	return !paused && clock.direction() != 0;
 }
 
 inline std::string time_label(uint64_t seconds)
@@ -650,6 +650,24 @@ private:
 	size_t m_position = 0, m_target = 0;
 	bool m_started = false;
 };
+
+inline std::string append_audio(const race_player &player, size_t from, size_t to, std::vector<int16_t> &output)
+{
+	if (from > player.length() || to > player.length()) return "Replay audio position exceeds the recording";
+	const bool reverse = to < from;
+	for (size_t frame = from; frame != to; reverse ? --frame : ++frame) {
+		const auto &samples = player.audio(reverse ? frame - 1 : frame);
+		if (samples.size() % 2) return "Replay audio has an incomplete stereo sample";
+		if (reverse) {
+			// Reverse stereo frames without swapping the left and right channels.
+			for (size_t sample = samples.size(); sample > 0; sample -= 2) {
+				output.push_back(samples[sample - 2]);
+				output.push_back(samples[sample - 1]);
+			}
+		} else output.insert(output.end(), samples.begin(), samples.end());
+	}
+	return {};
+}
 
 inline std::string toggle_pause(race_player &player, playback_clock &clock, bool &paused, uint64_t now)
 {
