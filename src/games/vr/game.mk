@@ -3,6 +3,7 @@ GAMES += vr
 # the desktop build uses the same startup recompilation as the downloads
 vr_HOST_REC = native
 vr_HOST_SRC = src/games/vr/replay.cpp
+$(OBJ)/src/games/vr/replay.o: CXXFLAGS += $(SDL_CFLAGS)
 # the scripted runs model1cov records for the recompile (make vr-coverage, vr-static)
 vr_COV_SCENARIOS = default alternate intermediate views service qualifying
 vr_COV_FRAMES ?= 26000

@@ -2,6 +2,41 @@
 #include "../src/host/audio_frame_clock.h"
 #include <array>
 #include <cassert>
+#include <cmath>
+#include <vector>
+
+static void test_playback_speed()
+{
+	const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, 48000};
+	std::vector<Sint16> samples(size_t(spec.freq) * spec.channels);
+	for (int frame = 0; frame < spec.freq; ++frame)
+		samples[frame * 2] = samples[frame * 2 + 1] = Sint16(10000 * std::sin(frame * 2 * std::acos(-1) * 1000 / spec.freq));
+	for (const float speed : {0.25f, 0.5f, 1.f, 2.f, 4.f}) {
+		std::unique_ptr<SDL_AudioStream, decltype(&SDL_DestroyAudioStream)> stream(
+			SDL_CreateAudioStream(&spec, &spec), SDL_DestroyAudioStream);
+		assert(stream && set_audio_playback_speed(stream.get(), speed));
+		assert(SDL_PutAudioStreamData(stream.get(), samples.data(), int(samples.size() * sizeof(Sint16))));
+		assert(SDL_FlushAudioStream(stream.get()));
+		const int bytes = SDL_GetAudioStreamAvailable(stream.get());
+		assert(bytes > 0 && bytes % (2 * sizeof(Sint16)) == 0);
+		std::vector<Sint16> result(size_t(bytes) / sizeof(Sint16));
+		assert(SDL_GetAudioStreamData(stream.get(), result.data(), bytes) == bytes);
+		const int frames = int(result.size() / 2);
+		assert(std::abs(frames - spec.freq / speed) <= 64);
+		int cycles = 0;
+		for (int frame = 1; frame < frames; ++frame)
+			if (result[(frame - 1) * 2] <= 0 && result[frame * 2] > 0) ++cycles;
+		const double pitch = double(cycles) * spec.freq / frames;
+		assert(std::abs(pitch - 1000 * speed) < 1000 * speed * 0.01);
+		assert(SDL_PutAudioStreamData(stream.get(), samples.data(), int(samples.size() * sizeof(Sint16))));
+		const int queued = SDL_GetAudioStreamQueued(stream.get());
+		assert(queued > 0);
+		assert(set_audio_playback_speed(stream.get(), speed == 1 ? 2 : 1));
+		assert(SDL_GetAudioStreamQueued(stream.get()) == queued);
+		assert(set_audio_playback_speed(stream.get(), 1));
+		assert(SDL_GetAudioStreamFrequencyRatio(stream.get()) == 1);
+	}
+}
 
 static void test_frame_clock()
 {
@@ -94,6 +129,7 @@ int main()
 	test_frame_clock();
 	assert(SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy"));
 	assert(SDL_Init(SDL_INIT_AUDIO));
+	test_playback_speed();
 	const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, 48000};
 	std::unique_ptr<SDL_AudioStream, decltype(&SDL_DestroyAudioStream)> audio(
 		SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr), SDL_DestroyAudioStream);
@@ -147,8 +183,14 @@ int main()
 	assert(!recovery.update(audio, spec, 0.4f, true, 25999));
 	assert(recovery.update(audio, spec, 0.4f, true, 26000));
 	assert(audio && !SDL_AudioDevicePaused(SDL_GetAudioStreamDevice(audio.get())));
+	assert(set_audio_playback_speed(audio.get(), 2));
+	assert(recovery.update(audio, spec, 0.4f, true, 28000, true));
+	assert(set_audio_playback_speed(audio.get(), 2));
+	assert(SDL_GetAudioStreamFrequencyRatio(audio.get()) == 2);
+	assert(set_audio_playback_speed(audio.get(), 1));
 	audio.reset();
 	SDL_Quit();
 	printf("Audio recovery: sleep-inclusive wake detection, healthy-queue restart, stalled playback, progress, volume, menu pause and device retry passed\n");
 	printf("Audio pacing: prebuffer, reset, no-device timing, bounded catch-up, stalled queue and three-minute clock-drift/hitch simulations passed\n");
+	printf("Audio speed: 0.25x-4x duration and pitch, preserved queues during speed changes, normal-speed restoration and device recovery passed\n");
 }

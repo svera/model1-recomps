@@ -29,6 +29,21 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         assert result.returncode == 0, result.stderr
         return result.stderr
 
+    if sys.argv[5:] == ["--replay-audio"]:
+        env["SDL_AUDIO_DRIVER"] = "dummy"
+        output = run(
+            "10:fourpads,20:tap1,100:tab,1500:up-tab", frames=100000,
+            timed_events="200:p,230:down,260:return,300:home,500:status,"
+                         "600:down,800:status,900:down,1100:status,"
+                         "1200:up,1400:up,1600:up,1800:status,1900:up,2100:status,"
+                         "2200:space,2400:status,2500:left,2650:status,2700:right,2750:status,"
+                         "2800:escape,2900:return,3100:status,3200:close")
+        audio_states = [(float(speed), int(eligible)) for speed, eligible in re.findall(
+            r"two cabinets: audio paused=-?\d+ queued=-?\d+ speed=([0-9.]+) replay=(\d+)", output)]
+        assert audio_states == [(1, 1), (0.5, 1), (0.25, 1), (2, 1), (4, 1), (4, 0), (4, 1), (4, 1), (1, 0)], output
+        print("VR replay audio: 0.25x-4x forward/reverse playback, pause mute and exit restores 1x")
+        sys.exit(0)
+
     if sys.argv[5:] == ["--attract-menu"]:
         env["SDL_AUDIO_DRIVER"] = "dummy"
         attract = run(
@@ -219,6 +234,19 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
     assert live_states[5] == (live_states[4][0], "1"), removed_shortcuts
     assert int(live_states[6][0]) > int(live_states[5][0]), removed_shortcuts
     print("VR replay entry: F8 and Share do nothing; P opens the menu and Resume race exits replay")
+
+    free_camera_replay = run(
+        "10:fourpads,20:tap1,100:tab,2500:escape,2502:status,"
+        "2504:down,2506:return,2508:status,2510:f8,2512:share,2514:status,"
+        "2516:escape,2517:down,2518:return,2520:status,2522:escape,2524:down,"
+        "2526:return,2528:status,2529:f4,2530:status,2531:f4,2532:status,2534:close",
+        frames=100000)
+    free_camera_states = re.findall(
+        r"two cabinets: status frame=\d+ .*free_camera=(\d+) menu=", free_camera_replay)
+    assert len(free_camera_states) == 7 and free_camera_states[-3:] == ["0", "1", "0"], free_camera_replay
+    print("VR replay free camera: F4 toggles the replay view without changing the live camera")
+    if sys.argv[5:] == ["--replay-free-camera"]:
+        sys.exit(0)
 
     for players in (1, 2):
         bootstrap = "10:fourpads,20:tap1,100:tab" if players == 1 else "10:fourpads,20:tap1,100:tap2,300:tab"

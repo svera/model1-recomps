@@ -1838,7 +1838,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 {
 	const bool foreground = std::find(m_video->foreground_objects.begin(), m_video->foreground_objects.end(), poly_adr) != m_video->foreground_objects.end();
 	world = world && !foreground;
-	if (m_regions.replay_presentation && !world) return;
+	if (m_regions.replay_presentation && !world && !replay_recorded_hud_visible()) return;
 	if (world && m_replay_camera_active && m_gameplay.replay_camera_parts) {
 		const auto parts = m_gameplay.replay_camera_parts(owner, poly_adr);
 		if (!parts.empty()) {
@@ -3343,7 +3343,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 				break;
 			case 0x41:
 				// command 0x41 = object drawn above the HUD (e.g. SWA radar blips)
-				if (!m_free_cam && !m_regions.replay_presentation) {
+				if (!m_free_cam && (!m_regions.replay_presentation || replay_recorded_hud_visible())) {
 					m_above_hud_seen = true;
 					if (pass == RENDER_ABOVE_HUD)
 						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, false, false);
@@ -3354,7 +3354,8 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 			{
 				// direct (2D-projected) polys; push them in the below-HUD pass so
 				// they share the per-viewport z-sort with the 0x01 objects
-				if (pass == RENDER_BELOW_HUD && !(m_regions.replay_presentation && (hud_view || hud_viewport)))
+				if (pass == RENDER_BELOW_HUD &&
+					!(m_regions.replay_presentation && !replay_recorded_hud_visible() && (hud_view || hud_viewport)))
 					list_offset = push_direct(list_offset);
 				else
 					list_offset = skip_direct(list_offset);

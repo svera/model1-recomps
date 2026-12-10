@@ -4,6 +4,14 @@
 	<style>
 		/* drawn over the game: the frames per second, small, at the top right (Display > Show FPS) */
 		body { width: 100%; height: 100%; font-family: "Barlow Condensed"; pointer-events: none; }
+		#game-overlay {
+			position: absolute;
+			left: 0px;
+			top: 0px;
+			width: 100%;
+			height: 100%;
+			transform-origin: 0px 0px;
+		}
 		#fps {
 			position: absolute;
 			right: 18dp;
@@ -115,9 +123,122 @@
 			right: 0dp;
 			text-align: left;
 		}
+		#replay-inputs {
+			position: absolute;
+			left: 24dp;
+			top: 48%;
+			width: 180dp;
+			height: 106dp;
+			color: #ffd23f;
+			visibility: hidden;
+		}
+		#replay-wheel {
+			position: absolute;
+			left: 0dp;
+			top: 0dp;
+			width: 100dp;
+			height: 100dp;
+			border: 3dp #ffd23f;
+			border-radius: 50dp;
+			opacity: 0.8;
+		}
+		#replay-wheel-spokes {
+			position: absolute;
+			left: 0dp;
+			top: 0dp;
+			width: 100dp;
+			height: 100dp;
+			transform-origin: 50% 50%;
+		}
+		#replay-wheel-top, #replay-wheel-left, #replay-wheel-right {
+			position: absolute;
+			width: 6dp;
+			height: 34dp;
+			background-color: #ffd23f;
+		}
+		#replay-wheel-top {
+			left: 46dp;
+			top: 2dp;
+		}
+		#replay-wheel-left {
+			left: 26dp;
+			top: 50dp;
+			transform: rotate(45deg);
+		}
+		#replay-wheel-right {
+			left: 66dp;
+			top: 50dp;
+			transform: rotate(-45deg);
+		}
+		#replay-wheel-hub {
+			position: absolute;
+			left: 38dp;
+			top: 38dp;
+			width: 22dp;
+			height: 22dp;
+			border-radius: 12dp;
+			background-color: #ffd23f;
+		}
+		.replay-pedal {
+			position: absolute;
+			top: 8dp;
+			width: 30dp;
+			height: 90dp;
+			text-align: center;
+			opacity: 0.8;
+		}
+		#replay-accelerator {
+			left: 150dp;
+		}
+		#replay-brake {
+			left: 116dp;
+		}
+		.replay-pedal-label {
+			height: 20dp;
+			font-size: 11dp;
+			font-weight: 700;
+		}
+		.replay-pedal-track {
+			position: absolute;
+			left: 7dp;
+			top: 22dp;
+			width: 16dp;
+			height: 62dp;
+			background-color: #202b42;
+			border: 1dp #ffd23f;
+		}
+		.replay-pedal-fill {
+			position: absolute;
+			left: 0dp;
+			bottom: 0dp;
+			width: 100%;
+			height: 0%;
+			decorator: horizontal-gradient(#ffd23f #ff8f1f);
+		}
+		.rom-inputs #replay-wheel {
+			border-width: 0dp;
+		}
 	</style>
 </head>
 <body>
-	<div id="fps"></div><div id="toast"></div><div id="notice"></div>
+	<div id="game-overlay">
+		<div id="fps"></div><div id="toast"></div><div id="notice"></div>
+		<div id="replay-inputs">
+			<div id="replay-wheel">
+				<div id="replay-wheel-spokes">
+					<div id="replay-wheel-top"></div><div id="replay-wheel-left"></div><div id="replay-wheel-right"></div>
+				</div>
+				<div id="replay-wheel-hub"></div>
+			</div>
+			<div class="replay-pedal" id="replay-accelerator">
+				<div class="replay-pedal-label">ACCEL</div>
+				<div class="replay-pedal-track"><div class="replay-pedal-fill" id="replay-accelerator-fill"></div></div>
+			</div>
+			<div class="replay-pedal" id="replay-brake">
+				<div class="replay-pedal-label">BRAKE</div>
+				<div class="replay-pedal-track"><div class="replay-pedal-fill" id="replay-brake-fill"></div></div>
+			</div>
+		</div>
+	</div>
 </body>
 </rml>

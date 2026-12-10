@@ -273,7 +273,7 @@ test-model1io-adc: $(BIN)/model1io_adc_test
 	$(BIN)/model1io_adc_test
 
 # the sound board's busy loops, skipped and not
-$(BIN)/m1audio_idle_skip_test: $(call objs,tests/m1audio_idle_skip_test.cpp $(SOUND)) $(MUSASHI_OBJ) $(Z80_OBJ)
+$(BIN)/m1audio_idle_skip_test: $(call objs,tests/m1audio_idle_skip_test.cpp src/games/vr/replay_audio.cpp $(SOUND)) $(MUSASHI_OBJ) $(Z80_OBJ)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@
 test-m1audio-idle-skip: $(BIN)/m1audio_idle_skip_test
@@ -302,6 +302,13 @@ $(BIN)/host_graphics_test: $(OBJ)/tests/host_graphics_test.o $(OBJ)/src/host/men
 test-host-graphics: $(BIN)/host_graphics_test
 	$(BIN)/host_graphics_test
 .PHONY: test-host-graphics
+$(OBJ)/tests/host_ui_transform_test.o: CXXFLAGS += $(SDL_CFLAGS) $(RML_CFLAGS)
+$(BIN)/host_ui_transform_test: $(OBJ)/tests/host_ui_transform_test.o $(call objs,$(filter-out third_party/rmlui/Backends/RmlUi_Renderer_SDL.cpp,$(RML_SRC)))
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS) $(SDL_LIBS) $(FT_LIBS)
+test-host-ui-transform: $(BIN)/host_ui_transform_test
+	$(BIN)/host_ui_transform_test
+.PHONY: test-host-ui-transform
 $(BIN)/model1_sky_test: $(OBJ)/tests/model1_sky_test.o $(GAMES_LINK)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)

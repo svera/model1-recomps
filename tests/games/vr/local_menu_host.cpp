@@ -25,6 +25,7 @@ class test_host final : public game_host
 public:
 	const romset::definition &romset() const override { return base->romset(); }
 	const control_profile &controls() const override { return base->controls(); }
+	menu_image replay_wheel_image() override { return base->replay_wheel_image(); }
 	const local_multiplayer_info *local_multiplayer() const override { return base->local_multiplayer(); }
 	std::unique_ptr<local_cabinet_link> make_local_link(model1 &a, model1 *b, model1 *monitor) override
 	{

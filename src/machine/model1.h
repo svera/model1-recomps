@@ -273,6 +273,9 @@ public:
 		bool native_view = false;
 	};
 	bool set_replay_camera(std::optional<replay_camera> camera);
+	void set_replay_overlay_visible(bool visible) { m_replay_overlay_visible = visible; }
+	bool replay_overlay_visible() const { return m_replay_overlay_visible; }
+	bool replay_recorded_hud_visible() const;
 	const std::optional<replay_camera> &replay_camera_override() const { return m_replay_camera; }
 	bool replay_camera_available() const { return m_replay_camera_available.load(std::memory_order_relaxed); }
 	std::vector<uint32_t> replay_camera_targets() const;
@@ -448,6 +451,8 @@ public:
 	void set_volumes(float music, float effects);   // music / effects and voices, 1 = as the cabinet
 	m1audio *audio() { return m_audio.get(); }
 	std::vector<int16_t> m_audio_out;
+	void set_effects_recording(bool on) { m_effects_recording = on; m_audio_effects_out.clear(); }
+	std::vector<int16_t> m_audio_effects_out;
 
 	struct spoint_t
 	{
@@ -876,6 +881,7 @@ private:
 	// where it has nothing, pinned to the edge as the HUD it stands in for. False: there is none.
 	bool replay_overlay_image(bitmap_rgb32 &out, uint64_t &key, uint64_t &gen);
 	bitmap_rgb32 m_replay_overlay;
+	bool m_replay_overlay_visible = true;
 	uint64_t m_replay_overlay_key = ~0ull, m_replay_overlay_gen = 0;
 	bool stretch_backdrops() const { return !m_video || m_video->stretch_backdrops; }
 	// A replay-only panorama in widescreen: play shows the 4:3 tile sky stretched across the width,
@@ -984,6 +990,7 @@ private:
 	int m_uart_txbuf = -1, m_uart_shift = -1, m_uart_rx = -1;
 	int m_uart_shift_left = 0, m_uart_rx_left = 0;
 	std::unique_ptr<class m1audio> m_audio;
+	bool m_effects_recording = false;
 	void uart_write(uint8_t v);
 	uint8_t uart_status();
 	uint8_t uart_read();

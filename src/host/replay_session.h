@@ -1,15 +1,31 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <SDL3/SDL.h>
 
 class model1;
+struct control_profile;
+struct player_controls;
 namespace race_replay {
 class race_recording;
 class race_player;
 class playback_clock;
 }
+
+enum class replay_control_action {
+	none, pause, end, menu, restart, slower, faster, rewind, forward, forward_direction, previous_car, next_car,
+	toggle_inputs, toggle_speed, camera_key, camera_live
+};
+
+struct replay_control_state
+{
+	bool camera = false, camera_key = false, live = false, alternate = false, look_back = false;
+	int target_direction = 0;
+};
 
 class replay_session
 {
@@ -21,6 +37,15 @@ public:
 	virtual model1 *machine() const = 0;
 	virtual const race_replay::race_player *player() const = 0;
 	virtual const race_replay::playback_clock &clock() const = 0;
+	virtual std::optional<std::array<float, 3>> input_indicators(const std::array<int16_t, 8> &input) const = 0;
+	virtual void set_hud_visible(bool visible) = 0;
+	virtual replay_control_action key_action(const control_profile &, const player_controls &,
+		SDL_Scancode, SDL_Keymod, bool menu_open) const = 0;
+	virtual replay_control_action global_button_action(SDL_GamepadButton) const = 0;
+	virtual replay_control_action button_action(SDL_GamepadButton, SDL_GamepadButtonLabel,
+		bool touch, bool view_held) const = 0;
+	virtual replay_control_state controls(const control_profile &, const player_controls &,
+		SDL_Gamepad *, SDL_JoystickID touch_pad) const = 0;
 	virtual bool paused() const = 0;
 	virtual bool instant() const = 0;
 	virtual void pause(uint64_t now) = 0;
