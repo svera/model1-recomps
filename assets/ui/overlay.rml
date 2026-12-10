@@ -185,6 +185,7 @@
 			width: 30dp;
 			height: 90dp;
 			text-align: center;
+			opacity: 0.8;
 		}
 		#replay-accelerator {
 			left: 116dp;
