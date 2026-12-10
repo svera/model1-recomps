@@ -122,6 +122,8 @@ the on-screen **Start** button or press **Start** on a controller.
 
 To see or change your actual controller bindings, open **Esc > Controls > Player 1 >
 Pad buttons**.
+The triggers provide proportional accelerator and brake input across their full
+travel; keyboard pedal inputs remain on/off.
 On Android, hold the on-screen stick down to look back.
 
 ### Replays
