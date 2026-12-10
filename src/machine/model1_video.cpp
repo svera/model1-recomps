@@ -1839,15 +1839,14 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	const bool foreground = std::find(m_video->foreground_objects.begin(), m_video->foreground_objects.end(), poly_adr) != m_video->foreground_objects.end();
 	world = world && !foreground;
 	if (m_regions.replay_presentation && !world && !replay_recorded_hud_visible()) return;
-	if (world && m_replay_camera_active && m_gameplay.replay_camera_parts) {
-		const auto parts = m_gameplay.replay_camera_parts(owner, poly_adr);
+	auto add_parts = [&](const std::vector<game::render_object> &parts) {
 		if (!parts.empty()) {
 			std::array<float, 12> parent;
 			std::copy_n(m_view->translation, 12, parent.begin());
 			const auto *shade_from = m_shade_from, *shade_to = m_shade_to, *shade_light = m_shade_light;
 			const auto &slots = m_logic[m_replaying && m_replay_older ? 0 : 1].slots;
 			for (const auto &part : parts) {
-				const bool captured = std::any_of(slots.begin(), slots.end(), [&](const auto &slot) {
+				const bool captured = m_replaying && std::any_of(slots.begin(), slots.end(), [&](const auto &slot) {
 					if (slot.screen_space || slot.above_hud) return false;
 					return (slot.owner == owner &&
 						std::find(slot.polys.begin(), slot.polys.end(), part.polygon) != slot.polys.end()) ||
@@ -1865,6 +1864,13 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			m_view->set_translation_matrix(parent.data());
 			m_shade_from = shade_from; m_shade_to = shade_to; m_shade_light = shade_light;
 		}
+	};
+	if (world && m_replay_camera_active && m_gameplay.replay_camera_parts)
+		add_parts(m_gameplay.replay_camera_parts(owner, poly_adr));
+	if (world && m_gameplay.object_parts)
+		add_parts(m_gameplay.object_parts(owner, poly_adr));
+	if (world && m_gameplay.object_visible && !m_gameplay.object_visible(owner, poly_adr)) {
+		return;
 	}
 	if (world && m_replay_camera_active && m_gameplay.replay_camera_model &&
 		!m_gameplay.replay_camera_model(owner, tex_adr, poly_adr, size)) return;
