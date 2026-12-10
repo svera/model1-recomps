@@ -273,6 +273,9 @@ public:
 		bool native_view = false;
 	};
 	bool set_replay_camera(std::optional<replay_camera> camera);
+	void set_replay_overlay_visible(bool visible) { m_replay_overlay_visible = visible; }
+	bool replay_overlay_visible() const { return m_replay_overlay_visible; }
+	bool replay_recorded_hud_visible() const;
 	const std::optional<replay_camera> &replay_camera_override() const { return m_replay_camera; }
 	bool replay_camera_available() const { return m_replay_camera_available.load(std::memory_order_relaxed); }
 	std::vector<uint32_t> replay_camera_targets() const;
@@ -878,6 +881,7 @@ private:
 	// where it has nothing, pinned to the edge as the HUD it stands in for. False: there is none.
 	bool replay_overlay_image(bitmap_rgb32 &out, uint64_t &key, uint64_t &gen);
 	bitmap_rgb32 m_replay_overlay;
+	bool m_replay_overlay_visible = true;
 	uint64_t m_replay_overlay_key = ~0ull, m_replay_overlay_gen = 0;
 	bool stretch_backdrops() const { return !m_video || m_video->stretch_backdrops; }
 	// A replay-only panorama in widescreen: play shows the 4:3 tile sky stretched across the width,

@@ -11,14 +11,12 @@ namespace {
 class menu_renderer final : public RenderInterface_SDL
 {
 public:
-	menu_renderer(SDL_Renderer *renderer, std::array<menu_image, 2> images)
-		: RenderInterface_SDL(renderer), images(std::move(images)) {}
+	menu_renderer(SDL_Renderer *renderer, menu_image image)
+		: RenderInterface_SDL(renderer), image(std::move(image)) {}
 
 	Rml::TextureHandle LoadTexture(Rml::Vector2i &dimensions, const Rml::String &source) override
 	{
-		for (size_t i = 0; i < images.size(); i++) {
-			if (!source.ends_with(i == 0 ? "/replay-wheel.rom" : "/replay-pedal.rom")) continue;
-			const auto &image = images[i];
+		if (source.ends_with("/replay-wheel.rom")) {
 			dimensions = {image.width, image.height};
 			const auto texture = GenerateTexture({image.rgba.data(), image.rgba.size()}, dimensions);
 			if (!texture)
@@ -28,7 +26,7 @@ public:
 				// ROM artwork uses straight alpha, including the wheel's softened edges.
 				if (!SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_BLEND))
 					fprintf(stderr, "menu: could not set replay input texture blending: %s\n", SDL_GetError());
-				if (!SDL_SetTextureScaleMode(sdl_texture, i == 0 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST))
+				if (!SDL_SetTextureScaleMode(sdl_texture, SDL_SCALEMODE_LINEAR))
 					fprintf(stderr, "menu: could not set replay input texture scaling: %s\n", SDL_GetError());
 			}
 			return texture;
@@ -37,7 +35,7 @@ public:
 	}
 
 private:
-	std::array<menu_image, 2> images;
+	menu_image image;
 };
 
 std::string escape(const std::string &s)
@@ -248,23 +246,19 @@ void game_menu::set_footer(const std::string &text)
 }
 
 bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &assets,
-	std::array<menu_image, 2> replay_images)
+	menu_image replay_wheel)
 {
 	m->win = win;
 	m->ren = ren;
 	m->sys = std::make_unique<SystemInterface_SDL>(win);
-	const bool rom_inputs = !replay_images[0].rgba.empty() || !replay_images[1].rgba.empty();
-	if (rom_inputs) {
-		for (const auto &image : replay_images) {
-			if (image.width <= 0 || image.height <= 0 ||
-				size_t(image.width) * size_t(image.height) != image.rgba.size() / 4 ||
-				image.rgba.size() % 4) {
-				fprintf(stderr, "menu: invalid replay input artwork\n");
-				return false;
-			}
-		}
+	const bool rom_inputs = !replay_wheel.rgba.empty();
+	if (rom_inputs && (replay_wheel.width <= 0 || replay_wheel.height <= 0 ||
+		size_t(replay_wheel.width) * size_t(replay_wheel.height) != replay_wheel.rgba.size() / 4 ||
+		replay_wheel.rgba.size() % 4)) {
+		fprintf(stderr, "menu: invalid replay wheel artwork\n");
+		return false;
 	}
-	m->gfx = std::make_unique<menu_renderer>(ren, std::move(replay_images));
+	m->gfx = std::make_unique<menu_renderer>(ren, std::move(replay_wheel));
 	Rml::SetSystemInterface(m->sys.get());
 	Rml::SetRenderInterface(m->gfx.get());
 	if (!Rml::Initialise()) return false;
@@ -284,20 +278,12 @@ bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &asse
 	if (m->overlay && rom_inputs) {
 		auto *panel = m->overlay->GetElementById("replay-inputs");
 		auto *wheel = m->overlay->GetElementById("replay-wheel");
-		auto *accelerator = m->overlay->GetElementById("replay-accelerator");
-		auto *brake = m->overlay->GetElementById("replay-brake");
-		if (!panel || !wheel || !accelerator || !brake) {
-			fprintf(stderr, "menu: missing replay input artwork elements\n");
+		if (!panel || !wheel) {
+			fprintf(stderr, "menu: missing replay wheel artwork elements\n");
 			return false;
 		}
 		panel->SetClass("rom-inputs", true);
 		wheel->SetInnerRML("<img id=\"replay-wheel-spokes\" src=\"replay-wheel.rom\" />");
-		for (auto *pedal : {accelerator, brake}) {
-			auto image = m->overlay->CreateElement("img");
-			image->SetClass("replay-pedal-icon", true);
-			image->SetAttribute("src", "replay-pedal.rom");
-			pedal->AppendChild(std::move(image));
-		}
 	}
 #ifdef __ANDROID__
 	if (m->overlay) m->overlay->SetClass("android", true);

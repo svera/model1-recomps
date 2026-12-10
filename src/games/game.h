@@ -12,6 +12,7 @@
 #include <vector>
 
 class model1;
+class audio_effects_router;
 
 namespace game {
 
@@ -219,6 +220,8 @@ struct gameplay_callbacks
 	std::function<bool(uint32_t, uint32_t)> replay_camera_anchor_model;
 	std::function<std::vector<replay_camera_rig>()> replay_camera_rigs;
 	std::function<std::optional<replay_sky_inputs>()> replay_sky;
+	// Whether the recorded game HUD describes the current replay camera.
+	std::function<bool()> replay_recorded_hud;
 	// Presentation-only tile artwork over a replay whose recorded HUD is hidden (never written to RAM).
 	std::function<std::vector<replay_tiles>()> replay_overlay;
 	// Renderer-only model selection; false omits the object from this view.
@@ -406,6 +409,7 @@ struct definition
 	// scripted play (src/games/script.h): nullptr for a scenario the game hasn't
 	std::unique_ptr<auto_play> (*play)(const std::string &scenario, uint32_t seed, bool checks) = nullptr;
 	bool (*macros)(const std::string &cmd, std::istream &args, macro &out) = nullptr;   // nullptr: none
+	std::unique_ptr<audio_effects_router> (*replay_audio)(std::span<const uint8_t> rom) = nullptr;
 };
 
 // in a game's game.cpp: static const game::registration REGISTERED{ { &PROFILE, ... } };

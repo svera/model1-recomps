@@ -2,7 +2,6 @@
 #include "../../../src/games/vr/profile.h"
 #include "../../../src/games/vr/controls.h"
 #include "../../../src/games/vr/gameplay.h"
-#include "../../../src/games/vr/replay_controls.h"
 #include "../../../src/games/vr/link.h"
 #include "../../../src/host/race_replay.h"
 #include "../../../src/games/script.h"
@@ -207,6 +206,31 @@ struct model1_video_test
 			float(machine.m_tiles.tile_r(0x5006) & 0x3ff) + dy};
 	}
 
+	static void check_replay_overlay_visibility(model1 &machine)
+	{
+		bitmap_rgb32 image;
+		uint64_t key = ~0ull, generation = 0;
+		assert(machine.replay_overlay_visible());
+		assert(machine.replay_overlay_image(image, key, generation));
+		machine.set_replay_overlay_visible(false);
+		assert(!machine.replay_overlay_image(image, key, generation));
+		machine.set_replay_overlay_visible(true);
+		assert(machine.replay_overlay_image(image, key, generation));
+	}
+
+	static void check_hidden_replay_hud(model1 &machine)
+	{
+		model1::gpu_parts parts;
+		machine.m_parts = &parts;
+		if (machine.smooth()) machine.render_smooth(double(machine.frame_number()) - 1);
+		else machine.redraw();
+		machine.m_parts = nullptr;
+		assert(!machine.replay_recorded_hud_visible());
+		assert(std::none_of(parts.ops.begin(), parts.ops.end(), [](const auto &op) {
+			return op.tex == model1::TEX_MID || op.tex == model1::TEX_TOP || op.tex == model1::TEX_OVERLAY;
+		}));
+	}
+
 	static void check_replay_sky(model1 &machine, bool enabled = true)
 	{
 		model1::gpu_parts parts;
@@ -214,20 +238,29 @@ struct model1_video_test
 		if (machine.smooth()) machine.render_smooth(double(machine.frame_number()) - 1);
 		else machine.redraw();
 		machine.m_parts = nullptr;
-		// The presentation-only replay overlay replaces the recorded HUD.
-		const bool overlay = !game::vr::replay_caption_tiles(machine).empty();
-		assert(std::none_of(parts.ops.begin(), parts.ops.end(), [overlay](const auto &op) {
-			return op.tex == model1::TEX_MID || (op.tex == model1::TEX_TOP && !overlay) || op.tex == model1::TEX_OVERLAY;
-		}));
-		assert(!overlay || std::count_if(parts.ops.begin(), parts.ops.end(),
-			[](const auto &op) { return op.tex == model1::TEX_TOP; }) == 1);
-		assert(!machine.m_above_hud_seen);
+		const bool recorded_hud = machine.replay_recorded_hud_visible();
+		const bool overlay = machine.replay_overlay_visible() && !recorded_hud &&
+			!game::vr::replay_caption_tiles(machine).empty();
+		if (recorded_hud) {
+			assert(std::any_of(parts.ops.begin(), parts.ops.end(),
+				[](const auto &op) { return op.tex == model1::TEX_MID; }));
+			assert(std::any_of(parts.ops.begin(), parts.ops.end(),
+				[](const auto &op) { return op.tex == model1::TEX_TOP; }));
+		} else {
+			assert(std::none_of(parts.ops.begin(), parts.ops.end(), [overlay](const auto &op) {
+				return op.tex == model1::TEX_MID || (op.tex == model1::TEX_TOP && !overlay) || op.tex == model1::TEX_OVERLAY;
+			}));
+			assert(!overlay || std::count_if(parts.ops.begin(), parts.ops.end(),
+				[](const auto &op) { return op.tex == model1::TEX_TOP; }) == 1);
+			assert(!machine.m_above_hud_seen);
+		}
 		if (!enabled) {
 			assert(!machine.replay_camera_available());
 			assert(std::none_of(parts.ops.begin(), parts.ops.end(),
 				[](const auto &op) { return op.tex == model1::TEX_SKY; }));
 			return;
 		}
+
 		assert(machine.replay_camera_available());
 		assert(machine.m_sky_now && machine.m_replay_camera_sky_scroll);
 		const auto &scroll = *machine.m_replay_camera_sky_scroll;
@@ -1043,6 +1076,14 @@ static void replay_audio_capture_and_gate()
 	model1 machine(std::move(regions));
 	machine.set_drawing(false);
 	machine.run_cpu = [](int) {};
+	auto host = make_game_host();
+	auto session = host->replay()->create_replay_session(machine);
+	const auto neutral = session->input_indicators({-1, -1, -1, -1, -1, -1, -1, -1});
+	assert((neutral == std::array<float, 3>{0, 0, 0}));
+	const auto full = session->input_indicators({0, 255, 255, -1, -1, -1, -1, -1});
+	assert((full == std::array<float, 3>{-1, 1, 1}));
+	const auto partial = session->input_indicators({255, 151, 48, -1, -1, -1, -1, -1});
+	assert(partial && (*partial)[0] == 1 && std::abs((*partial)[1] - 103.0f / 207.0f) < 0.0001f && (*partial)[2] == 0);
 	race_replay::race_recorder recorder(machine, race_replay::race_recording::MAX_BYTES,
 		race_replay::recording_mode::simulation);
 	assert(recorder.start().empty());
@@ -1081,7 +1122,15 @@ static void replay_audio_capture_and_gate()
 
 static void replay_pad_layout()
 {
-	using action = replay_pad_action;
+	model1::regions regions;
+	regions.title = game::vr::ID;
+	model1 machine(std::move(regions));
+	auto host = make_game_host();
+	auto session = host->replay()->create_replay_session(machine);
+	using action = replay_control_action;
+	const auto replay_pad_action_for = [&](SDL_GamepadButton button, SDL_GamepadButtonLabel label, bool view_held) {
+		return session->button_action(button, label, false, view_held);
+	};
 	// Nintendo labels: A is the east button.
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LABEL_A, false) == action::pause);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_LABEL_B, false) == action::none);
@@ -1104,9 +1153,36 @@ static void replay_pad_layout()
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::previous_car);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::next_car);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::end);
-	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, true) == action::none);
+	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, true) == action::menu);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::none);
 	assert(replay_pad_action_for(SDL_GAMEPAD_BUTTON_MISC1, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, false) == action::none);
+	assert(session->global_button_action(SDL_GAMEPAD_BUTTON_MISC2) == action::pause);
+	assert(session->global_button_action(SDL_GAMEPAD_BUTTON_MISC5) == action::toggle_speed);
+	assert(session->global_button_action(SDL_GAMEPAD_BUTTON_SOUTH) == action::none);
+	assert(session->button_action(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, true, false) ==
+		action::forward_direction);
+	assert(session->button_action(SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, true, true) ==
+		action::rewind);
+	assert(session->button_action(SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, true, false) ==
+		action::faster);
+	assert(session->button_action(SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_LABEL_B, true, false) == action::pause);
+	assert(session->button_action(SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN, true, false) == action::end);
+	auto bindings = player_controls::defaults(0, game::vr::CONTROLS);
+	const auto key = [&](SDL_Scancode code, SDL_Keymod mod = SDL_KMOD_NONE, bool menu_open = false) {
+		return session->key_action(game::vr::CONTROLS, bindings, code, mod, menu_open);
+	};
+	assert(key(SDL_SCANCODE_C) == action::camera_key);
+	assert(key(SDL_SCANCODE_H) == action::toggle_inputs && key(SDL_SCANCODE_H, SDL_KMOD_CTRL) == action::none);
+	assert(key(SDL_SCANCODE_RETURN, SDL_KMOD_ALT) == action::none);
+	assert(key(SDL_SCANCODE_RETURN, SDL_KMOD_NONE, true) == action::none);
+	assert(key(SDL_SCANCODE_SPACE, SDL_KMOD_NONE, true) == action::pause);
+	assert(key(SDL_SCANCODE_RIGHT) == action::forward && key(SDL_SCANCODE_UP) == action::faster);
+	bindings.key[game::vr::C_CAMERA] = SDL_SCANCODE_R;
+	assert(key(SDL_SCANCODE_R) == action::camera_key);
+	assert(key(SDL_SCANCODE_R, SDL_KMOD_NONE, true) == action::toggle_speed);
+	bindings.key[game::vr::C_CAMERA] = SDL_SCANCODE_H;
+	assert(key(SDL_SCANCODE_H) == action::toggle_inputs);
+	assert(key(SDL_SCANCODE_H, SDL_KMOD_CTRL) == action::camera_key);
 	race_replay::playback_clock clock(60);
 	assert(race_replay::speed_label(clock.speed()) == "1x");
 	clock.change_speed(1, 0);
@@ -1894,6 +1970,31 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 				assert(ai.size() == 5 && !find(ai, 44, 31) && !find(ai, 54, 34));
 				assert(digits(*find(ai, 50, 43)) == replay.read16(owner + 0x14) && digits(*find(ai, 52, 40)) == 1);
 			}
+			for (uint32_t owner : targets) {
+				for (int view : {0, 3, 4, 5}) {
+					auto camera = *restart_camera;
+					camera.owner = owner == player ? 0 : owner;
+					camera.view = view;
+					camera.cockpit = false;
+					camera.native_view = view >= 4;
+					assert(replay.set_replay_camera(camera));
+					if (replay.smooth()) replay.render_smooth(double(replay.frame_number()) - 1);
+					else replay.redraw();
+					assert(replay.replay_camera_available());
+					assert(replay.replay_recorded_hud_visible() == (owner == player && view < 4));
+					if (owner == player && view == 0) {
+						replay.set_replay_overlay_visible(false);
+						model1_video_test::check_hidden_replay_hud(replay);
+						replay.set_replay_overlay_visible(true);
+					}
+					if (view >= 4) {
+						const auto overlay = game::vr::replay_caption_tiles(replay);
+						const auto *shown_speed = find(overlay, 50, 43);
+						assert(shown_speed && digits(*shown_speed) == replay.read16(owner + 0x14));
+					}
+				}
+			}
+			model1_video_test::check_replay_overlay_visibility(replay);
 			assert(cpu_calls == 0);
 		}
 		assert(replay.set_replay_camera(restart_camera));
@@ -2723,7 +2824,8 @@ static void linked_replay_with_roms(const char *dir, bool native)
 	recorder.stop();
 	assert(!scenes_only.data().restore && scenes_only.data().checkpoints.empty());
 	for (const auto &recorded : scenes_only.data().frames) assert(!recorded.simulation);
-	assert((scenes_only.data().frames.front().analog_input == std::array<int16_t, 3>{0x80, 0xff, 0x30}));
+	const auto &recorded_input = scenes_only.data().frames.front().analog_input;
+	assert(recorded_input[0] == 0x80 && recorded_input[1] == 0xff && recorded_input[2] == 0x30);
 	const auto live_hash = input_replay::ram_hash(*machines[0]);
 	const auto peer_hash = input_replay::ram_hash(*machines[1]);
 	const auto live_ticks = machines[0]->link()->ticks();
@@ -2736,7 +2838,7 @@ static void linked_replay_with_roms(const char *dir, bool native)
 	race_replay::race_player scene_player(scene_viewer, scenes_only.share(), race_replay::race_player::mode::scenes);
 	assert(scene_player.start(1).empty());
 	const auto *scene_input = scene_player.analog_input_at(scene_player.position());
-	assert((scene_input && *scene_input == std::array<int16_t, 3>{0x80, 0xff, 0x30}));
+	assert(scene_input && *scene_input == recorded_input);
 	for (size_t i = 0; i < recorded_standings.size(); i++) {
 		const size_t position = std::array<size_t, 3>{1, 46, 90}[i];
 		assert(scene_player.seek(position).empty());
@@ -2822,6 +2924,20 @@ static void replay_session_checks(model1 &live, replay_support &source, bool sim
 	assert(session->player()->position() == length);
 	assert(session->start(false, true, 0, false, true) == "replay is already active");
 	session->machine()->run_cpu = [](int) { assert(false && "replay session must not run the CPU"); };
+	session->set_hud_visible(false);
+	assert(!session->machine()->replay_overlay_visible());
+	session->set_hud_visible(true);
+	assert(session->machine()->replay_overlay_visible());
+	const std::array<int16_t, 8> analog{128, 48, 48, -1, -1, -1, -1, -1};
+	const auto camera = session->machine()->replay_camera_override();
+	assert(camera && session->input_indicators(analog));
+	auto rival = *camera;
+	const uint32_t player = session->machine()->read32(0x501320);
+	rival.owner = player == 0x400d00 ? 0x400f80 : 0x400d00;
+	assert(session->machine()->set_replay_camera(rival));
+	assert(!session->input_indicators(analog));
+	assert(session->machine()->set_replay_camera(camera));
+	assert(session->input_indicators(analog));
 	assert(!live.replay_sound_observer);
 	assert(session->set_direction(-1, 0).empty());
 	assert(session->update(100000000, 0).empty());
@@ -3209,29 +3325,30 @@ static void replay_input_images_with_roms(const char *dir, const char *pictures)
 	const auto hash = input_replay::ram_hash(machine);
 	const auto bank = machine.bank_base();
 	const auto frame = machine.frame_number();
-	const auto images = host->replay_input_images();
+	const auto image = host->replay_wheel_image();
 	assert(input_replay::ram_hash(machine) == hash && machine.bank_base() == bank && machine.frame_number() == frame);
-	for (size_t icon = 0; icon < images.size(); icon++) {
-		const auto &image = images[icon];
-		assert(image.width > 0 && image.height > 0 && image.rgba.size() == size_t(image.width) * image.height * 4);
-		if (pictures) {
-			std::vector<uint32_t> rgb(size_t(image.width) * image.height);
-			for (size_t i = 0; i < rgb.size(); i++) {
-				const int alpha = image.rgba[i * 4 + 3];
-				const auto channel = [&](int offset, int background) {
-					return uint32_t((image.rgba[i * 4 + offset] * alpha + background * (255 - alpha) + 127) / 255);
-				};
-				rgb[i] = (channel(0, 0x0b) << 16) | (channel(1, 0x14) << 8) | channel(2, 0x30);
-			}
-			const std::string path = std::string(pictures) + (icon == 0 ? "/rom-wheel.png" : "/rom-pedal.png");
-			assert(write_png(path.c_str(), rgb.data(), image.width, image.height));
+	assert(image.width > 0 && image.height > 0 && image.rgba.size() == size_t(image.width) * image.height * 4);
+	if (pictures) {
+		std::vector<uint32_t> rgb(size_t(image.width) * image.height);
+		for (size_t i = 0; i < rgb.size(); i++) {
+			const int alpha = image.rgba[i * 4 + 3];
+			const auto channel = [&](int offset, int background) {
+				return uint32_t((image.rgba[i * 4 + offset] * alpha + background * (255 - alpha) + 127) / 255);
+			};
+			rgb[i] = (channel(0, 0x0b) << 16) | (channel(1, 0x14) << 8) | channel(2, 0x30);
 		}
+		const std::string path = std::string(pictures) + "/rom-wheel.png";
+		assert(write_png(path.c_str(), rgb.data(), image.width, image.height));
 	}
 	auto &rom = machine.program_rom();
+	const uint8_t pedal_rows = rom[0x10e11d1];
+	rom[0x10e11d1] = 0;
+	assert(host->replay_wheel_image().rgba == image.rgba);
+	rom[0x10e11d1] = pedal_rows;
 	const uint8_t rows = rom[0x10e0d61];
 	rom[0x10e0d61] = 0;
-	const auto invalid = host->replay_input_images();
-	assert(invalid[0].rgba.empty() && invalid[1].rgba.empty());
+	const auto invalid = host->replay_wheel_image();
+	assert(invalid.rgba.empty());
 	rom[0x10e0d61] = rows;
 	puts("VR replay input artwork: ROM decoding leaves the live machine unchanged; invalid descriptors rejected");
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../host/controls.h"
+#include "../../host/replay_session.h"
 
 inline int replay_action_index(const control_profile &profile, const char *action_name)
 {
@@ -51,14 +52,11 @@ inline SDL_Gamepad *replay_layout_pad(SDL_Gamepad *pad, SDL_JoystickID touch_pad
 }
 
 // SEGA AGES VR's face buttons follow printed labels, or positions when labels are unavailable.
-enum class replay_pad_action {
-	none, pause, end, restart, slower, faster, rewind, forward, previous_car, next_car, toggle_inputs
-};
-
-inline replay_pad_action replay_pad_action_for(int button, SDL_GamepadButtonLabel label, bool view_held)
+inline replay_control_action replay_pad_action_for(int button, SDL_GamepadButtonLabel label, bool view_held)
 {
+	using replay_pad_action = replay_control_action;
 	switch (button) {
-	case SDL_GAMEPAD_BUTTON_START: return view_held ? replay_pad_action::none : replay_pad_action::end;
+	case SDL_GAMEPAD_BUTTON_START: return view_held ? replay_pad_action::menu : replay_pad_action::end;
 	case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return replay_pad_action::rewind;
 	case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return replay_pad_action::forward;
 	case SDL_GAMEPAD_BUTTON_DPAD_UP: return replay_pad_action::previous_car;

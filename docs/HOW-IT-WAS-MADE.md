@@ -2575,8 +2575,9 @@ owns recording policy, while `src/games/vr/replay.cpp` owns the
 isolated viewer, playback clock, pause/seek/restart state, camera actions and
 freeze/resume lifecycle. Both desktop host loops use that same session through
 `src/host/replay_session.h`, retaining their own window, audio, input-edge detection
-and picture scheduling. Replay input mappings live in `src/games/vr/replay_controls.h`,
-not the shared gameplay bindings. The session implementation is linked only into
+and picture scheduling. The VR session interprets replay input mappings from
+`src/games/vr/replay_controls.h` and returns actions and sampled controls to the host.
+The session implementation is linked only into
 VR hosts and their tests, including the Android VR host.
 
 General input replay and Model 1 scene capture, interpolation and renderer settings
@@ -2604,7 +2605,11 @@ an effects-only stereo mix separately from live audio. Virtua Racing shares both
 MultiPCMs between music and effects: its ROM command descriptors identify track
 ownership, including voices reused for effects. Music voices are excluded before
 mixing; reserved engine/tire voices and FM effects remain audible. Live volumes
-are unchanged. Recorded replay sound plays
+are unchanged. VR supplies this routing policy to the shared sound board, while
+games without replay routing do not maintain a separate effects mix. VR also
+interprets the recorded analog channels for the shared replay HUD; those input
+indicators are hidden when following a car whose inputs were not recorded.
+Recorded replay sound plays
 in either direction at every speed, with SDL adjusting its speed and pitch
 from 0.25x to 4x. Rewind reverses recorded stereo sample frames while preserving
 the left and right channels; changing direction clears queued audio. Paused
@@ -3223,8 +3228,8 @@ at tile address 700588 (row 11, column 4), with entry + 1 in the row below: an
 8×16 font. "FROM" sits at row 9, column 7 in the 8×8 font. The
 player cabinet holds the same font tiles and palette line as the monitor, so the
 replay builds these entries itself and draws them with the machine's own tiles,
-as a presentation-only image in the top layer's place (the recorded HUD stays
-hidden), pinned to the left edge in widescreen like the monitor's HUD. Nothing is
+as a presentation-only image in the top layer's place, pinned to the left edge in
+widescreen like the monitor's HUD. Nothing is
 written to tile RAM. The replay label then names only the view (Helicopter or
 Trackside).
 Replay overlay groups use the output screen's edge offsets independently of the
@@ -3515,8 +3520,10 @@ The remappable look-back action now reaches the isolated replay machine after
 scene loading, including while paused. Previously the replay camera transform
 overrode the rear-view transform. Native/interpreter checks retain unchanged RAM
 and live state, zero scene-playback CPU calls and deterministic hash verification.
-The screen-space game HUD is hidden during replay; only the broadcast views'
-LIVE Monitor caption and car panel are drawn in its place.
+The recorded screen-space game HUD is shown only in game views following the
+recorded player, never for another car or the broadcast cameras. Broadcast views
+retain their LIVE Monitor caption and car panel. H or X/Square hides both the
+replay HUD and the wheel/pedal indicators, independently of replay progress.
 
 ## VR's LAN rooms
 

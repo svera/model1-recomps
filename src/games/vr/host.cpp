@@ -108,66 +108,61 @@ class host final : public game_host, public replay_support
 {
 public:
 	replay_support *replay() override { return this; }
-	std::array<menu_image, 2> replay_input_images() override
+	menu_image replay_wheel_image() override
 	{
 		if (!ctx) {
 			fprintf(stderr, "VR: replay input artwork requested before host initialization\n");
 			return {};
 		}
 		const auto &rom = ctx->machine.maincpu_rom();
-		std::array<menu_image, 2> images;
-		// Course-selection panels drawn by FC2B7E, in the first banked data ROM.
-		const std::array<uint32_t, 2> addresses{0x10e0d5d, 0x10e11cd};
-		const std::array<SDL_Rect, 2> crops{SDL_Rect{46, 26, 72, 72}, SDL_Rect{32, 32, 96, 64}};
+		menu_image image;
+		// Course-selection panel drawn by FC2B7E, in the first banked data ROM.
+		constexpr size_t address = 0x10e0d5d;
+		constexpr SDL_Rect crop{46, 26, 72, 72};
 		constexpr size_t graphics = 0x10575c8, palette = 0x104a6e8;
-		for (size_t icon = 0; icon < images.size(); icon++) {
-			const size_t address = addresses[icon];
-			constexpr size_t cols = 20, rows = 13;
-			if (address + 12 + cols * rows * 2 > rom.size()) {
-				fprintf(stderr, "VR: replay input artwork is missing from the data ROM\n");
-				return {};
-			}
-			const auto word = [&](size_t offset) { return uint16_t(rom[offset] | (uint16_t(rom[offset + 1]) << 8)); };
-			const auto dword = [&](size_t offset) { return uint32_t(word(offset)) | (uint32_t(word(offset + 2)) << 16); };
-			if (word(address + 2) != 1 || dword(address + 4) != rows || dword(address + 8) != cols) {
-				fprintf(stderr, "VR: invalid replay input artwork descriptor at %zx\n", address);
-				return {};
-			}
-			std::array<uint16_t, cols * rows> entries;
-			for (size_t i = 0; i < entries.size(); i++)
-				entries[i] = uint16_t(word(address) + word(address + 12 + i * 2));
-			for (const auto entry : entries) {
-				if ((entry & 0x3fff) < 0x3900 || (entry & 0x3fff) > 0x39ff) {
-					fprintf(stderr, "VR: invalid replay input artwork tile %04x\n", entry);
-					return {};
-				}
-			}
-			const auto crop = crops[icon];
-			auto &image = images[icon];
-			image.width = crop.w;
-			image.height = crop.h;
-			image.rgba.reserve(size_t(crop.w) * crop.h * 4);
-			for (int y = crop.y; y < crop.y + crop.h; y++) {
-				for (int x = crop.x; x < crop.x + crop.w; x++) {
-					const uint16_t entry = entries[size_t(y / 8) * cols + x / 8];
-					const size_t tile = (entry & 0x3fff) - 0x3900;
-					const uint16_t bits = word(graphics + tile * 32 + (y % 8) * 4 + ((x % 8) / 4) * 2);
-					const int pen = (bits >> (12 - (x % 4) * 4)) & 0xf;
-					// Omit the panel background and the wheel's red instruction arrows.
-					const bool opaque = pen != 0 && pen != 8 && (icon != 0 || pen != 12);
-					const uint16_t color = word(palette + ((entry >> 7) & 1) * 32 + pen * 2);
-					const auto channel = [&](int shift) {
-						if (!opaque) return uint8_t(0);
-						const int value = pal5bit((color >> shift) & 31);
-						return uint8_t(color & 0x8000 ? value : value >> 1);
-					};
-					image.rgba.insert(image.rgba.end(), {
-						channel(0), channel(5), channel(10), uint8_t(opaque ? 255 : 0)});
-				}
-			}
-			if (icon == 0) remove_wheel_matte(image, pal5bit(word(palette + 8 * 2) & 31));
+		constexpr size_t cols = 20, rows = 13;
+		if (address + 12 + cols * rows * 2 > rom.size()) {
+			fprintf(stderr, "VR: replay wheel artwork is missing from the data ROM\n");
+			return {};
 		}
-		return images;
+		const auto word = [&](size_t offset) { return uint16_t(rom[offset] | (uint16_t(rom[offset + 1]) << 8)); };
+		const auto dword = [&](size_t offset) { return uint32_t(word(offset)) | (uint32_t(word(offset + 2)) << 16); };
+		if (word(address + 2) != 1 || dword(address + 4) != rows || dword(address + 8) != cols) {
+			fprintf(stderr, "VR: invalid replay wheel artwork descriptor at %zx\n", address);
+			return {};
+		}
+		std::array<uint16_t, cols * rows> entries;
+		for (size_t i = 0; i < entries.size(); i++)
+			entries[i] = uint16_t(word(address) + word(address + 12 + i * 2));
+		for (const auto entry : entries) {
+			if ((entry & 0x3fff) < 0x3900 || (entry & 0x3fff) > 0x39ff) {
+				fprintf(stderr, "VR: invalid replay wheel artwork tile %04x\n", entry);
+				return {};
+			}
+		}
+		image.width = crop.w;
+		image.height = crop.h;
+		image.rgba.reserve(size_t(crop.w) * crop.h * 4);
+		for (int y = crop.y; y < crop.y + crop.h; y++) {
+			for (int x = crop.x; x < crop.x + crop.w; x++) {
+				const uint16_t entry = entries[size_t(y / 8) * cols + x / 8];
+				const size_t tile = (entry & 0x3fff) - 0x3900;
+				const uint16_t bits = word(graphics + tile * 32 + (y % 8) * 4 + ((x % 8) / 4) * 2);
+				const int pen = (bits >> (12 - (x % 4) * 4)) & 0xf;
+				// Omit the panel background and the wheel's red instruction arrows.
+				const bool opaque = pen != 0 && pen != 8 && pen != 12;
+				const uint16_t color = word(palette + ((entry >> 7) & 1) * 32 + pen * 2);
+				const auto channel = [&](int shift) {
+					if (!opaque) return uint8_t(0);
+					const int value = pal5bit((color >> shift) & 31);
+					return uint8_t(color & 0x8000 ? value : value >> 1);
+				};
+				image.rgba.insert(image.rgba.end(), {
+					channel(0), channel(5), channel(10), uint8_t(opaque ? 255 : 0)});
+			}
+		}
+		remove_wheel_matte(image, pal5bit(word(palette + 8 * 2) & 31));
+		return image;
 	}
 	bool replay_enabled() const override { return ctx && ctx->race_replay_enabled; }
 	bool instant_replay_available() const override { return ctx && ctx->machine.work_ram()[0x1138] == 0x14; }

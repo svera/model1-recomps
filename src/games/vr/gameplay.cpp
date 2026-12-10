@@ -810,6 +810,11 @@ gameplay_callbacks create_gameplay(model1 &machine)
 	};
 	callbacks.replay_camera_rigs = [&machine] { return replay_camera_rigs(machine); };
 	callbacks.replay_sky = [state] { return state->replay_sky; };
+	callbacks.replay_recorded_hud = [&machine] {
+		const auto &camera = machine.replay_camera_override();
+		return camera && camera->view < 4 && machine.replay_camera_available() &&
+			(!camera->owner || camera->owner == machine.read32(0x501320));
+	};
 	callbacks.replay_overlay = [&machine] { return replay_caption_tiles(machine); };
 	callbacks.replay_camera_anchor_model = [&machine](uint32_t owner, uint32_t polygon) {
 		if (owner < 0x400d00 || owner > 0x403280 || (owner - 0x400d00) % 0x280 ||

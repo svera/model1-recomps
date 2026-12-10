@@ -44,7 +44,7 @@ public:
 	~game_menu();
 	// Loads the fonts and the document from assets_dir; false if they aren't there.
 	bool init(SDL_Window *win, SDL_Renderer *ren, const std::string &assets_dir,
-		std::array<menu_image, 2> replay_images = {});
+		menu_image replay_wheel = {});
 	bool ready() const;
 	void set_footer(const std::string &text);
 	enum class toast_side { right, left };
@@ -58,6 +58,7 @@ public:
 	bool set_replay_inputs(float steering, float accelerator, float brake);
 	void clear_replay_inputs();
 	void toggle_replay_inputs();
+	bool replay_inputs_enabled() const { return m_replay_inputs_enabled; }
 
 	bool is_open() const { return m_open; }
 	bool capturing() const { return bool(m_capture); }   // (a key or a seed being typed: every key its)

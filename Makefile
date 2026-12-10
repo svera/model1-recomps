@@ -273,7 +273,7 @@ test-model1io-adc: $(BIN)/model1io_adc_test
 	$(BIN)/model1io_adc_test
 
 # the sound board's busy loops, skipped and not
-$(BIN)/m1audio_idle_skip_test: $(call objs,tests/m1audio_idle_skip_test.cpp $(SOUND)) $(MUSASHI_OBJ) $(Z80_OBJ)
+$(BIN)/m1audio_idle_skip_test: $(call objs,tests/m1audio_idle_skip_test.cpp src/games/vr/replay_audio.cpp $(SOUND)) $(MUSASHI_OBJ) $(Z80_OBJ)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@
 test-m1audio-idle-skip: $(BIN)/m1audio_idle_skip_test

@@ -143,7 +143,7 @@ Replay audio includes sound effects and voices, but no music.
 | Pause / resume playback | Space / Enter | A (Cross) |
 | Next frame while paused | Right | D-pad Right |
 | Restart from the beginning | Home | Y (Triangle) |
-| Show / hide wheel and pedal bars | H | X (Square) |
+| Show / hide replay HUD and input indicators | H | X (Square) |
 | Exit completed / multiplayer replay | P | Start |
 | Switch game views / LIVE cameras | L | ZR (RT) |
 | Cycle views in the current group | C (your Camera key) | ZL (LT) |
@@ -152,6 +152,8 @@ Replay audio includes sound effects and voices, but no music.
 LIVE cameras include helicopter and trackside views. To use cockpit views for
 other cars, set **Display > Quality > Rival cars** to **Player**. If a car is
 unavailable at an earlier moment, select your own car to rewind farther.
+The recorded game HUD appears only when following your own car in a game view.
+Wheel and pedal indicators are available only for the recorded driver.
 
 On Android, the on-screen stick acts as the replay D-pad, **SHIFT+** pauses,
 **VIEW** changes camera, and **Start** opens the menu during a solo-race replay

@@ -7,7 +7,6 @@
 #include <optional>
 #include <unordered_map>
 #include "model1.h"
-#include "../games/vr/profile.h"
 
 namespace {
 constexpr int CPU_CLOCK = 16000000;          // 32 MHz XTAL / 2
@@ -519,8 +518,9 @@ void model1::uart_tick(int cycles)
 
 void model1::enable_sound()
 {
+	const auto route = game::get_definition(m_regions.title).replay_audio;
 	m_audio = std::make_unique<m1audio>(m_regions.sndcpu, m_regions.pcm1, m_regions.pcm2,
-		m_regions.title == game::vr::ID);
+		route ? route(m_regions.sndcpu) : nullptr);
 	if (!m_regions.mpegcpu.empty() && !m_regions.mpeg.empty())
 		m_audio->attach_dsb(m_regions.mpegcpu, m_regions.mpeg);
 	m_audio->reset();
@@ -872,6 +872,12 @@ bool model1::set_replay_camera(std::optional<replay_camera> camera)
 	m_replay_camera_zoom.reset();
 	m_replay_camera_missing_model.reset();
 	return true;
+}
+
+bool model1::replay_recorded_hud_visible() const
+{
+	return m_regions.replay_presentation && !m_free_cam && m_replay_overlay_visible &&
+		m_gameplay.replay_recorded_hud && m_gameplay.replay_recorded_hud();
 }
 
 void model1::resize_frame()
@@ -1532,7 +1538,7 @@ void model1::prepare_layers()
 	static const int LAYERS[] = { 6, 2, 0, 7, 5, 3, 1 };
 	int todo[7], n = 0;
 	for (int l : LAYERS) {
-		if (m_regions.replay_presentation && l != 6) continue;
+		if (m_regions.replay_presentation && !replay_recorded_hud_visible() && l != 6) continue;
 		const int flags = l == 6 ? segas24_tile::DRAW_OPAQUE : 0;
 		std::array<float, SCREEN_H> slide_rows;
 		const double slide_time = smooth_tile_slide(l, slide_rows) ? m_draw_time : -1;
@@ -1656,7 +1662,8 @@ void model1::fill_backdrop_sides(bitmap_rgb32 &pixels, int layer, int flags)
 
 bool model1::replay_overlay_image(bitmap_rgb32 &out, uint64_t &key, uint64_t &gen)
 {
-	if (!m_regions.replay_presentation || m_free_cam || !m_gameplay.replay_overlay) return false;
+	if (!m_regions.replay_presentation || m_free_cam || !m_replay_overlay_visible ||
+		replay_recorded_hud_visible() || !m_gameplay.replay_overlay) return false;
 	const auto tiles = m_gameplay.replay_overlay();
 	if (tiles.empty()) return false;
 	constexpr uint32_t KEY = 0xff000000;
@@ -1705,7 +1712,7 @@ bool model1::replay_overlay_image(bitmap_rgb32 &out, uint64_t &key, uint64_t &ge
 // The 2D layers are drawn at the arcade's resolution and scaled up to the render's.
 void model1::draw_tiles(bitmap_rgb32 &bitmap, const rectangle &cliprect, int layer, int flags)
 {
-	if ((m_free_cam || m_regions.replay_presentation) && layer != 4 && layer != 6) {
+	if ((m_free_cam || (m_regions.replay_presentation && !replay_recorded_hud_visible())) && layer != 4 && layer != 6) {
 		// The recorded HUD stays hidden; a replay's own artwork takes the top layer's place.
 		if (layer == 1 && replay_overlay_image(m_replay_overlay, m_replay_overlay_key, m_replay_overlay_gen)) {
 			const int s = m_scale, w = std::min(m_replay_overlay.width(), bitmap.width() / s);
@@ -1957,7 +1964,7 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 	};
 	static const bool no_polys = getenv("M1_NO_POLYS") != nullptr;   // debug: the 2D layers alone
 	const bool g3 = gpu3d_on() && !no_polys;   // the 3D on the GPU (gpu3d_end), else the CPU's
-	const bool show_hud = !m_free_cam && !m_regions.replay_presentation;
+	const bool show_hud = !m_free_cam && (!m_regions.replay_presentation || replay_recorded_hud_visible());
 	const auto layers_below = [&] {
 		draw_tiles(bitmap, cliprect, 6, segas24_tile::DRAW_OPAQUE);
 		draw_tiles(bitmap, cliprect, 4, segas24_tile::DRAW_OPAQUE);

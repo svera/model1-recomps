@@ -4,9 +4,9 @@
 #pragma once
 #include "multipcm.h"
 #include "dsbz80.h"
+#include "audio_effects_router.h"
 #include <deque>
 #include <vector>
-#include <unordered_map>
 
 class m1audio
 {
@@ -14,7 +14,7 @@ public:
 	static constexpr int OUT_RATE = 48000;
 
 	m1audio(std::vector<uint8_t> &sndcpu, std::vector<uint8_t> &pcm1, std::vector<uint8_t> &pcm2,
-		bool vr_replay_audio = false);
+		std::unique_ptr<audio_effects_router> effects_router = {});
 	~m1audio();
 	void reset();
 
@@ -61,11 +61,7 @@ private:
 	std::unique_ptr<dsbz80> m_dsb;
 	uint32_t m_bank1 = 0, m_bank2 = 0;
 	float m_music = 1, m_effects = 1;
-	bool m_vr_replay_audio = false;
-	std::unordered_map<uint32_t, bool> m_replay_sequences;
-	uint32_t m_replay_music_voices[2]{};
-	void init_vr_replay_audio();
-	void update_replay_voice(uint32_t address);
+	std::unique_ptr<audio_effects_router> m_effects_router;
 
 	// the board's i8251
 	std::deque<uint8_t> m_rx, m_tx;

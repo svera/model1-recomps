@@ -599,6 +599,22 @@ static bool replay_notice_pictures(SDL_Window *window, SDL_Renderer *renderer, c
 	return true;
 }
 
+static bool replay_wheel_artwork_check(SDL_Window *window, SDL_Renderer *renderer)
+{
+	game_menu menu;
+	menu_image wheel{2, 2, std::vector<uint8_t>(16, 255)};
+	if (!menu.init(window, renderer, "assets", std::move(wheel))) return false;
+	assert(menu.set_replay_inputs(0.5f, 0.75f, 0.25f));
+	menu.render();
+	auto *overlay = Rml::GetContext("menu")->GetDocument(1);
+	auto *wheel_element = overlay->GetElementById("replay-wheel");
+	auto *accelerator = overlay->GetElementById("replay-accelerator");
+	auto *brake = overlay->GetElementById("replay-brake");
+	assert(wheel_element && wheel_element->GetFirstChild()->GetTagName() == "img");
+	assert(accelerator && brake && accelerator->GetNumChildren() == 2 && brake->GetNumChildren() == 2);
+	return true;
+}
+
 int main(int argc, char **argv)
 {
 	const bool notice_test = argc == 2 && !std::strcmp(argv[1], "--replay-notice-test");
@@ -611,7 +627,8 @@ int main(int argc, char **argv)
 	if (argc == 3 || notice_test) {
 		auto *window = SDL_CreateWindow("Replay notice manual inspection", 1280, 720, SDL_WINDOW_HIDDEN);
 		auto *renderer = window ? SDL_CreateRenderer(window, "software") : nullptr;
-		const bool saved = renderer && (notice_test ? replay_notice_checks(window, renderer)
+		const bool saved = renderer && (notice_test ? replay_notice_checks(window, renderer) &&
+			replay_wheel_artwork_check(window, renderer)
 			: replay_notice_pictures(window, renderer, argv[2]));
 		if (!renderer) fprintf(stderr, "Replay notice export: %s\n", SDL_GetError());
 		SDL_DestroyRenderer(renderer);

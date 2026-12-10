@@ -2,12 +2,23 @@
 // mostly empty slots, a spin on the YM's timer A) and a serial interrupt sends the same bytes
 // and plays the same samples with the skipping on and off, and the skipping does skip.
 #include "../src/machine/m1audio.h"
+#include "../src/games/vr/replay_audio.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <stdexcept>
+
+class second_pcm_effects final : public audio_effects_router
+{
+public:
+	void reset() override {}
+	void ram_written(uint32_t, std::span<const uint8_t>) override {}
+	uint32_t pcm_mask(unsigned chip) const override { return chip == 0 ? 0u : ~0u; }
+	bool include_fm() const override { return false; }
+};
 
 static const uint16_t program[] = {
 	// 0x400
@@ -81,7 +92,7 @@ static result play(bool skip)
 static void effects_only_capture()
 {
 	struct mix { std::vector<int16_t> live, effects; size_t capture_start = 0; };
-	auto render = [](float music, float effects, int start) {
+	auto render = [](float music, float effects, int start, bool routing = true) {
 		std::vector<uint8_t> rom(0x40000), pcm1(0x200, 0x18), pcm2(0x200, 0x28);
 		rom[1] = 0xf0; rom[2] = 0xff; rom[3] = 0xf0;
 		rom[6] = 1; rom[0x100] = 0x60; rom[0x101] = 0xfe;
@@ -92,7 +103,9 @@ static void effects_only_capture()
 			(*pcm)[8] = 0xf0;
 			(*pcm)[10] = 0x0f;
 		}
-		m1audio board(rom, pcm1, pcm2);
+		std::unique_ptr<audio_effects_router> route;
+		if (routing) route = std::make_unique<second_pcm_effects>();
+		m1audio board(rom, pcm1, pcm2, std::move(route));
 		board.reset();
 		board.set_volumes(music, effects);
 		for (uint32_t chip : {0xc40000u, 0xc60000u}) {
@@ -122,6 +135,7 @@ static void effects_only_capture()
 	assert(full.effects == muted.live && full.effects == muted.effects);
 	const auto disabled = render(1, 1, 200), late = render(1, 1, 50);
 	assert(disabled.live == full.live && disabled.effects.empty());
+	assert(render(1, 1, 200, false).live == full.live);
 	assert(late.live == full.live);
 	assert(late.effects == std::vector<int16_t>(full.effects.begin() + late.capture_start, full.effects.end()));
 	const auto quiet = render(1, 0.5f, 0), quiet_muted = render(0, 0.5f, 0), silent = render(1, 0, 0);
@@ -129,6 +143,38 @@ static void effects_only_capture()
 	assert(std::all_of(silent.effects.begin(), silent.effects.end(), [](int16_t sample) { return sample == 0; }));
 	assert(std::any_of(silent.live.begin(), silent.live.end(), [](int16_t sample) { return sample != 0; }));
 	puts("m1audio effects capture: music excluded, live mix unchanged, late capture and effects volume passed");
+}
+
+static void routing_boundaries()
+{
+	std::vector<uint8_t> rom(0x1000), pcm1, pcm2;
+	auto write32 = [](std::vector<uint8_t> &data, size_t a, uint32_t v) {
+		data[a] = v >> 24; data[a + 1] = v >> 16; data[a + 2] = v >> 8; data[a + 3] = v;
+	};
+	write32(rom, 0x58a, 0xa00); write32(rom, 0x58e, 0x9f6);
+	write32(rom, 0x592, 0xa20); write32(rom, 0x596, 0xa00);
+	rom[0xa00] = rom[0xa20] = 1;
+	write32(rom, 0xa08, 0xb00); write32(rom, 0xa28, 0xb20);
+	auto router = game::vr::make_replay_audio(rom);
+	std::vector<uint8_t> ram(0x10000);
+	write32(ram, 0x402, 0xb00);
+	router->ram_written(0xf00405, ram);
+	assert((router->pcm_mask(0) & 1u) == 0 && (router->pcm_mask(1) & 1u) != 0);
+	write32(ram, 0x402, 0xb20);
+	router->ram_written(0xf00405, ram);
+	assert((router->pcm_mask(0) & 1u) != 0);
+	write32(ram, 0xb02, 0xb00);
+	router->ram_written(0xf00b05, ram);
+	assert((router->pcm_mask(1) & 1u) == 0);
+	router->reset();
+	assert((router->pcm_mask(1) & 1u) != 0 && router->include_fm());
+
+	m1audio board(rom, pcm1, pcm2);
+	std::vector<int16_t> live, effects;
+	bool rejected = false;
+	try { board.run(20, live, &effects); }
+	catch (const std::logic_error &) { rejected = true; }
+	assert(rejected && live.empty() && effects.empty());
 }
 
 static void vr_effects_with_roms(const char *dir)
@@ -141,7 +187,8 @@ static void vr_effects_with_roms(const char *dir)
 	auto rom = read("sndcpu.bin"), pcm1 = read("pcm1.bin"), pcm2 = read("pcm2.bin");
 	struct mix { std::vector<int16_t> live, effects; };
 	auto render = [&](int music, bool engine, int effect, bool filtered = true) {
-		m1audio board(rom, pcm1, pcm2, filtered);
+		m1audio board(rom, pcm1, pcm2, filtered ? game::vr::make_replay_audio(rom)
+			: std::make_unique<second_pcm_effects>());
 		board.reset();
 		mix output;
 		auto command = [&](uint8_t cmd, uint8_t value) {
@@ -181,6 +228,7 @@ static void vr_effects_with_roms(const char *dir)
 int main(int argc, char **argv)
 {
 	effects_only_capture();
+	routing_boundaries();
 	if (argc == 2) vr_effects_with_roms(argv[1]);
 	const result on = play(true), off = play(false);
 	assert(off.skipped == 0);

@@ -172,7 +172,7 @@ struct replay_frame
 {
 	uint64_t number = 0;
 	uint64_t ram_hash = 0;
-	std::array<int16_t, 3> analog_input{ -1, -1, -1 };
+	std::array<int16_t, 8> analog_input{ -1, -1, -1, -1, -1, -1, -1, -1 };
 	std::shared_ptr<const model1::render_scene> scene;
 	std::vector<int16_t> audio;
 	std::unique_ptr<replay_simulation_frame> simulation;
@@ -580,7 +580,7 @@ public:
 		static const std::vector<int16_t> empty;
 		return m_recording && frame < m_recording->frames.size() ? m_recording->frames[frame].audio : empty;
 	}
-	const std::array<int16_t, 3> *analog_input_at(double position) const
+	const std::array<int16_t, 8> *analog_input_at(double position) const
 	{
 		if (!m_recording || m_recording->frames.empty() || !std::isfinite(position)) return nullptr;
 		const double index = std::clamp(std::ceil(position) - 1, 0.0,
