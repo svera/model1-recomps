@@ -209,6 +209,39 @@ uint32_t rom_word(model1 &machine, uint32_t address, uint32_t bytes)
 
 float rom_float(model1 &machine, uint32_t address) { return std::bit_cast<float>(rom_word(machine, address, 4)); }
 
+bool rival_wheel_group(model1 &machine, uint32_t polygon)
+{
+	for (uint32_t i = 0; i < 8; ++i) {
+		const uint32_t descriptor = rom_word(machine, 0xff13b9 + i * 4, 4);
+		if (polygon == rom_word(machine, descriptor, 8)) return true;
+	}
+	return false;
+}
+
+std::vector<render_object> rival_road_wheels(model1 &machine, uint32_t owner)
+{
+	std::vector<render_object> parts;
+	const int16_t steer = int16_t(-int32_t(int16_t(machine.read16(owner + 0x162))) * 2);
+	const int16_t spin = int16_t(machine.read16(owner + 0xb4));
+	const bool damaged = machine.read16(owner + 0x191) != 0;
+	tgp_matrix base;
+	base.rotate_x(int16_t(-int32_t(int16_t(machine.read16(owner + 0xe5)))));
+	base.rotate_z(int16_t(-int32_t(int16_t(machine.read16(owner + 0xe9)))));
+	for (int wheel = 0; wheel < 4; ++wheel) {
+		if (damaged && (machine.read32(owner) & (1u << (20 - wheel)))) continue;
+		auto pose = base;
+		const uint32_t offset = 0xfd3856 + wheel * 12;
+		pose.translate(rom_float(machine, offset), rom_float(machine, offset + 4), rom_float(machine, offset + 8));
+		if (wheel < 2) pose.rotate_y(steer);
+		pose.rotate_x(spin);
+		if (wheel >= 2 && !damaged) pose.rotation[0] *= 1.2f;
+		const uint32_t descriptor = ROAD_WHEELS[wheel];
+		parts.push_back({rom_word(machine, descriptor + 4, 4), rom_word(machine, descriptor, 8),
+			0, owner, pose.transform()});
+	}
+	return parts;
+}
+
 bool replay_human_driver(model1 &machine, uint32_t owner)
 {
 	const unsigned driver = machine.read8(owner + 4);
@@ -819,8 +852,9 @@ gameplay_callbacks create_gameplay(model1 &machine)
 	callbacks.replay_camera_anchor_model = [&machine](uint32_t owner, uint32_t polygon) {
 		if (owner < 0x400d00 || owner > 0x403280 || (owner - 0x400d00) % 0x280 ||
 			!(machine.read32(owner) & 0x80000000)) return false;
-		for (uint32_t field : {0x18u, 0xa8u, 0xa2u}) {
+		for (uint32_t field : {0x18u, 0xa8u, 0xacu, 0xa2u}) {
 			if (field == 0xa2 && owner != machine.read32(0x501320)) continue;
+			if (field == 0xac && owner == machine.read32(0x501320)) continue;
 			const uint32_t descriptor = machine.read32(owner + field);
 			if (descriptor < 0x200000 || descriptor > 0x2ffff8) {
 				fprintf(stderr, "VR replay camera: invalid car model descriptor %08x\n", descriptor);
@@ -836,10 +870,7 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		if (owner != machine.read32(0x501320)) {
 			if (!state->player_model_rivals || camera->owner != owner || !machine.replay_camera_available()) return true;
 			// The followed Player-model rival uses separate detailed wheels, not FF13B9's combined set.
-			for (uint32_t i = 0; i < 8; ++i) {
-				const uint32_t descriptor = rom_word(machine, 0xff13b9 + i * 4, 4);
-				if (polygon == rom_word(machine, descriptor, 8)) return false;
-			}
+			if (rival_wheel_group(machine, polygon)) return false;
 			return true;
 		}
 		const uint32_t nose = machine.read32(owner + 0xa2), body = machine.read32(owner + 0x18);
@@ -937,26 +968,21 @@ gameplay_callbacks create_gameplay(model1 &machine)
 			needle.rotate_x(-0x7d0);
 			add(0x2e07b0, needle);
 		}
-		if (original_player) return parts;
-		// FF10F1: all wheels spin from B4; only the front pair steer from 162.
-		const int16_t steer = int16_t(-int32_t(int16_t(machine.read16(owner + 0x162))) * 2);
-		const int16_t spin = int16_t(machine.read16(owner + 0xb4));
-		const bool damaged = machine.read16(owner + 0x191) != 0;
-		tgp_matrix base;
-		base.rotate_x(int16_t(-int32_t(int16_t(machine.read16(owner + 0xe5)))));
-		base.rotate_z(int16_t(-int32_t(int16_t(machine.read16(owner + 0xe9)))));
-		for (int wheel = 0; wheel < 4; ++wheel) {
-			if (damaged && (machine.read32(owner) & (1u << (20 - wheel)))) continue;
-			auto pose = base;
-			const uint32_t offset = 0xfd3856 + wheel * 12;
-			pose.translate(rom_float(machine, offset), rom_float(machine, offset + 4), rom_float(machine, offset + 8));
-			if (wheel < 2) pose.rotate_y(steer);
-			pose.rotate_x(spin);
-			if (wheel >= 2 && !damaged) pose.rotation[0] *= 1.2f;
-			const uint32_t descriptor = ROAD_WHEELS[wheel];
-			add(descriptor, pose);
-		}
 		return parts;
+	};
+	const auto player_model_rival = [&machine, state](uint32_t owner) {
+		return state->player_model_rivals && owner >= 0x400d00 && owner <= 0x403280 &&
+			(owner - 0x400d00) % 0x280 == 0 && owner != machine.read32(0x501320) &&
+			(machine.read32(owner) & 0x80000000);
+	};
+	callbacks.object_visible = [&machine, player_model_rival](uint32_t owner, uint32_t polygon) {
+		return !player_model_rival(owner) || !rival_wheel_group(machine, polygon);
+	};
+	callbacks.object_parts = [&machine, player_model_rival, anchor_model = callbacks.replay_camera_anchor_model](
+		uint32_t owner, uint32_t polygon) {
+		if (!player_model_rival(owner) || !anchor_model(owner, polygon))
+			return std::vector<render_object>{};
+		return rival_road_wheels(machine, owner);
 	};
 	callbacks.object_model = [&machine, state, rival_paint](uint32_t owner, uint32_t &texture, uint32_t &polygon, uint32_t &size) {
 		rival_paint->owner = 0;
@@ -969,7 +995,7 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		// Livery 5 keeps its paint pens distinct from the chassis.
 		for (int row = 1; row < 16; row++)
 			for (const auto &[rival, player] : std::array<std::pair<uint32_t, uint32_t>, 3>{ {
-				{ 0, 4 }, { 4, 4 }, { 12, 12 }
+				{ 0, 4 }, { 4, 4 }, { 12, 4 }
 			} }) {
 				const uint32_t from = descriptor_at(0xfcd395 + row * 32 + rival);
 				if (!from || machine.read32(from) != polygon) continue;

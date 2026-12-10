@@ -238,6 +238,9 @@ struct gameplay_callbacks
 	std::function<void(uint32_t, uint32_t &, uint32_t &, uint32_t &)> rear_view_model;
 	// Renderer-only model replacement: owner, mutable texture, polygon and face limit.
 	std::function<void(uint32_t, uint32_t &, uint32_t &, uint32_t &)> object_model;
+	// Optional world-space object filter and parts relative to an object's transform.
+	std::function<bool(uint32_t, uint32_t)> object_visible;
+	std::function<std::vector<render_object>(uint32_t, uint32_t)> object_parts;
 	// Owner is the recorded RAM record, 1 for the static world, or 0 when unknown.
 	std::function<object_effects(uint32_t, uint32_t, uint32_t, uint32_t, const float *)> object;
 	// Diagnostic outlines instead of filled polygons; nullopt omits an object.
