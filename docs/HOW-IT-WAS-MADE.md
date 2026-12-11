@@ -515,6 +515,8 @@ menu (RmlUi), saves, the first-launch file picker, and the parts that go beyond 
   Wake recovery also closes and reopens the default playback device, restoring volume and the
   menu's pause state. Both desktop hosts watch queued samples: two seconds without consumption
   while playing reopens a stalled device, and a failed open is retried every two seconds.
+  Routine clock-gap and resume notices are quiet by default; set `M1_AUDIO_DEBUG=1` to print them.
+  Playback stalls and device-reopen failures remain visible without the flag.
   `make test-host-audio` checks stalled playback, consumption, volume, pause and retry with SDL's
   dummy device. `M1_EVENTS_AT=80:stall` checks recovery in the single-cabinet host without an unstall event.
   macOS wake detection uses `mach_continuous_time`, which advances during sleep even when SDL's
