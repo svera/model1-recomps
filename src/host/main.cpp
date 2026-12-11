@@ -3715,14 +3715,13 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			if (open_local_pads())
 				for (int p = 0; p < cabinet_count; p++) cabinets[p]->pad = {};
 		}
-		bool replay_active = false;
-		for (int p = 0; p < cabinet_count; p++) replay_active = replay_active || cabinets[p]->replay_active;
+		const bool touch_replay_active = replay_active();
 		if (!touch_pc_mode || *touch_pc_mode != pc_mode || touch_menu_open != join_overlay.is_open() ||
-			touch_replay_open != replay_active) {
+			touch_replay_open != touch_replay_active) {
 			touch_menu_open = join_overlay.is_open();
 			touch_pc_mode = pc_mode;
-			touch_replay_open = replay_active;
-			android_touch_ui_state(touch_menu_open, *touch_pc_mode, replay_active);
+			touch_replay_open = touch_replay_active;
+			android_touch_ui_state(touch_menu_open, *touch_pc_mode, touch_replay_active);
 		}
 #endif
 		if (perf_enabled) ++perf_loops;
