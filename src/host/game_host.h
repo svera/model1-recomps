@@ -128,6 +128,8 @@ public:
 	virtual void before_frame() {}
 	virtual void after_frame() {}
 	virtual replay_support *replay() { return nullptr; }
+	// Optional replay wheel artwork; an empty image keeps the generic wheel.
+	virtual menu_image replay_wheel_image() { return {}; }
 	// Whether race-disrupting menu options should be hidden.
 	virtual bool in_active_race() const { return false; }
 	virtual bool in_attract_mode() const { return false; }

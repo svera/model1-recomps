@@ -530,10 +530,12 @@ static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
 	}
 	auto *ctx = Rml::GetContext("menu");
 	assert(ctx);
+	auto *menu_document = ctx->GetDocument(0);
 	auto *overlay = ctx->GetDocument(1);
 	auto *notice = overlay->GetElementById("notice");
 	auto *toast = overlay->GetElementById("toast");
-	assert(notice && toast);
+	auto *inputs = overlay->GetElementById("replay-inputs");
+	assert(notice && toast && inputs);
 	assert(menu.set_notice("Paused", false, game_menu::notice_style::notification));
 	menu.render();
 	assert(notice->IsVisible() && notice->IsClassSet("notification"));
@@ -545,7 +547,9 @@ static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
 	menu.render();
 	assert(notice->IsVisible());
 	assert(menu.set_replay_progress(0, "0.25x", "0:00", "2:01"));
+	assert(menu.set_replay_inputs(0, 0.75f, 0.2f));
 	menu.render();
+	assert(overlay->IsVisible() && notice->IsVisible() && inputs->IsVisible());
 	auto *marker = notice->GetElementById("replay-marker");
 	auto *fill = notice->GetElementById("replay-fill");
 	auto *duration = notice->GetElementById("replay-duration");
@@ -570,8 +574,19 @@ static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
 	menu.render();
 	menu.open({"Settings", "", {}});
 	menu.render();
-	assert(overlay->IsVisible() && notice->IsVisible());
+	assert(!overlay->IsVisible() && !notice->IsVisible() && !inputs->IsVisible());
+	assert(menu.set_notice("Status over the menu", true));
+	menu.render();
+	assert(overlay->IsVisible() && notice->IsVisible() && !inputs->IsVisible());
+	menu.clear_replay_inputs();
+	assert(menu.set_replay_inputs(0.5f, 0.5f, 0.25f));
 	assert(menu.set_replay_progress(1, "4x", "1:02:03", "1:02:03"));
+	menu.render();
+	assert(!overlay->IsVisible() && !notice->IsVisible() && !inputs->IsVisible());
+	marker = notice->GetElementById("replay-marker");
+	fill = notice->GetElementById("replay-fill");
+	duration = notice->GetElementById("replay-duration");
+	elapsed = notice->GetElementById("replay-elapsed");
 	assert(elapsed->GetInnerRML() == "1:02:03");
 	assert(marker->GetInnerRML() == "4x" && duration->GetInnerRML() == "1:02:03");
 	assert(marker->GetLocalProperty(Rml::PropertyId::Left)->value.Get<float>() == 100);
@@ -580,12 +595,70 @@ static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
 	assert(!menu.set_replay_progress(1.1, "1x", "2:01", "2:01"));
 	menu.close();
 	menu.render();
-	assert(overlay->IsVisible() && notice->IsVisible());
+	assert(overlay->IsVisible() && notice->IsVisible() && inputs->IsVisible());
+	menu.toggle_replay_inputs();
+	menu.render();
+	assert(overlay->IsVisible() && notice->IsVisible() && !inputs->IsVisible());
+	assert(menu.set_replay_inputs(-0.5f, 0.25f, 0.75f));
+	menu.render();
+	assert(!inputs->IsVisible() && notice->IsVisible());
+	menu.clear_replay_inputs();
+	assert(menu.set_replay_inputs(0.25f, 0.5f, 0));
+	menu.render();
+	assert(!inputs->IsVisible());
+	menu.open({"Replay", "", {}});
+	menu.toggle_replay_inputs();
+	menu.render();
+	assert(!inputs->IsVisible() && !notice->IsVisible());
+	menu.close();
+	menu.render();
+	assert(inputs->IsVisible() && notice->IsVisible());
+	assert(inputs->GetElementById("replay-accelerator-fill")->GetLocalProperty(Rml::PropertyId::Height)->value.Get<float>() == 50);
 	assert(menu.set_notice("Paused", false, game_menu::notice_style::notification));
 	assert(notice->IsClassSet("notification") && !notice->IsClassSet("progress"));
 	assert(!notice->GetElementById("replay-marker") && notice->GetFirstChild()->GetInnerRML() == "Paused");
 	assert(menu.set_replay_progress(0, "1x", "0:00", "2:01"));
 	assert(notice->GetElementById("replay-marker") && notice->IsClassSet("progress"));
+	assert(menu.set_replay_inputs(0, 0.75f, 0.2f));
+	menu.open({"Settings", "", {}});
+	menu.render();
+	auto *panel = menu_document->GetElementById("panel");
+	assert(panel);
+	const auto menu_position = panel->GetAbsoluteOffset();
+	const float menu_width = panel->GetBox().GetSize().x;
+	menu.close();
+	for (const SDL_FRect viewport : {
+		SDL_FRect{160, 0, 960, 720}, SDL_FRect{0, 120, 1280, 480},
+		SDL_FRect{640, 180, 640, 360}, SDL_FRect{10.5f, 92.25f, 1000, 375}}) {
+		menu.render(&viewport);
+		const float dp = viewport.h / 720.f;
+		Rml::Vector2f input_position{viewport.x + 24 * dp, viewport.y + 0.35f * viewport.h};
+		Rml::Vector2f progress_position{viewport.x + 24 * dp, viewport.y + viewport.h - 28 * dp};
+		assert(inputs->Project(input_position) && notice->Project(progress_position));
+		const auto input_offset = inputs->GetAbsoluteOffset(), progress_offset = notice->GetAbsoluteOffset();
+		assert(std::abs(input_position.x - input_offset.x) < 1.5f && std::abs(input_position.y - input_offset.y) < 1.5f);
+		assert(std::abs(progress_position.x - progress_offset.x) < 1.5f && std::abs(progress_position.y - progress_offset.y) < 1.5f);
+		menu.open({"Settings", "", {}});
+		menu.render(&viewport);
+		assert(panel->GetAbsoluteOffset().x == menu_position.x && panel->GetBox().GetSize().x == menu_width);
+		menu.close();
+	}
+	int window_width = 0, window_height = 0;
+	assert(SDL_GetWindowSize(window, &window_width, &window_height));
+	assert(SDL_SetWindowSize(window, 960, 960));
+	const SDL_FRect resized_viewport{0, 210, 960, 540};
+	menu.render(&resized_viewport);
+	Rml::Vector2f resized_input_position{18, 399};
+	assert(inputs->Project(resized_input_position));
+	assert(std::abs(resized_input_position.x - inputs->GetAbsoluteOffset().x) < 1.5f);
+	assert(std::abs(resized_input_position.y - inputs->GetAbsoluteOffset().y) < 1.5f);
+	assert(SDL_SetWindowSize(window, window_width, window_height));
+	menu.render();
+	int width = 0, height = 0;
+	assert(SDL_GetCurrentRenderOutputSize(renderer, &width, &height));
+	assert(std::abs(inputs->GetAbsoluteOffset().x - 24 * height / 720.f) < 1.5f);
+	assert(std::abs(inputs->GetAbsoluteOffset().y - 0.35f * height) < 1.5f);
+	menu.clear_replay_inputs();
 	assert(menu.set_notice(""));
 	menu.render();
 	assert(!overlay->IsVisible() && !notice->IsClassSet("progress"));
@@ -616,6 +689,11 @@ static bool replay_notice_pictures(SDL_Window *window, SDL_Renderer *renderer, c
 			}
 			if (state == 2) menu.open({"Settings", "", {{"Resume", "", {}, {}, [&] { menu.close(); }}}});
 			else menu.close();
+			if (paused) menu.clear_replay_inputs();
+			else if (!menu.set_replay_inputs(0.5f, 0.75f, 0.25f)) {
+				fprintf(stderr, "Replay notice export: could not set replay inputs\n");
+				return false;
+			}
 			menu.toast("");
 			menu.render();
 			auto surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>(
@@ -635,6 +713,22 @@ static bool replay_notice_pictures(SDL_Window *window, SDL_Renderer *renderer, c
 				return false;
 			}
 		}
+	return true;
+}
+
+static bool replay_wheel_artwork_check(SDL_Window *window, SDL_Renderer *renderer)
+{
+	game_menu menu;
+	menu_image wheel{2, 2, std::vector<uint8_t>(16, 255)};
+	if (!menu.init(window, renderer, "assets", std::move(wheel))) return false;
+	assert(menu.set_replay_inputs(0.5f, 0.75f, 0.25f));
+	menu.render();
+	auto *overlay = Rml::GetContext("menu")->GetDocument(1);
+	auto *wheel_element = overlay->GetElementById("replay-wheel");
+	auto *accelerator = overlay->GetElementById("replay-accelerator");
+	auto *brake = overlay->GetElementById("replay-brake");
+	assert(wheel_element && wheel_element->GetFirstChild()->GetTagName() == "img");
+	assert(accelerator && brake && accelerator->GetNumChildren() == 2 && brake->GetNumChildren() == 2);
 	return true;
 }
 
@@ -661,13 +755,14 @@ int main(int argc, char **argv)
 	if (argc == 3 || notice_test) {
 		auto *window = SDL_CreateWindow("Replay notice manual inspection", 1280, 720, SDL_WINDOW_HIDDEN);
 		auto *renderer = window ? SDL_CreateRenderer(window, "software") : nullptr;
-		const bool saved = renderer && (notice_test ? replay_notice_checks(window, renderer)
+		const bool saved = renderer && (notice_test ? replay_notice_checks(window, renderer) &&
+			replay_wheel_artwork_check(window, renderer)
 			: replay_notice_pictures(window, renderer, argv[2]));
 		if (!renderer) fprintf(stderr, "Replay notice export: %s\n", SDL_GetError());
 		SDL_DestroyRenderer(renderer);
 		SDL_DestroyWindow(window);
 		SDL_Quit();
-		if (saved && notice_test) puts("Replay progress: marker/speed/duration updates, persistence, menu visibility and transient-toast coexistence passed");
+		if (saved && notice_test) puts("Replay progress: updates, persistence, menu visibility, toast coexistence and game-viewport anchoring passed");
 		return saved ? 0 : 1;
 	}
 	split_screen_checks();

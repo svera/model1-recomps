@@ -89,6 +89,11 @@ void RenderInterface_SDL::RenderGeometry(Rml::CompiledGeometryHandle handle, Rml
 	{
 		SDL_Vertex& sdl_vertex = sdl_vertices[i];
 		sdl_vertex.position = {vertices[i].position.x + translation.x, vertices[i].position.y + translation.y};
+		if (transform_enabled)
+		{
+			const Rml::Vector4f position = transform * Rml::Vector4f(sdl_vertex.position.x, sdl_vertex.position.y, 0.f, 1.f);
+			sdl_vertex.position = {position.x / position.w, position.y / position.w};
+		}
 		sdl_vertex.tex_coord = {vertices[i].tex_coord.x, vertices[i].tex_coord.y};
 
 		const auto& color = vertices[i].colour;
@@ -102,6 +107,13 @@ void RenderInterface_SDL::RenderGeometry(Rml::CompiledGeometryHandle handle, Rml
 	SDL_Texture* sdl_texture = (SDL_Texture*)texture;
 
 	SDL_RenderGeometry(renderer, sdl_texture, sdl_vertices.get(), (int)num_vertices, indices, (int)num_indices);
+}
+
+void RenderInterface_SDL::SetTransform(const Rml::Matrix4f* new_transform)
+{
+	transform_enabled = new_transform != nullptr;
+	if (new_transform)
+		transform = *new_transform;
 }
 
 void RenderInterface_SDL::EnableScissorRegion(bool enable)

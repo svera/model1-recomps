@@ -3,6 +3,7 @@ GAMES += vr
 # the desktop build uses the same startup recompilation as the downloads
 vr_HOST_REC = native
 vr_HOST_SRC = src/games/vr/replay.cpp
+$(OBJ)/src/games/vr/replay.o: CXXFLAGS += $(SDL_CFLAGS)
 # the scripted runs model1cov records for the recompile (make vr-coverage, vr-static)
 vr_COV_SCENARIOS = default alternate intermediate views service qualifying
 vr_COV_FRAMES ?= 26000
@@ -32,6 +33,9 @@ test-vr-local-host: $(BIN)/vr_local_host_test
 test-vr-local-host-rom: $(BIN)/vr_local_host_test vr-regions
 	$(BIN)/vr_local_host_test build/vr
 	$(BIN)/vr_local_host_test build/vr --native
+test-vr-rival-wheels: $(BIN)/vr_local_host_test vr-regions
+	$(BIN)/vr_local_host_test build/vr --rival-wheels
+.PHONY: test-vr-rival-wheels
 $(OBJ)/tests/games/vr/local_menu_host.o: CXXFLAGS += $(SDL_CFLAGS)
 $(OBJ)/tests/games/vr/renamed_host.o: src/games/vr/host.cpp
 	@mkdir -p $(dir $@)

@@ -4,6 +4,7 @@
 #pragma once
 #include "multipcm.h"
 #include "dsbz80.h"
+#include "audio_effects_router.h"
 #include <deque>
 #include <vector>
 
@@ -12,12 +13,14 @@ class m1audio
 public:
 	static constexpr int OUT_RATE = 48000;
 
-	m1audio(std::vector<uint8_t> &sndcpu, std::vector<uint8_t> &pcm1, std::vector<uint8_t> &pcm2);
+	m1audio(std::vector<uint8_t> &sndcpu, std::vector<uint8_t> &pcm1, std::vector<uint8_t> &pcm2,
+		std::unique_ptr<audio_effects_router> effects_router = {});
 	~m1audio();
 	void reset();
 
 	// Runs the board for `usec` microseconds, appending stereo samples at OUT_RATE to `out`.
-	void run(double usec, std::vector<int16_t> &out);
+	// Optional effects output excludes music without changing the live mix.
+	void run(double usec, std::vector<int16_t> &out, std::vector<int16_t> *effects_out = nullptr);
 
 	// VF plays its music on the first MultiPCM and its effects and voices on the second (the FM
 	// chip stays silent): each can be turned down on its own. 1 = as the cabinet.
@@ -58,6 +61,7 @@ private:
 	std::unique_ptr<dsbz80> m_dsb;
 	uint32_t m_bank1 = 0, m_bank2 = 0;
 	float m_music = 1, m_effects = 1;
+	std::unique_ptr<audio_effects_router> m_effects_router;
 
 	// the board's i8251
 	std::deque<uint8_t> m_rx, m_tx;
@@ -69,9 +73,9 @@ private:
 	// chip output, resampled to OUT_RATE
 	double m_pcm_phase = 0, m_ym_phase = 0, m_out_phase = 0;
 	double m_68k_carry = 0;
-	struct src_buf { std::vector<float> l, r; double pos = 0; } m_pcm_buf, m_ym_buf, m_dsb_buf;
+	struct src_buf { std::vector<float> l, r; double pos = 0; } m_pcm_buf, m_effects_buf, m_ym_buf, m_ym_effects_buf, m_dsb_buf;
 	static constexpr int DSB_LEAD = 2;
-	std::vector<int16_t> m_tmp[4];   // the two MultiPCMs' samples for a slice (left, right each)
+	std::vector<int16_t> m_tmp[8];   // full and effects-only stereo samples from both MultiPCMs
 
 	// busy loops found in the sound program, watched at their first instruction
 	struct idle_loop

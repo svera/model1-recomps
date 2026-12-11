@@ -9,6 +9,36 @@
 
 namespace {
 
+class menu_renderer final : public RenderInterface_SDL
+{
+public:
+	menu_renderer(SDL_Renderer *renderer, menu_image image)
+		: RenderInterface_SDL(renderer), image(std::move(image)) {}
+
+	Rml::TextureHandle LoadTexture(Rml::Vector2i &dimensions, const Rml::String &source) override
+	{
+		if (source.ends_with("/replay-wheel.rom")) {
+			dimensions = {image.width, image.height};
+			const auto texture = GenerateTexture({image.rgba.data(), image.rgba.size()}, dimensions);
+			if (!texture)
+				fprintf(stderr, "menu: could not create replay input texture: %s\n", SDL_GetError());
+			else {
+				auto *sdl_texture = reinterpret_cast<SDL_Texture *>(texture);
+				// ROM artwork uses straight alpha, including the wheel's softened edges.
+				if (!SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_BLEND))
+					fprintf(stderr, "menu: could not set replay input texture blending: %s\n", SDL_GetError());
+				if (!SDL_SetTextureScaleMode(sdl_texture, SDL_SCALEMODE_LINEAR))
+					fprintf(stderr, "menu: could not set replay input texture scaling: %s\n", SDL_GetError());
+			}
+			return texture;
+		}
+		return RenderInterface_SDL::LoadTexture(dimensions, source);
+	}
+
+private:
+	menu_image image;
+};
+
 std::string escape(const std::string &s)
 {
 	std::string o;
@@ -85,6 +115,8 @@ struct game_menu::impl
 	Rml::Context *ctx = nullptr;
 	Rml::ElementDocument *doc = nullptr;
 	Rml::ElementDocument *overlay = nullptr;   // drawn over the game, menu or not (the FPS)
+	SDL_FRect overlay_viewport{};
+	float overlay_scale = 0;
 	menu_listener listener;
 };
 
@@ -112,14 +144,18 @@ void game_menu::set_fps(const std::string &text)
 void game_menu::show_overlay()
 {
 	if (!m->overlay) return;
+	const bool visible_inputs = !m_open && m_replay_inputs_visible && m_replay_inputs_enabled;
 	if (Rml::Element *e = m->overlay->GetElementById("fps"))
 		e->SetProperty("visibility", m_open || m_fps.empty() ? "hidden" : "visible");
 	if (Rml::Element *e = m->overlay->GetElementById("toast"))
 		e->SetProperty("visibility", m_open ? "hidden" : "visible");
 	if (Rml::Element *e = m->overlay->GetElementById("notice"))
 		e->SetProperty("visibility", m_open && !m_notice_over_menu ? "hidden" : "visible");
+	if (Rml::Element *e = m->overlay->GetElementById("replay-inputs"))
+		e->SetProperty("visibility", visible_inputs ? "visible" : "hidden");
 	const bool visible_notice = !m_notice.empty() && (!m_open || m_notice_over_menu);
-	if ((m_open && !visible_notice) || (m_fps.empty() && !visible_notice && !m_toast_until))
+	if ((m_open && !visible_notice) ||
+		(m_fps.empty() && !visible_notice && !m_toast_until && !visible_inputs))
 		m->overlay->Hide();
 	else m->overlay->Show();
 }
@@ -165,10 +201,57 @@ bool game_menu::set_replay_progress(double fraction, const std::string &speed, c
 	const auto elapsed_time = escape(elapsed);
 	if (current->GetInnerRML() != elapsed_time) current->SetInnerRML(elapsed_time);
 	m_notice = duration;
-	m_notice_over_menu = true;
+	m_notice_over_menu = false;
 	m_notice_style = notice_style::progress;
 	show_overlay();
 	return true;
+}
+
+bool game_menu::set_replay_inputs(float steering, float accelerator, float brake)
+{
+	if (!m->overlay || !std::isfinite(steering) || !std::isfinite(accelerator) || !std::isfinite(brake))
+		return false;
+	auto *panel = m->overlay->GetElementById("replay-inputs");
+	auto *spokes = m->overlay->GetElementById("replay-wheel-spokes");
+	auto *accelerator_fill = m->overlay->GetElementById("replay-accelerator-fill");
+	auto *brake_fill = m->overlay->GetElementById("replay-brake-fill");
+	if (!panel || !spokes || !accelerator_fill || !brake_fill) return false;
+
+	steering = std::clamp(steering, -1.0f, 1.0f);
+	accelerator = std::clamp(accelerator, 0.0f, 1.0f);
+	brake = std::clamp(brake, 0.0f, 1.0f);
+	const bool was_visible = m_replay_inputs_visible;
+	if (!was_visible || steering != m_replay_input_values[0] ||
+		accelerator != m_replay_input_values[1] || brake != m_replay_input_values[2]) {
+		const auto percent = [](float value) {
+			return Rml::Property(value * 100.0f, Rml::Unit::PERCENT);
+		};
+		const float degrees = steering * 120.0f;
+		const Rml::String rotation = "rotate(" + std::to_string(degrees) + "deg)";
+		if (!spokes->SetProperty("transform", rotation) ||
+			!accelerator_fill->SetProperty(Rml::PropertyId::Height, percent(accelerator)) ||
+			!brake_fill->SetProperty(Rml::PropertyId::Height, percent(brake))) return false;
+		m_replay_input_values = {steering, accelerator, brake};
+	}
+	if (!was_visible && !panel->SetProperty("visibility", !m_open && m_replay_inputs_enabled ? "visible" : "hidden")) return false;
+	m_replay_inputs_visible = true;
+	if (!was_visible) show_overlay();
+	return true;
+}
+
+void game_menu::clear_replay_inputs()
+{
+	if (!m_replay_inputs_visible) return;
+	m_replay_inputs_visible = false;
+	if (auto *panel = m->overlay ? m->overlay->GetElementById("replay-inputs") : nullptr)
+		panel->SetProperty("visibility", "hidden");
+	show_overlay();
+}
+
+void game_menu::toggle_replay_inputs()
+{
+	m_replay_inputs_enabled = !m_replay_inputs_enabled;
+	show_overlay();
 }
 
 void game_menu::toast(const std::string &text, double seconds, toast_side side)
@@ -189,12 +272,20 @@ void game_menu::set_footer(const std::string &text)
 		if (Rml::Element *e = m->doc->GetElementById("ver")) e->SetInnerRML(escape(text));
 }
 
-bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &assets)
+bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &assets,
+	menu_image replay_wheel)
 {
 	m->win = win;
 	m->ren = ren;
 	m->sys = std::make_unique<SystemInterface_SDL>(win);
-	m->gfx = std::make_unique<RenderInterface_SDL>(ren);
+	const bool rom_inputs = !replay_wheel.rgba.empty();
+	if (rom_inputs && (replay_wheel.width <= 0 || replay_wheel.height <= 0 ||
+		size_t(replay_wheel.width) * size_t(replay_wheel.height) != replay_wheel.rgba.size() / 4 ||
+		replay_wheel.rgba.size() % 4)) {
+		fprintf(stderr, "menu: invalid replay wheel artwork\n");
+		return false;
+	}
+	m->gfx = std::make_unique<menu_renderer>(ren, std::move(replay_wheel));
 	Rml::SetSystemInterface(m->sys.get());
 	Rml::SetRenderInterface(m->gfx.get());
 	if (!Rml::Initialise()) return false;
@@ -207,6 +298,20 @@ bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &asse
 	m->doc = m->ctx->LoadDocument(assets + "/ui/menu.rml");
 	if (!m->doc) return false;
 	m->overlay = m->ctx->LoadDocument(assets + "/ui/overlay.rml");   // optional
+	if (m->overlay && !m->overlay->GetElementById("game-overlay")) {
+		fprintf(stderr, "menu: missing game overlay viewport element\n");
+		return false;
+	}
+	if (m->overlay && rom_inputs) {
+		auto *panel = m->overlay->GetElementById("replay-inputs");
+		auto *wheel = m->overlay->GetElementById("replay-wheel");
+		if (!panel || !wheel) {
+			fprintf(stderr, "menu: missing replay wheel artwork elements\n");
+			return false;
+		}
+		panel->SetClass("rom-inputs", true);
+		wheel->SetInnerRML("<img id=\"replay-wheel-spokes\" src=\"replay-wheel.rom\" />");
+	}
 #ifdef __ANDROID__
 	if (m->overlay) m->overlay->SetClass("android", true);
 #endif
@@ -535,12 +640,13 @@ bool game_menu::handle_event(const SDL_Event &e)
 	}
 }
 
-void game_menu::render()
+void game_menu::render(const SDL_FRect *game_viewport)
 {
 	if (!m->ctx) return;   // (no menu: its files weren't found)
 	if (m_toast_wait > 0 && !m_open) { m_toast_until = SDL_GetTicks() + uint64_t(m_toast_wait * 1000); m_toast_wait = 0; show_overlay(); }
 	if (m_toast_until && SDL_GetTicks() >= m_toast_until) toast("");
-	if (!m_open && m_fps.empty() && m_notice.empty() && !m_toast_until) return;
+	if (!m_open && m_fps.empty() && m_notice.empty() && !m_toast_until &&
+		!(m_replay_inputs_visible && m_replay_inputs_enabled)) return;
 	// The menu uses the window, except on triple displays where it is bound to the center panel.
 	int lw = 0, lh = 0;
 	SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
@@ -568,6 +674,47 @@ void game_menu::render()
 		restore_presentation();
 		return;
 	}
+	SDL_FRect overlay_viewport{0, 0, float(area.width), float(area.height)};
+	if (game_viewport)
+		overlay_viewport = SDL_FRect{
+			game_viewport->x - area.left, game_viewport->y - area.top, game_viewport->w, game_viewport->h
+		};
+	if (!std::isfinite(overlay_viewport.x) || !std::isfinite(overlay_viewport.y) ||
+		!std::isfinite(overlay_viewport.w) || !std::isfinite(overlay_viewport.h) ||
+		overlay_viewport.w <= 0 || overlay_viewport.h <= 0) {
+		fprintf(stderr, "menu: invalid game overlay viewport\n");
+		restore_presentation();
+		return;
+	}
+	const float overlay_scale = overlay_viewport.h / float(area.height);
+	if (!std::isfinite(overlay_scale) || overlay_scale <= 0) {
+		fprintf(stderr, "menu: invalid game overlay scale\n");
+		restore_presentation();
+		return;
+	}
+	// Keep layout in menu dp units, then scale only the overlay into the game picture.
+	if (m->overlay && (m->overlay_viewport.x != overlay_viewport.x || m->overlay_viewport.y != overlay_viewport.y ||
+		m->overlay_viewport.w != overlay_viewport.w || m->overlay_viewport.h != overlay_viewport.h ||
+		m->overlay_scale != overlay_scale)) {
+		auto *overlay = m->overlay->GetElementById("game-overlay");
+		if (!overlay) {
+			fprintf(stderr, "menu: missing game overlay viewport element\n");
+			restore_presentation();
+			return;
+		}
+		const auto px = [](float value) { return Rml::Property(value, Rml::Unit::PX); };
+		if (!overlay->SetProperty(Rml::PropertyId::Left, px(overlay_viewport.x)) ||
+			!overlay->SetProperty(Rml::PropertyId::Top, px(overlay_viewport.y)) ||
+			!overlay->SetProperty(Rml::PropertyId::Width, px(overlay_viewport.w / overlay_scale)) ||
+			!overlay->SetProperty(Rml::PropertyId::Height, px(overlay_viewport.h / overlay_scale)) ||
+			!overlay->SetProperty("transform", "scale(" + std::to_string(overlay_scale) + ")")) {
+			fprintf(stderr, "menu: could not position the game overlay\n");
+			restore_presentation();
+			return;
+		}
+		m->overlay_viewport = overlay_viewport;
+		m->overlay_scale = overlay_scale;
+	}
 	const Rml::Vector2i size(area.width, area.height);
 	const float dp_ratio = float(area.height) / 720.0f;
 	const bool resized = m->ctx->GetDimensions() != size || m->ctx->GetDensityIndependentPixelRatio() != dp_ratio;
@@ -578,7 +725,8 @@ void game_menu::render()
 		if (auto *toast = m->overlay->GetElementById("toast")) {
 			auto *notice = m->overlay->GetElementById("notice");
 			const float bottom = notice && !m_notice.empty() && m_notice_style == notice_style::notification
-				? float(area.height) - notice->GetAbsoluteOffset().y + 8 * dp_ratio : 40 * dp_ratio;
+				? overlay_viewport.y + overlay_viewport.h / overlay_scale - notice->GetAbsoluteOffset().y + 8 * dp_ratio
+				: 40 * dp_ratio;
 			toast->SetProperty(Rml::PropertyId::Bottom, Rml::Property(bottom, Rml::Unit::PX));
 			m->ctx->Update();
 		}
@@ -586,7 +734,8 @@ void game_menu::render()
 		if (auto *panel = m->doc->GetElementById("panel")) {
 			auto *notice = m->overlay ? m->overlay->GetElementById("notice") : nullptr;
 			const float notice_space = notice && m_notice_over_menu && !m_notice.empty()
-				? float(area.height) - notice->GetAbsoluteOffset().y : 0;
+				? float(area.height) - (overlay_viewport.y +
+					(notice->GetAbsoluteOffset().y - overlay_viewport.y) * overlay_scale) : 0;
 			panel->SetProperty(Rml::PropertyId::Bottom, Rml::Property(notice_space + 20 * dp_ratio, Rml::Unit::PX));
 			m->ctx->Update();
 		}

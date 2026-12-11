@@ -564,7 +564,16 @@ default host-axis mappings. The shared I/O board models the ADC channels and sec
 be supplied to the headless VR runner with `VR_WHEEL`, `VR_ACCEL`, and `VR_BRAKE` when the optional Model 1 I/O-board
 ROM is available. The SDL host now builds as separate `vf` and `vr` executables; the VR binary loads the VR region
 directory, has its own settings/save directory, and exposes VR-profiled shift, steering, and pedal controls without
-showing VF's arcade settings or cheats. VR's TGP track, collision, and vehicle-operation handlers are in
+showing VF's arcade settings or cheats.
+
+The host maps pedal trigger travel onto the arcade calibration ranges: `0x38` to
+`0xc0` for the accelerator (`FE67D4`) and `0x38` to `0xa0` for the brake (`FE683E`).
+Using the full ADC byte range instead made the game saturate before the trigger
+reached its end. Keys remain digital; analog trigger samples use the calibrated
+ranges. A ROM-backed test sends independent partial trigger
+values through SDL and executes the game's pedal calibration to check the result.
+
+VR's TGP track, collision, and vehicle-operation handlers are in
 `src/games/vr/tgp.cpp` (`game::vr::tgp_track_hle`, which owns their state), while the shared machine keeps common TGP
 operations and dispatch. VR runs its real TGP program, so they wait for a VR HLE table; VF's table, which never sends
 them, leaves them out. Both hosts read the player's
@@ -1062,13 +1071,14 @@ The free-camera and recording features from upstream commits `e82fe453` and `441
 for Virtua Racing, Star Wars Arcade, and Wing War, rather than enabled for Virtua Fighter. **F4** or
 **View/Back + R3** toggles the camera, which can also be enabled from **Display > Free camera**. The
 shared machine applies an extra transform after the game's camera transform; this is an offset from
-the game camera, not a world-anchored replacement. The host disables gameplay controls while free
-camera is active.
+the game camera, not a world-anchored replacement. In live play, the host disables gameplay
+controls while free camera is active.
 
 VR's default local-multiplayer mode uses a separate host loop, even with only one player.
 That loop has its own F4 handler, movement controls and Display menu entry, applying the free-camera
-state to the active cabinets and optional Live Monitor. The split-screen regression checks both
-F4 toggling and menu activation.
+state to the active replay viewer or live cabinets. During replay, arrow keys and R control camera
+look and reset instead of replay direction and speed. The split-screen regression checks F4 toggling
+during replay as well as menu activation.
 
 ### Scripted camera paths
 
@@ -2574,8 +2584,9 @@ owns recording policy, while `src/games/vr/replay.cpp` owns the
 isolated viewer, playback clock, pause/seek/restart state, camera actions and
 freeze/resume lifecycle. Both desktop host loops use that same session through
 `src/host/replay_session.h`, retaining their own window, audio, input-edge detection
-and picture scheduling. Replay input mappings live in `src/games/vr/replay_controls.h`,
-not the shared gameplay bindings. The session implementation is linked only into
+and picture scheduling. The VR session interprets replay input mappings from
+`src/games/vr/replay_controls.h` and returns actions and sampled controls to the host.
+The session implementation is linked only into
 VR hosts and their tests, including the Android VR host.
 
 General input replay and Model 1 scene capture, interpolation and renderer settings
@@ -2597,10 +2608,24 @@ play/pause state; closing settings restores that state without catching up elaps
 menu time. During a solo race, the pause menu offers Resume race, Replay when
 the current recording is available, Display, Sound, Controls and Quit. Entering
 replay replaces Replay with Back to replay; Resume race exits replay and restores
-the live race. Sound settings remain available but playback stays silent.
+the live race. Sound settings remain available. Free camera is available during replay and operates
+on the replay viewer; Live Monitor remains hidden. Replay recording captures
+an effects-only stereo mix separately from live audio. Virtua Racing shares both
+MultiPCMs between music and effects: its ROM command descriptors identify track
+ownership, including voices reused for effects. Music voices are excluded before
+mixing; reserved engine/tire voices and FM effects remain audible. Live volumes
+are unchanged. VR supplies this routing policy to the shared sound board, while
+games without replay routing do not maintain a separate effects mix. VR also
+interprets the recorded analog channels for the shared replay HUD; those input
+indicators are hidden when following a car whose inputs were not recorded.
+Recorded replay sound plays
+in either direction at every speed, with SDL adjusting its speed and pitch
+from 0.25x to 4x. Rewind reverses recorded stereo sample frames while preserving
+the left and right channels; changing direction clears queued audio. Paused
+playback remains muted.
 Completed and multiplayer replay menus offer Back to replay, Exit replay, Display,
-Controls and Quit. Live Monitor and free camera are hidden during replay, and
-race-disrupting choices remain unavailable during a race.
+Controls and Quit. Live Monitor remains hidden during replay, and race-disrupting choices remain
+unavailable during a race.
 Opening the menu during an unpaused, non-LAN Virtua Racing attract sequence
 instead leaves the simulation running with game inputs suppressed and audio
 silenced until the menu closes. The running attract menu offers Close menu
@@ -3138,8 +3163,9 @@ At recorded tick 900, native and interpreter ROM-backed checks found 16 captured
 targets for 16 active cars. This is sampled coverage, not a guarantee for all
 scenes or draw-distance settings. With LOD Off, supplemented cars use the same
 full-detail shadow, body and wheels as visible ones; with LOD On or Arcade
-distance, rival geometry can still be a coarse one-piece model. Player-model substitution can supply a detailed body and nose, but scenery
-coverage and separately submitted parts still depend on the captured scene.
+distance, Arcade-model rivals can still be a coarse one-piece model. Player-model
+substitution uses a detailed body and wheels, but scenery coverage still depends
+on the captured scene.
 
 Target discovery excludes screen-space and above-HUD objects and matches each
 active car's body or distant-model descriptor, including retained rigs whose
@@ -3212,8 +3238,8 @@ at tile address 700588 (row 11, column 4), with entry + 1 in the row below: an
 8×16 font. "FROM" sits at row 9, column 7 in the 8×8 font. The
 player cabinet holds the same font tiles and palette line as the monitor, so the
 replay builds these entries itself and draws them with the machine's own tiles,
-as a presentation-only image in the top layer's place (the recorded HUD stays
-hidden), pinned to the left edge in widescreen like the monitor's HUD. Nothing is
+as a presentation-only image in the top layer's place, pinned to the left edge in
+widescreen like the monitor's HUD. Nothing is
 written to tile RAM. The replay label then names only the view (Helicopter or
 Trackside).
 Replay overlay groups use the output screen's edge offsets independently of the
@@ -3426,13 +3452,11 @@ redraw. Player mode allows the rival cockpit preset and preserves it when
 switching cars. Returning to Arcade while in a rival cockpit selects external
 view 0; the recorded player's four views remain available in either mode.
 
-The original Player-model replacement retains distance-based detail: the rival
-table's distant descriptor maps to the player's simpler model. For the selected
-replay rival only, replacement instead uses the detailed body (player table field
-4) externally or nose (field 8) in cockpit. Both reuse the existing livery-5
-surface-paint mapping and cache. Unselected rivals keep the normal model/detail
-policy. The recorded player is rendered externally when following another car's
-cockpit, rather than incorrectly replacing its body with a nose.
+Player-model replacement maps near and distant rival descriptors to the detailed
+player body (player table field 4). The selected replay rival instead uses the
+player nose (field 8) in cockpit. Both reuse the existing livery-5 surface-paint
+mapping and cache. The recorded player is rendered externally when following
+another car's cockpit, rather than incorrectly replacing its body with a nose.
 
 ROM-backed descriptor checks cover near and distant source models for two rival
 slots, both replacement views and preservation of the recorded player's body.
@@ -3442,23 +3466,23 @@ cockpit fallback when the option is disabled. RAM and live state remain unchange
 scene playback executes zero CPU calls, and the actual game build matches
 `vr-native`. All four views for cars 2 and 16, non-smooth cockpit views and CPU
 ray tracing were manually inspected without automated pixel comparisons.
-For the followed Player-model rival, all four missing wheel assemblies are added
-relative to the captured, interpolated body transform. The renderer follows
+For each Player-model rival, all four missing wheel assemblies are added
+relative to its body transform, including in live play and replay. The renderer follows
 FF10F1: ROM offsets at FD3856, the car's recorded steering at +162 and wheel
 spin at +B4, suspension tilt at +E5/+E9, and detached-wheel flags. It uses the
 original front/rear left/right wheel descriptors, applies steering only to the
 front pair and the arcade's 1.2x rear-wheel width on the undamaged path, and skips
-a wheel already present in the selected render history, including extra objects.
-For this followed rival only, the original combined wheel model selected from
-FF13B9 is suppressed during rendering; retaining it alongside the four detailed
-assemblies drew a second, displaced set. This applies equally to arcade-listed
-and supplemented cars. Other rivals, Arcade-model replay and the recorded
-player's captured wheels retain their existing behavior. ROM-backed native and
-interpreter tests count exactly one wheel set for every followed rival in chase,
-cockpit and trackside views at three fractions with smooth motion on and off,
-and require unselected rivals' wheel sets to remain intact.
+a wheel already present in the selected replay history, including extra objects.
+The original combined wheel model selected from FF13B9 is suppressed for these
+rivals; retaining it alongside the four detailed assemblies draws a second,
+displaced set. This applies equally to arcade-listed and supplemented cars.
+Arcade-model rivals and the recorded player's wheels retain their existing behavior.
+ROM-backed nonvisual checks count the wheel models in solo and linked live play
+and replay with smooth motion on and off, including a linked human rival,
+distant LOD cars and unselected replay rivals.
 A Car 9 first-corner trackside fixture was also manually inspected: it shows one
-four-wheel set, with no displaced duplicate assemblies.
+four-wheel set, with no displaced duplicate assemblies before this extension.
+The extension has not been manually visually checked.
 The detailed replacement body does not include rear wheels; these must be added
 alongside the front pair. No simulation calls, RAM writes or additional recorded
 scene fields are involved.
@@ -3504,8 +3528,10 @@ The remappable look-back action now reaches the isolated replay machine after
 scene loading, including while paused. Previously the replay camera transform
 overrode the rear-view transform. Native/interpreter checks retain unchanged RAM
 and live state, zero scene-playback CPU calls and deterministic hash verification.
-The screen-space game HUD is hidden during replay; only the broadcast views'
-LIVE Monitor caption and car panel are drawn in its place.
+The recorded screen-space game HUD is shown only in game views following the
+recorded player, never for another car or the broadcast cameras. Broadcast views
+retain their LIVE Monitor caption and car panel. H or X/Square hides both the
+replay HUD and the wheel/pedal indicators, independently of replay progress.
 
 ## VR's LAN rooms
 

@@ -14,7 +14,8 @@ public:
 	void start();
 	void reset();
 	float sample_rate() const { return m_rate; }
-	void generate(int16_t *outl, int16_t *outr, int samples);
+	void generate(int16_t *outl, int16_t *outr, int samples,
+		int16_t *effects_l = nullptr, int16_t *effects_r = nullptr, uint32_t effects_mask = ~0u);
 	// the sample ROM as the chip sees it (22-bit addresses, banking applied by the board)
 	std::function<uint8_t(uint32_t)> read_byte;
 

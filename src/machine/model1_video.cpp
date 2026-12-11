@@ -1838,16 +1838,15 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 {
 	const bool foreground = std::find(m_video->foreground_objects.begin(), m_video->foreground_objects.end(), poly_adr) != m_video->foreground_objects.end();
 	world = world && !foreground;
-	if (m_regions.replay_presentation && !world) return;
-	if (world && m_replay_camera_active && m_gameplay.replay_camera_parts) {
-		const auto parts = m_gameplay.replay_camera_parts(owner, poly_adr);
+	if (m_regions.replay_presentation && !world && !replay_recorded_hud_visible()) return;
+	auto add_parts = [&](const std::vector<game::render_object> &parts) {
 		if (!parts.empty()) {
 			std::array<float, 12> parent;
 			std::copy_n(m_view->translation, 12, parent.begin());
 			const auto *shade_from = m_shade_from, *shade_to = m_shade_to, *shade_light = m_shade_light;
 			const auto &slots = m_logic[m_replaying && m_replay_older ? 0 : 1].slots;
 			for (const auto &part : parts) {
-				const bool captured = std::any_of(slots.begin(), slots.end(), [&](const auto &slot) {
+				const bool captured = m_replaying && std::any_of(slots.begin(), slots.end(), [&](const auto &slot) {
 					if (slot.screen_space || slot.above_hud) return false;
 					return (slot.owner == owner &&
 						std::find(slot.polys.begin(), slot.polys.end(), part.polygon) != slot.polys.end()) ||
@@ -1865,6 +1864,13 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			m_view->set_translation_matrix(parent.data());
 			m_shade_from = shade_from; m_shade_to = shade_to; m_shade_light = shade_light;
 		}
+	};
+	if (world && m_replay_camera_active && m_gameplay.replay_camera_parts)
+		add_parts(m_gameplay.replay_camera_parts(owner, poly_adr));
+	if (world && m_gameplay.object_parts)
+		add_parts(m_gameplay.object_parts(owner, poly_adr));
+	if (world && m_gameplay.object_visible && !m_gameplay.object_visible(owner, poly_adr)) {
+		return;
 	}
 	if (world && m_replay_camera_active && m_gameplay.replay_camera_model &&
 		!m_gameplay.replay_camera_model(owner, tex_adr, poly_adr, size)) return;
@@ -3343,7 +3349,7 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 				break;
 			case 0x41:
 				// command 0x41 = object drawn above the HUD (e.g. SWA radar blips)
-				if (!m_free_cam && !m_regions.replay_presentation) {
+				if (!m_free_cam && (!m_regions.replay_presentation || replay_recorded_hud_visible())) {
 					m_above_hud_seen = true;
 					if (pass == RENDER_ABOVE_HUD)
 						push_object(readi(list_offset + 2), readi(list_offset + 4), readi(list_offset + 6), old_z, owner, nullptr, false, false);
@@ -3354,7 +3360,8 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 			{
 				// direct (2D-projected) polys; push them in the below-HUD pass so
 				// they share the per-viewport z-sort with the 0x01 objects
-				if (pass == RENDER_BELOW_HUD && !(m_regions.replay_presentation && (hud_view || hud_viewport)))
+				if (pass == RENDER_BELOW_HUD &&
+					!(m_regions.replay_presentation && !replay_recorded_hud_visible() && (hud_view || hud_viewport)))
 					list_offset = push_direct(list_offset);
 				else
 					list_offset = skip_direct(list_offset);
