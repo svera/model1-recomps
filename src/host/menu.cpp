@@ -674,19 +674,34 @@ void game_menu::render(const SDL_FRect *game_viewport)
 		restore_presentation();
 		return;
 	}
-	SDL_FRect overlay_viewport{0, 0, float(area.width), float(area.height)};
+	SDL_FRect requested_overlay_viewport{0, 0, float(area.width), float(area.height)};
 	if (game_viewport)
-		overlay_viewport = SDL_FRect{
+		requested_overlay_viewport = SDL_FRect{
 			game_viewport->x - area.left, game_viewport->y - area.top, game_viewport->w, game_viewport->h
 		};
-	if (!std::isfinite(overlay_viewport.x) || !std::isfinite(overlay_viewport.y) ||
-		!std::isfinite(overlay_viewport.w) || !std::isfinite(overlay_viewport.h) ||
-		overlay_viewport.w <= 0 || overlay_viewport.h <= 0) {
+	if (!std::isfinite(requested_overlay_viewport.x) || !std::isfinite(requested_overlay_viewport.y) ||
+		!std::isfinite(requested_overlay_viewport.w) || !std::isfinite(requested_overlay_viewport.h) ||
+		requested_overlay_viewport.w <= 0 || requested_overlay_viewport.h <= 0) {
 		fprintf(stderr, "menu: invalid game overlay viewport\n");
 		restore_presentation();
 		return;
 	}
-	const float overlay_scale = overlay_viewport.h / float(area.height);
+	SDL_FRect overlay_viewport{
+		std::max(0.0f, requested_overlay_viewport.x),
+		std::max(0.0f, requested_overlay_viewport.y),
+		0.0f,
+		0.0f
+	};
+	const float overlay_right = std::min(float(area.width), requested_overlay_viewport.x + requested_overlay_viewport.w);
+	const float overlay_bottom = std::min(float(area.height), requested_overlay_viewport.y + requested_overlay_viewport.h);
+	overlay_viewport.w = overlay_right - overlay_viewport.x;
+	overlay_viewport.h = overlay_bottom - overlay_viewport.y;
+	if (overlay_viewport.w <= 0 || overlay_viewport.h <= 0) {
+		fprintf(stderr, "menu: game overlay viewport outside menu bounds\n");
+		restore_presentation();
+		return;
+	}
+	const float overlay_scale = requested_overlay_viewport.h / float(area.height);
 	if (!std::isfinite(overlay_scale) || overlay_scale <= 0) {
 		fprintf(stderr, "menu: invalid game overlay scale\n");
 		restore_presentation();
