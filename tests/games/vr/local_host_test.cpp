@@ -1273,8 +1273,9 @@ static void replay_audio_capture_and_gate()
 	assert((neutral == std::array<float, 3>{0, 0, 0}));
 	const auto full = session->input_indicators({0, 255, 255, -1, -1, -1, -1, -1});
 	assert((full == std::array<float, 3>{-1, 1, 1}));
+	// The accelerator's calibrated range is 0x38-0xc0: port 151 reads as host 178, and its rest (0x30) as 0.
 	const auto partial = session->input_indicators({255, 151, 48, -1, -1, -1, -1, -1});
-	assert(partial && (*partial)[0] == 1 && std::abs((*partial)[1] - 103.0f / 207.0f) < 0.0001f && (*partial)[2] == 0);
+	assert(partial && (*partial)[0] == 1 && std::abs((*partial)[1] - 178.0f / 255.0f) < 0.0001f && (*partial)[2] == 0);
 	race_replay::race_recorder recorder(machine, race_replay::race_recording::MAX_BYTES,
 		race_replay::recording_mode::simulation);
 	assert(recorder.start().empty());
