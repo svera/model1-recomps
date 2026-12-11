@@ -69,6 +69,10 @@ world pass, avoiding a second shadow under each car; other moiré faces remain.
 model submitted by the game. White road paint is part of the track mesh,
 not a separate object: the three courses use palette entries `243`, `2b0` and `344`,
 with Beginner also using white-line variants `24e` and `24f`, and `23d` on its bridges.
+Beginner's yellow hatched road areas use `23e`.
+Yellow transverse checkpoint strips use `25d` on Beginner, `35b` on Medium,
+and `2ad` on Expert; Expert's orange checkpoint strips use `2ae`.
+All follow the same road-paint policy.
 Their skid marks are also track-mesh faces, using entries `28c`–`28f`, `2b2`–`2b3`
 and `361`–`362`. For static world faces using these entries and a predominantly
 upward-facing normal, the renderer keeps the normal rasterized colour and excludes
@@ -76,8 +80,22 @@ the face from shadow casting. With reflections enabled, markings enter the BVH a
 reflection decals: their traced geometry is lifted by `0.002` model units toward the
 camera-facing normal so coplanar asphalt cannot hide their colour. Raster geometry
 and ordinary sort-depth bias are unchanged. CPU and GPU shadow rays ignore these
-decals. They also remain excluded from shadow receiving when reflections are enabled:
-adding paint to the reflection BVH must not make nearby asphalt shadow the paint.
+decals. White lines and yellow/orange checkpoint strips receive shadows from cars
+and scenery, without casting shadows themselves. They remain in the BVH as
+non-casting decals even with reflections disabled so both CPU and GPU rendering
+can identify them as shadow receivers. Skid marks remain excluded from shadow
+receiving.
+The low-poly paint and road meshes are not exactly coplanar: Expert's white lines
+can intersect their supporting asphalt by almost `0.2` model units. A numerical
+normal offset alone cannot prevent that asphalt from falsely shadowing the paint.
+Upward-facing static track faces are tagged as shadow supports; paint receivers
+ignore support intersections within a `0.25` model-unit normal-distance tolerance,
+scaled by the object transform. This does not move the ray origin past nearby
+tyres or other casters: only supporting track faces get the tolerance, and elevated
+supports beyond it still cast shadows. CPU, Metal and SDL_GPU tracing apply the
+same rule, including local-light visibility; reflections and raster geometry are
+unchanged. `build/bin/model1_video_test --road-shadow-rom build/vr` checks real
+Expert paint/asphalt intersections without comparing rendered pixels.
 The ownership and normal checks avoid
 treating car parts or vertical scenery as road markings.
 Independently of ray tracing, these markings receive a `0.05` model-unit sort-depth
@@ -98,10 +116,19 @@ The remapping also applies to off-screen BVH face colours. Its nonvisual regress
 
 The lettering on the animated start and checkpoint banners is likewise rasterized normally
 but excluded from ray tracing; the banner fabric and supports remain in the BVH.
+The podium scene mesh (`0x120004`) uses separate, slightly raised faces for its painted
+numbers (faces 0–48) and VIRTUA RACING billboard lettering (faces 1244–1417).
+These faces also remain normally rasterized but are excluded from the BVH for shadows
+and reflections, avoiding raised-letter shadows on their backing surfaces. The podium,
+billboard panel and supports, and surrounding scenery remain in the BVH.
+Its nonvisual geometry regression is `build/bin/model1_video_test --raytrace-podium-rom build/vr`.
 The start-line traffic lights (polygon `0x106ec4`) are likewise drawn normally but kept out of
 the BVH, so they cast no shadow.
-The screen-space GAME OVER model (`0x100ede`) is also excluded from the BVH, for both shadows
-and reflections. Both object exclusions are selected by VR's gameplay object callback through
+The screen-space GAME OVER model (`0x100ede`) and the flying GOAL lettering (`0x101777`)
+are also excluded from the BVH, for both shadows and reflections. GOAL remains normally
+rasterized throughout its handoff from the player's car record to the still world,
+but cannot cast a shadow onto the track or car. These object exclusions are selected
+by VR's gameplay object callback through
 the generic `object_effects::raytrace` flag, which defaults to enabled; the shared renderer
 does not identify these VR models. GAME OVER's foreground classification also keeps it out
 of the BVH independently of the callback. Traffic lights remain in reflections-only scenes, preserving

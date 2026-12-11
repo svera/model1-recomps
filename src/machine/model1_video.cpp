@@ -1191,7 +1191,8 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count, const g
 			points[k] = {q.p[k]->x, q.p[k]->y, q.p[k]->z};
 			screen[k] = {q.p[k]->fx, q.p[k]->fy};
 		}
-		const model1_raytrace::receiver receiver(points, screen, light, q.rt_source, q.rt_reflection_normal);
+		const model1_raytrace::receiver receiver(points, screen, light, q.rt_source, q.rt_reflection_normal,
+			q.rt_shadow_support_bias);
 		std::optional<model1_raytrace::half_reflection_cache> reflection_cache;
 		std::optional<model1_raytrace::half_shadow_cache> shadow_cache;
 		std::optional<model1_raytrace::half_light_cache> light_cache;
@@ -2214,7 +2215,12 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		if (extra_check && eye_through(cquad)) { m_extra_crossed = true; extra_check = false; }
 		if (m_probing) goto next;
 		surface = surface_of(tex_adr >= 0x40000 ? m_tgp_ram[tex_adr - 0x40000] : 0);
-		cquad.rt_shadow = !surface.reflection_decal;
+		cquad.rt_shadow = surface.receive_shadow;
+		if (surface.shadow_support_bias != 0) {
+			glm::vec3 offset = glm::normalize(vn_model) * surface.shadow_support_bias;
+			m_view->transform_vector(offset);
+			cquad.rt_shadow_support_bias = glm::length(offset);
+		}
 
 		if (m_rt_collect && effect.raytrace && surface.raytrace && !foreground && !(flags & 0x00002000)) {
 			const auto point = [](const point_t *p) { return glm::vec3(p->x, p->y, p->z); };
@@ -2251,8 +2257,10 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 			}
 			const bool single_sided = !(flags & 0x00004000);
 			const uint32_t group = surface.emissive_cluster ? emissive_group : UINT32_MAX;
-			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive, group});
-			m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive, group});
+			m_rt_triangles.push_back({a, b, c, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive, group,
+				surface.shadow_support});
+			m_rt_triangles.push_back({a, c, d, cquad.rt_source, rt_colour, single_sided, surface.reflection_decal, surface.emissive, group,
+				surface.shadow_support});
 		}
 
 		if (!(flags & 0x00004000) && view_determinant(old_p1, old_p0, p0) > 0)
@@ -3981,7 +3989,8 @@ void model1::record_quads(view_t *view, int count)
 					screen[k] = {q.p[k]->fx, q.p[k]->fy};
 				}
 				receiver_index = uint32_t(m_rec_rt_receivers.size());
-				m_rec_rt_receivers.push_back(model1_raytrace::receiver(points, screen, light, q.rt_source, q.rt_reflection_normal).gpu_data(
+				m_rec_rt_receivers.push_back(model1_raytrace::receiver(points, screen, light, q.rt_source, q.rt_reflection_normal,
+					q.rt_shadow_support_bias).gpu_data(
 					batch, (shadows ? RT_SHADOW : 0) | q.rt_reflection,
 					m_rec_rt_batches[batch].local_light_count != 0));
 			}
