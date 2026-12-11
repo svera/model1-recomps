@@ -135,6 +135,13 @@ pause menu. Choose **Replay** when a recording is available to view the race at
 the current moment. After a race, choose **Watch replay** from the menu to play
 the completed recording from the beginning.
 
+Choose **Quit race** during a race or its instant replay to return to attract
+mode. Local players stay joined; in a LAN race, this leaves the LAN session and
+returns your game to solo attract mode.
+
+Choose **Restart race** during a solo race or its instant replay to restart
+from the countdown. This is also available through the on-screen Android menu.
+
 Solo replay keeps the race paused; multiplayer replay does not pause other players.
 Replay audio includes sound effects and voices, but no music.
 

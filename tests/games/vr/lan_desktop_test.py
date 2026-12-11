@@ -11,8 +11,10 @@ binary, regions = (Path(arg).resolve() for arg in sys.argv[1:3])
 count = int(sys.argv[3]) if len(sys.argv) > 3 else 2
 time_scale = float(sys.argv[4]) if len(sys.argv) > 4 else 2.0
 test_worker = os.environ.get("M1_MULTIPLAYER_GAME_THREAD") is not None
+quit_race = os.environ.get("M1_TEST_QUIT_RACE")
 assert 2 <= count <= 4
 assert time_scale > 0
+assert not quit_race or (count == 2 and quit_race in ("host", "guest"))
 
 
 def menu_events(first):
@@ -56,7 +58,18 @@ with tempfile.TemporaryDirectory(prefix="vr-lan-desktop-") as directory:
                 events += ["69000:status", "71000:status", "72000:status", "80000:close"]
             else:
                 events += ["65000:close"]
-        events += [f"{18500 if count > 2 else 10000}:status"]
+        if quit_race:
+            events = events[:7]
+            events += (["2000:return", "6500:return"] if player == 0 else
+                       ["2000:down", "2200:return", "4500:down", "4700:return"])
+            events += ["10000:status", "20000:1", "21000:1", "55000:status"]
+            if player == (0 if quit_race == "host" else 1):
+                events += ["56000:escape", "56500:up", "57000:return", "59000:status", "62000:status"]
+            else:
+                events += ["62000:status"]
+            events += ["65000:close"]
+        if not quit_race:
+            events += [f"{18500 if count > 2 else 10000}:status"]
         events = [f"{int(int(at) * time_scale) if int(at) >= 20000 else at}:{name}"
                   for at, name in (event.split(":", 1) for event in events)]
         env = dict(os.environ, M1_HIDDEN="1", M1_QUIT_AFTER="-1", M1_SAVE="1",
@@ -106,6 +119,22 @@ with tempfile.TemporaryDirectory(prefix="vr-lan-desktop-") as directory:
         assert output.index(f"LAN: preparing cabinet {player}") < output.index(boot_complete)
         assert output.index(boot_complete) < output.index(f"LAN: status cabinet={player}"), output
     assert sorted(identities) == list(range(1, count + 1)), identities
+    if quit_race:
+        leaving = outputs[0 if quit_race == "host" else 1]
+        staying = outputs[1 if quit_race == "host" else 0]
+        states = re.findall(r"two cabinets: status frame=(\d+) cabinets=(\d+) .*phase=([0-9a-f]+).*role=(\d+).*menu=(\d+)", leaving)
+        assert len(states) >= 4, leaving
+        assert any(row[2] in ("12", "13", "14") and row[3] != "0" for row in states), leaving
+        assert all(row[1] == "1" and row[2] in ("03", "07") and row[3:] == ("0", "0") for row in states[-2:]), leaving
+        assert int(states[-1][0]) > int(states[-2][0]), leaving
+        assert re.findall(r"two cabinets: audio paused=(-?\d+)", leaving)[-2:] == ["0", "0"], leaving
+        assert "reset complete, 1 cabinet(s) running" in leaving, leaving
+        notice = ("The host disconnected. The linked game has ended." if quit_race == "host" else
+                  "Fewer than two players remain. The linked game has ended.")
+        assert notice in staying, staying
+        assert (root / str(0 if quit_race == "host" else 1) / "eeprom_93c46.sav").read_bytes()[12] == 0
+        print(f"LAN Quit race ({quit_race}): leaves the room and returns to running solo attract mode")
+        sys.exit(0)
     host_status = re.findall(
         r"LAN: status cabinet=(\d+) running=(\d+) ticks=(\d+) phase=(\w+) "
         r"participants=(\d+) menu=(\d+) frame=(\d+)", outputs[0])

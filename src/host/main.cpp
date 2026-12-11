@@ -2798,7 +2798,15 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	bool resume_requested = false;
 	bool prepare_pause_replay = false;
 	bool watch_replay_requested = false;
+	bool quit_race_requested = false;
+	bool restart_race_requested = false;
 	bool menu_plays_attract = false;
+	auto restart_race_item = [&] {
+		return menu_item{"Restart race", "Restart the solo race from the countdown.", {}, {}, [&] {
+			restart_race_requested = true;
+			join_overlay.close();
+		}};
+	};
 	auto solo_race_replay = [&] {
 		return cabinet_count == 1 && !network_cabinet.active() && lan.role() == LAN_OFF &&
 			cabinets[0]->replay_active && cabinets[0]->replay_session->instant() &&
@@ -2819,22 +2827,14 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			}});
 			if (solo_replay)
 				page.items.push_back({"Back to replay", "Close the menu and return to replay.", {}, {}, [&] { join_overlay.close(); }});
-			page.items.push_back({"Display", "Picture, quality, screen filter and colours.",
-				{}, {}, [&] { join_overlay.push(display_page()); }});
-			if (solo_replay)
-				page.items.push_back({"Sound", "Overall volume, music and effects.", {}, {}, [&] { join_overlay.push(sound_page()); }});
-			page.items.push_back({"Controls", "Configure each player's controller and keyboard.", {}, {},
-				[&] { join_overlay.push(controls_page()); }});
-			page.items.push_back(quit_item([&] { running = false; }));
+			if (!solo_replay) page.items.push_back(quit_item([&] { running = false; }));
 			return page;
 		}
 		bool racing = false;
 		for (int p = 0; p < cabinet_count; ++p) racing |= cabinets[p]->game->in_active_race();
 		const bool solo_race = racing && cabinet_count == 1 && !network_cabinet.active() &&
 			lan.role() == LAN_OFF && cabinets[0]->game->replay();
-		if (menu_plays_attract)
-			page.items.push_back({"Close menu", "Close the menu and return to attract mode.", {}, {}, [&] { join_overlay.close(); }});
-		else
+		if (!menu_plays_attract)
 			page.items.push_back({solo_race ? "Resume race" : "Resume", "Return to the live game.", {}, {}, [&] {
 				resume_requested = host_game().name == "vr" && cabinet_count == 1 && !network_cabinet.active();
 				join_overlay.close();
@@ -2853,15 +2853,31 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				watch_replay_requested = true;
 				join_overlay.close();
 			}});
+		if (racing) {
+			page.items.push_back({"Settings", "Display, sound and controls.", {}, {}, [&] {
+				menu_page settings{"Settings", "", {}};
+				settings.items.push_back({"Display", "Picture, quality, screen filter and colours.",
+					{}, {}, [&] { join_overlay.push(display_page()); }});
+				settings.items.push_back({"Sound", "Overall volume, music and effects.", {}, {},
+					[&] { join_overlay.push(sound_page()); }});
+				settings.items.push_back({"Controls", "Configure each player's controller and keyboard.", {}, {},
+					[&] { join_overlay.push(controls_page()); }});
+				settings.items.push_back(back_item());
+				join_overlay.push(std::move(settings));
+			}});
+			if (solo_race && on_demand && !join_pending && cabinets[0]->game->supports_quick_restart_race())
+				page.items.push_back(restart_race_item());
+			page.items.push_back({"Quit race", "End the race and return to attract mode.", {}, {}, [&] {
+				quit_race_requested = true;
+				join_overlay.close();
+			}});
+			return page;
+		}
 		page.items.push_back({"Display", "Picture, quality, screen filter and colours.",
 			{}, {}, [&] { join_overlay.push(display_page()); }});
 		page.items.push_back({"Sound", "Overall volume, music and effects.", {}, {}, [&] { join_overlay.push(sound_page()); }});
 		page.items.push_back({"Controls", "Configure each player's controller and keyboard.", {}, {},
 			[&] { join_overlay.push(controls_page()); }});
-		if (racing) {
-			page.items.push_back(quit_item([&] { running = false; }));
-			return page;
-		}
 		page.items.push_back({"Game", local_info->game_help, {}, {},
 			[&] { join_overlay.push(game_page()); }});
 		if (cabinet_count == 1) {
@@ -3238,7 +3254,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	bool lan_booting = false;
 	uint64_t lan_boot_started = 0, lan_boot_frames = 0;
 	int lan_racers = 0;
-	auto finish_lan = [&](bool leave) {
+	auto finish_lan = [&](bool leave, bool show_menu = true) {
 		lan_booting = false;
 		lan_racers = 0;
 		const bool was_active = network_cabinet.active();
@@ -3272,8 +3288,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		fast_forward = false;
 		menu_was_open = false;
 		menu_plays_attract = false;
-		join_overlay.open(main_page());
-		join_overlay.push(lan_page());
+		if (show_menu) {
+			join_overlay.open(main_page());
+			join_overlay.push(lan_page());
+		}
 		return true;
 	};
 	auto prepare_lan = [&](std::span<const uint8_t> bytes) {
@@ -4463,6 +4481,16 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				bool dirty = false;
 				for (int p = 0; p < instance_count(); p++) if (cabinets[p]) dirty = dirty || cabinets[p]->settings_dirty;
 				if (dirty && quit_after < 0 && !save()) return 1;
+				const bool quit_race = quit_race_requested;
+				quit_race_requested = false;
+				if (quit_race) {
+					stop_race_replays();
+					paused = false;
+					if (network_cabinet.active()) {
+						if (!finish_lan(true, false)) return 1;
+					} else game_restart = true;
+					if (audio) SDL_ResumeAudioStreamDevice(audio.get());
+				}
 				if (shape_restart || game_restart || remove_player2_requested) {
 					shape_restart = false;
 					if (!reset_both(remove_player2_requested)) return 1;
@@ -4504,6 +4532,13 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				last = SDL_GetTicksNS();
 				if (audio) SDL_ResumeAudioStreamDevice(audio.get());
 			}
+		}
+		if (restart_race_requested) {
+			restart_race_requested = false;
+			stop_race_replays();
+			paused = false;
+			restart_solo_race(true);
+			if (audio) SDL_ResumeAudioStreamDevice(audio.get());
 		}
 		if (watch_replay_requested) {
 			watch_replay_requested = false;
@@ -7106,6 +7141,14 @@ int main(int argc, char **argv)
 	bool resume_requested = false;
 	bool prepare_pause_replay = false;
 	bool watch_replay_requested = false;
+	bool quit_race_requested = false;
+	bool restart_race_requested = false;
+	auto restart_race_item = [&] {
+		return menu_item{ "Restart race", "Restart the solo race from the countdown.", {}, {}, [&] {
+			restart_race_requested = true;
+			menu.close();
+		} };
+	};
 	auto solo_race_replay = [&] {
 		return race_replay_active && !link_player && race_session->instant() && game_part.in_active_race();
 	};
@@ -7121,19 +7164,12 @@ int main(int argc, char **argv)
 			} });
 			if (solo_replay)
 				p.items.push_back({ "Back to replay", "Close the menu and return to replay.", {}, {}, [&] { menu.close(); } });
-			p.items.push_back({ "Display", "Picture, quality, screen filter and colours.",
-								{}, {}, [&] { menu.push(display_page()); } });
-			if (solo_replay)
-				p.items.push_back({ "Sound", "The overall, music and effects volumes.", {}, {}, [&] { menu.push(sound_page()); } });
-			p.items.push_back({ "Controls", "Each player's controller, keys and buttons.", {}, {}, [&] { menu.push(controls_page()); } });
-			p.items.push_back(quit_item([&] { running = false; }));
+			if (!solo_replay) p.items.push_back(quit_item([&] { running = false; }));
 			return p;
 		}
 		const bool racing = game_part.in_active_race();
 		const bool solo_race = racing && game_ctx.race_replay_enabled && !link_player;
-		if (menu_plays_attract)
-			p.items.push_back({ "Close menu", "Close the menu and return to attract mode.", {}, {}, [&] { menu.close(); } });
-		else
+		if (!menu_plays_attract)
 			p.items.push_back({ solo_race ? "Resume race" : "Resume", "Back to the live game.", {}, {}, [&] {
 				resume_requested = game_ctx.race_replay_enabled && !link_player;
 				menu.close();
@@ -7148,14 +7184,29 @@ int main(int argc, char **argv)
 				watch_replay_requested = true;
 				menu.close();
 			} });
+		if (racing) {
+			p.items.push_back({ "Settings", "Display, sound and controls.", {}, {}, [&] {
+				menu_page settings{ "Settings", "", {} };
+				settings.items.push_back({ "Display", "Picture, quality, screen filter and colours.",
+					{}, {}, [&] { menu.push(display_page()); } });
+				settings.items.push_back({ "Sound", "The overall, music and effects volumes.", {}, {},
+					[&] { menu.push(sound_page()); } });
+				settings.items.push_back({ "Controls", "Each player's controller, keys and buttons.", {}, {},
+					[&] { menu.push(controls_page()); } });
+				settings.items.push_back(back_item());
+				menu.push(std::move(settings));
+			} });
+			if (solo_race && game_part.supports_quick_restart_race())
+				p.items.push_back(restart_race_item());
+			p.items.push_back({ "Quit race", "End the race and return to attract mode.", {}, {}, [&] {
+				quit_race_requested = true;
+				menu.close();
+			} });
+			return p;
+		}
 		p.items.push_back({ "Display", "Picture, quality, screen filter and colours.",
 							{}, {}, [&] { menu.push(display_page()); } });
 		p.items.push_back({ "Sound", "The overall, music and effects volumes.", {}, {}, [&] { menu.push(sound_page()); } });
-		if (racing) {
-			p.items.push_back({ "Controls", "Each player's controller, keys and buttons.", {}, {}, [&] { menu.push(controls_page()); } });
-			p.items.push_back(quit_item([&] { running = false; }));
-			return p;
-		}
 		p.items.push_back({ "Game", game_part.has_play_style() ? "Play style and reset." : "Reset the game.",
 							{}, {}, [&] { menu.push(game_page()); } });
 		for (menu_item &i : game_part.menu_items()) p.items.push_back(std::move(i));   // (the game's own pages)
@@ -7897,6 +7948,13 @@ int main(int argc, char **argv)
 				if (audio) { if (what[0] == 's') SDL_PauseAudioStreamDevice(audio.get()); else SDL_ResumeAudioStreamDevice(audio.get()); }
 				continue;
 			}
+			if (!strcmp(what, "status")) {
+				gt.wait();
+				const auto status = game_part.local_status(m);
+				fprintf(stderr, "single cabinet: status phase=%02x frame=%llu menu=%d paused=%d replay=%d\n",
+					status.phase, (unsigned long long)m.frame_number(), menu.is_open(), paused, race_replay_active);
+				continue;
+			}
 			SDL_Event t{};
 			if (!strcmp(what, "reset")) t.type = SDL_EVENT_RENDER_DEVICE_RESET;
 			else if (!strcmp(what, "targets")) t.type = SDL_EVENT_RENDER_TARGETS_RESET;
@@ -8186,8 +8244,22 @@ int main(int argc, char **argv)
 				if (save_settings()) cfg_dirty = false;   // (else tried again at the next close, and at quit)
 			}
 			// the game's settings it reads as it starts: a restart if one is different
-			if (const auto r = game_part.menu_closed(); r != game_host::restart::none || shape_restart)
+			const auto r = game_part.menu_closed();
+			const bool quit_race = quit_race_requested;
+			if (quit_race) {
+				quit_race_requested = false;
+				stop_race_replay();
+			}
+			if (r != game_host::restart::none || shape_restart || quit_race)
 				reset_game(true, r == game_host::restart::game_and_code);
+			if (quit_race) {
+				sync.reset();
+				frame_clock = double(game_run);
+				if (audio) {
+					SDL_ClearAudioStream(audio.get());
+					SDL_ResumeAudioStreamDevice(audio.get());
+				}
+			}
 			pstate[0] = pstate[1] = pad_state{};   // the button that closed it isn't a move
 			pstate[0].back_was = pstate[1].back_was = true;
 			pstate[0].back_combo = pstate[1].back_combo = true;
@@ -8208,6 +8280,13 @@ int main(int argc, char **argv)
 			paused = false;
 			sync.reset();
 			frame_clock = double(game_run);
+			if (audio) SDL_ResumeAudioStreamDevice(audio.get());
+		}
+		if (restart_race_requested) {
+			restart_race_requested = false;
+			stop_race_replay();
+			paused = false;
+			restart_solo_race(false);
 			if (audio) SDL_ResumeAudioStreamDevice(audio.get());
 		}
 		if (watch_replay_requested) {
