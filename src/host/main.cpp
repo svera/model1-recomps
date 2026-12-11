@@ -1187,6 +1187,7 @@ struct local_cabinet
 	pad_state pad;
 	input_service_state service;
 	bool settings_dirty = false;
+	bool settings_save_failed = false;   // the two-cabinet loop: the last save of the changed settings failed (one message)
 	bool gpu_enabled = false, gpu_shared = false, compose_enabled = false, composed = false;
 	bool display_guest = false;  // set up on a display that another cabinet set up first
 	bool gpu_crashed = false, gpu_retry_pending = false, gpu_marker_owned = false;
@@ -5337,6 +5338,23 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			reset_perf();
 		}
 		if (quit_after < 0 && now >= next_save) { autosave(); next_save = now + 60000000000ull; }
+		// A setting that changes while the menu is closed (F9, the full-screen key, a closed Live Monitor window, a join):
+		// the settings file is written at once, so the change stays when the program does not close normally. (With the
+		// menu open, its close writes the settings with the rest of the save.)
+		if (quit_after < 0 && !join_overlay.is_open())
+			for (int p = 0; p < instance_count(); p++) {
+				if (!cabinets[p] || !cabinets[p]->settings_dirty) continue;
+				auto &c = cabinets[p];
+				if (p < cabinet_count) c->config.ctl[0] = bindings[p];
+				// (a save that fails keeps the flag: the next loop tries again, and the message comes once)
+				if (c->config.save(p == 0 ? data_dir + "/settings.ini" : c->dir + "/settings.ini", *c->game)) {
+					c->settings_dirty = false;
+					c->settings_save_failed = false;
+				} else if (!c->settings_save_failed) {
+					fprintf(stderr, "two cabinets: could not save the settings of %s (trying again)\n", c->dir.c_str());
+					c->settings_save_failed = true;
+				}
+			}
 		const uint64_t wait_started = SDL_GetTicksNS();
 		uint64_t deadline = wait_started + ((defer_lan_picture || (lan_booting && lan_waiting)) ? 1000000ull : 8000000ull);
 		if (!paused && !frame_clock.due()) {
