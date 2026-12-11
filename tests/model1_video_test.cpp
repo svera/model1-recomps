@@ -2623,7 +2623,7 @@ struct model1_video_test
 			assert(m.m_quaddb[0].rt_source == UINT32_MAX && m.m_rt_triangles.empty());
 		}
 		m.set_raytrace_reflections(true);
-		for (uint16_t pen : {0x23d, 0x243, 0x24e, 0x24f, 0x2b0, 0x344,
+		for (uint16_t pen : {0x23d, 0x23e, 0x243, 0x24e, 0x24f, 0x2b0, 0x344,
 				0x28c, 0x28d, 0x28e, 0x28f, 0x2b2, 0x2b3, 0x361, 0x362}) {
 			m.m_tgp_ram[0] = pen;
 			assert(push(0x800000, 1) == 1 && m.m_rt_triangles.size() == 2);
@@ -2647,7 +2647,7 @@ struct model1_video_test
 		}
 		for (bool reflections : {false, true}) {
 			m.set_raytrace_reflections(reflections);
-			for (uint16_t pen : {0x23d, 0x243, 0x24e, 0x24f, 0x25d, 0x2ad, 0x2ae, 0x2b0, 0x344, 0x35b}) {
+			for (uint16_t pen : {0x23d, 0x23e, 0x243, 0x24e, 0x24f, 0x25d, 0x2ad, 0x2ae, 0x2b0, 0x344, 0x35b}) {
 				m.m_tgp_ram[0] = pen;
 				assert(push(0x800000, 1) == 1 && m.m_rt_triangles.size() == 2);
 				const auto &q = m.m_quaddb[0];
@@ -2698,7 +2698,7 @@ struct model1_video_test
 		assert(m.m_quaddb[0].rt_shadow);
 		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
 		poly[7] = 0; poly[8] = -1;
-		for (uint16_t pen : {0x28b, 0x290, 0x2af, 0x2b1, 0x2b4, 0x360, 0x363}) {
+		for (uint16_t pen : {0x23f, 0x28b, 0x290, 0x2af, 0x2b1, 0x2b4, 0x360, 0x363}) {
 			m.m_tgp_ram[0] = pen;
 			assert(push(0x800000, 1) == 1);
 			assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
@@ -2709,7 +2709,7 @@ struct model1_video_test
 		m.m_tgp_ram[0] = 0x242;
 		assert(push(0x800000, 1) == 1);
 		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
-		for (uint16_t pen : {0x243, 0x25d, 0x2ad, 0x2ae, 0x35b}) {
+		for (uint16_t pen : {0x23e, 0x243, 0x25d, 0x2ad, 0x2ae, 0x35b}) {
 			m.m_tgp_ram[0] = pen;
 			poly[7] = 0; poly[8] = -1;
 			assert(push(0x800000, 0x400d00) == 1);
@@ -3266,7 +3266,7 @@ struct model1_video_test
 					t[4] = t[8] = scale * std::cos(pitch);
 					t[5] = scale * std::sin(pitch);
 					t[7] = -t[5];
-					for (uint16_t pen : {0x23d, 0x243, 0x24e, 0x24f, 0x25d, 0x2ad, 0x2ae, 0x2b0, 0x344, 0x35b,
+					for (uint16_t pen : {0x23d, 0x23e, 0x243, 0x24e, 0x24f, 0x25d, 0x2ad, 0x2ae, 0x2b0, 0x344, 0x35b,
 							0x28c, 0x28f, 0x2b2, 0x361}) {
 						m.m_tgp_ram[1] = 0x400 | pen;
 						push();

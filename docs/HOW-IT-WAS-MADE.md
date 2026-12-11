@@ -69,6 +69,7 @@ world pass, avoiding a second shadow under each car; other moiré faces remain.
 model submitted by the game. White road paint is part of the track mesh,
 not a separate object: the three courses use palette entries `243`, `2b0` and `344`,
 with Beginner also using white-line variants `24e` and `24f`, and `23d` on its bridges.
+Beginner's yellow hatched road areas use `23e`.
 Yellow transverse checkpoint strips use `25d` on Beginner, `35b` on Medium,
 and `2ad` on Expert; Expert's orange checkpoint strips use `2ae`.
 All follow the same road-paint policy.

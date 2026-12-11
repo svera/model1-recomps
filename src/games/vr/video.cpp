@@ -135,7 +135,7 @@ object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, 
 		surface.emissive = surface.emissive_cluster ? (sparks ? 0.125f : 1.0f) :
 			(collect && shadows && reflections && world && pen == 0x363 &&
 			 (polygon == 0xa41d3 || polygon == 0xa4a12 || polygon == 0xa7be5 || polygon == 0xa9b08) ? 1.0f : 0.0f);
-		const bool road_paint = pen == 0x23d || pen == 0x243 || pen == 0x24e || pen == 0x24f ||
+		const bool road_paint = pen == 0x23d || pen == 0x23e || pen == 0x243 || pen == 0x24e || pen == 0x24f ||
 			pen == 0x25d || pen == 0x2ad || pen == 0x2ae || pen == 0x2b0 || pen == 0x344 || pen == 0x35b;
 		const bool upward = n.y < 0 && n.y * n.y >= 0.64f * glm::dot(n, n);
 		const bool road_marking = world &&
