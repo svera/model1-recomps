@@ -86,7 +86,10 @@ bool set_link_player(model1 &machine, int player);
 bool set_standalone(model1 &machine);
 bool set_live_monitor(model1 &machine);
 bool in_attract_mode(model1 &machine);
-bool in_course_selection(model1 &machine);
+bool in_course_selection(model1 &machine);   // the whole select phase, with the direction and weather screens of an Extended set
+// The course wheel only. The COURSE DIRECTION and COURSE WEATHER screens of an Extended set read the wheel as left or right
+// of the centre, so the course cursor must not hold the wheel there.
+bool in_course_wheel(model1 &machine);
 extern const video_traits VIDEO;
 
 }
