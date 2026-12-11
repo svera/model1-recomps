@@ -25,6 +25,7 @@ struct triangle
 	bool reflection_decal = false;
 	float emissive = 0;
 	uint32_t emissive_group = UINT32_MAX;
+	bool shadow_support = false;
 };
 
 struct local_light { glm::vec3 position; uint32_t source; float intensity = 1; };
@@ -79,9 +80,9 @@ public:
 	explicit bvh(std::span<const triangle> triangles);
 	bool update(std::span<const triangle> triangles);
 	bool occluded(glm::vec3 origin, glm::vec3 direction, uint32_t ignore_source,
-		float max_distance = std::numeric_limits<float>::max()) const;
+		float max_distance = std::numeric_limits<float>::max(), float support_distance = 0) const;
 	bool occluded(glm::vec3 origin, const ray_direction &direction, uint32_t ignore_source,
-		float max_distance = std::numeric_limits<float>::max()) const;
+		float max_distance = std::numeric_limits<float>::max(), float support_distance = 0) const;
 	std::optional<hit> nearest(glm::vec3 origin, glm::vec3 direction, uint32_t ignore_source) const;
 	void append_gpu(std::vector<gpu3d_rt_node> &nodes, std::vector<gpu3d_rt_triangle> &triangles) const;
 
@@ -114,7 +115,7 @@ class receiver
 {
 public:
 	receiver(const std::array<glm::vec3, 4> &points, const std::array<glm::vec2, 4> &screen,
-		glm::vec3 light, uint32_t source, glm::vec3 reflection_normal = {});
+		glm::vec3 light, uint32_t source, glm::vec3 reflection_normal = {}, float shadow_support_bias = 0);
 	bool shadowed(const bvh &scene, float x, float y) const;
 	std::optional<hit> reflected(const bvh &scene, float x, float y) const;
 	float local_illumination(const bvh &scene, std::span<const local_light> lights, float x, float y) const;
@@ -135,6 +136,7 @@ private:
 	bool surface(float x, float y, glm::vec3 &origin, glm::vec3 &normal, bool lit_only = false) const;
 	ray_direction m_light;
 	uint32_t m_source;
+	float m_shadow_support_bias;
 };
 
 }
