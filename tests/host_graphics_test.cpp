@@ -289,6 +289,55 @@ static void menu_scroll_checks(SDL_Window *window, game_menu &menu, Rml::Element
 	key.key.scancode = SDL_SCANCODE_DOWN;
 	assert(menu.handle_event(key));
 	assert(rows->GetScrollTop() == 0);
+
+	// A pointer at rest over the rows. A key, pad or wheel move that scrolls the page brings other
+	// rows under it, and they must not take the selection; a motion of the pointer selects its row with no scroll.
+	auto selected = [&] {
+		int n = -1;
+		for (int i = 0; i < 14; ++i)
+			if (doc->GetElementById("r" + std::to_string(i))->IsClassSet("selected")) { assert(n < 0); n = i; }
+		return n;
+	};
+	auto point_at = [&](int i) {
+		auto *r = doc->GetElementById("r" + std::to_string(i));
+		const Rml::Vector2f o = r->GetAbsoluteOffset(Rml::BoxArea::Border);
+		const float d = SDL_GetWindowPixelDensity(window);
+		SDL_Event motion{};
+		motion.type = SDL_EVENT_MOUSE_MOTION;
+		motion.motion.x = (o.x + 20) / d;
+		motion.motion.y = (o.y + r->GetOffsetHeight() / 2) / d;
+		assert(menu.handle_event(motion));
+		menu.render();
+	};
+	point_at(2);
+	assert(selected() == 2);
+	key.key.scancode = SDL_SCANCODE_DOWN;
+	for (int i = 3; i < 14; ++i) {   // down to the last row: the page scrolls under the pointer
+		assert(menu.handle_event(key));
+		menu.render();
+		assert(selected() == i);
+	}
+	assert(rows->GetScrollTop() > 0);
+	assert(menu.handle_event(key));   // wrap to the first row: the page scrolls back under the pointer
+	menu.render();
+	menu.render();
+	assert(selected() == 0 && rows->GetScrollTop() == 0);
+	key.key.scancode = SDL_SCANCODE_UP;
+	assert(menu.handle_event(key));   // and wrap to the last again
+	menu.render();
+	menu.render();
+	assert(selected() == 13 && rows->GetScrollTop() > 0);
+	SDL_Event wheel{};
+	wheel.type = SDL_EVENT_MOUSE_WHEEL;
+	wheel.wheel.y = 1;
+	for (int i = 12; i >= 0; --i) {   // the wheel up to the top: each notch moves one row, whatever is under the pointer
+		assert(menu.handle_event(wheel));
+		menu.render();
+		assert(selected() == i);
+	}
+	const float scroll = rows->GetScrollTop();
+	point_at(4);   // the pointer moves: its row takes the selection, and the page does not scroll
+	assert(selected() == 4 && rows->GetScrollTop() == scroll);
 	menu.close();
 	assert(SDL_SetWindowSize(window, w, h));
 	assert(SDL_SyncWindow(window));

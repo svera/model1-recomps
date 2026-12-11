@@ -59,17 +59,20 @@ int first_selectable(const menu_page &p)
 
 } // namespace
 
-// Mouse over a row selects it; a click selects and uses it.
+// Mouse over a row selects it; a click selects and uses it. A row that comes under a pointer at rest (the page scrolled
+// or was built again) selects itself only after the pointer moves: else a key, pad or wheel move that scrolled the page
+// made the row under the pointer take the selection back: the cursor jumped, and did not wrap.
 struct menu_listener : Rml::EventListener
 {
 	game_menu *menu = nullptr;
 	void ProcessEvent(Rml::Event &ev) override
 	{
+		if (ev.GetId() == Rml::EventId::Mouseover && !menu->m_pointer_moved) return;
 		Rml::Element *e = ev.GetTargetElement();
 		while (e && !e->IsClassSet("row")) e = e->GetParentNode();
 		if (!e || e->IsClassSet("info")) return;
 		const int i = atoi(e->GetId().c_str() + 1);
-		menu->select(i);
+		menu->select(i, false);
 		if (ev.GetId() == Rml::EventId::Click) {
 			const menu_item &it = menu->m_stack.back().items[i];
 			Rml::Element *t = ev.GetTargetElement();
@@ -386,6 +389,7 @@ void game_menu::build()
 			if (const std::string b = it.below(); !b.empty()) rml += "<div class=\"row info error\"><span class=\"label\">" + escape(b) + "</span></div>";
 	}
 	m->doc->GetElementById("rows")->SetInnerRML(rml);
+	m_pointer_moved = false;   // (new rows under a pointer at rest)
 	scroll_to_selected();
 	show_help();
 }
@@ -436,14 +440,14 @@ void game_menu::show_help()
 	m->doc->GetElementById("note")->SetInnerRML(escape(h));
 }
 
-void game_menu::select(int i)
+void game_menu::select(int i, bool scroll)
 {
 	const menu_page &p = m_stack.back();
 	if (i < 0 || i >= int(p.items.size()) || p.items[i].info || i == m_sel) return;
 	if (auto *old = m->doc->GetElementById("r" + std::to_string(m_sel))) old->SetClass("selected", false);
 	m_sel = i;
 	if (auto *e = m->doc->GetElementById("r" + std::to_string(m_sel))) e->SetClass("selected", true);
-	scroll_to_selected();
+	if (scroll) scroll_to_selected();
 	show_help();
 }
 
@@ -543,6 +547,13 @@ bool game_menu::handle_event(const SDL_Event &e)
 		}
 	}
 	switch (e.type) {
+	case SDL_EVENT_KEY_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_AXIS_MOTION: case SDL_EVENT_MOUSE_WHEEL:
+		m_pointer_moved = false;   // (the keys, the pad and the wheel move the selection; the pointer's row does not)
+		break;
+	default:
+		break;
+	}
+	switch (e.type) {
 	case SDL_EVENT_KEY_DOWN:
 		switch (e.key.scancode) {
 		case SDL_SCANCODE_UP: move(-1); break;
@@ -593,7 +604,11 @@ bool game_menu::handle_event(const SDL_Event &e)
 	case SDL_EVENT_MOUSE_MOTION: {
 		if (m_capture) return true;   // (typing into a row: the pointer doesn't move the selection off it)
 		const float d = SDL_GetWindowPixelDensity(m->win);
+		m_pointer_moved = true;
 		m->ctx->ProcessMouseMove(int(e.motion.x * d), int(e.motion.y * d), 0);
+		// (the pointer moved inside the row that came under it at rest: no Mouseover, so select that row here)
+		for (Rml::Element *h = m->ctx->GetHoverElement(); h; h = h->GetParentNode())
+			if (h->IsClassSet("row")) { if (!h->IsClassSet("info")) select(atoi(h->GetId().c_str() + 1), false); break; }
 		return true;
 	}
 	case SDL_EVENT_MOUSE_BUTTON_DOWN:
