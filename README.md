@@ -153,13 +153,15 @@ Replay audio includes sound effects and voices, but no music.
 | Play backward / forward | Left / Right | D-pad Left / Right |
 | Speed (0.25x to 4x) | Down / Up | L / R (LB / RB) |
 | Pause / resume playback | Space / Enter | A (Cross) |
-| Next frame while paused | Right | D-pad Right |
+| Previous / next frame while paused | Left / Right | D-pad Left / Right |
 | Restart from the beginning | Home | Y (Triangle) |
 | Show / hide replay HUD and input indicators | H | X (Square) |
 | Exit completed / multiplayer replay | P | Start |
 | Switch game views / LIVE cameras | L | ZR (RT) |
 | Cycle views in the current group | C (your Camera key) | ZL (LT) |
 | Follow previous / next car | [ / ] | D-pad Up / Down |
+
+Resume playback before choosing a direction for continuous playback.
 
 LIVE cameras include helicopter and trackside views. To use cockpit views for
 other cars, set **Display > Quality > Rival cars** to **Player**. If a car is

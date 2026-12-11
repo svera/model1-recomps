@@ -3516,6 +3516,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		for (int p = 0; p < cabinet_count; p++) {
 			auto &c = *cabinets[p];
 			if (!c.replay_active) continue;
+			if (!c.replay_session->paused() && c.replay_session->clock().direction() == direction) continue;
 			const auto error = c.replay_session->set_direction(direction, SDL_GetTicksNS());
 			if (!error.empty()) {
 				if (join_overlay.ready()) join_overlay.toast("Replay seek failed: " + error);
@@ -3535,11 +3536,11 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			next_picture[p] = 0;
 		}
 	};
-	auto step_race_replays = [&] {
+	auto step_race_replays = [&](int direction) {
 		for (int p = 0; p < cabinet_count; p++) {
 			auto &c = *cabinets[p];
 			if (!c.replay_active || !c.replay_session->paused()) continue;
-			if (const auto error = c.replay_session->step(SDL_GetTicksNS()); !error.empty()) {
+			if (const auto error = c.replay_session->step(direction, SDL_GetTicksNS()); !error.empty()) {
 				if (join_overlay.ready()) join_overlay.toast("Replay seek failed: " + error);
 				else fprintf(stderr, "two cabinets: replay seek failed: %s\n", error.c_str());
 			}
@@ -3549,8 +3550,13 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	auto forward_race_replays = [&](int player) {
 		auto &c = *cabinets[player];
 		if (c.replay_active && c.replay_session->paused() && c.replay_player->target() < c.replay_player->length())
-			step_race_replays();
+			step_race_replays(1);
 		else change_replay_direction(1);
+	};
+	auto rewind_race_replays = [&](int player) {
+		auto &c = *cabinets[player];
+		if (c.replay_active && c.replay_session->paused()) step_race_replays(-1);
+		else change_replay_direction(-1);
 	};
 	auto change_cabinet_replay_camera = [&](int p, replay_session::camera_action action) {
 		auto &c = *cabinets[p];
@@ -4204,7 +4210,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 						case replay_control_action::restart: restart_race_replays(); continue;
 						case replay_control_action::slower: change_replay_speed(-1); continue;
 						case replay_control_action::faster: change_replay_speed(1); continue;
-						case replay_control_action::rewind: change_replay_direction(-1); continue;
+						case replay_control_action::rewind: rewind_race_replays(player); continue;
 						case replay_control_action::forward_direction: change_replay_direction(1); continue;
 						case replay_control_action::forward:
 							forward_race_replays(player);
@@ -4331,7 +4337,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					continue;
 				if (replay_active && !free_camera_machine(0).free_cam() &&
 					(replay_key == replay_control_action::rewind || replay_key == replay_control_action::forward)) {
-					if (replay_key == replay_control_action::rewind) change_replay_direction(-1);
+					if (replay_key == replay_control_action::rewind) rewind_race_replays(replay_player);
 					else forward_race_replays(replay_player);
 					continue;
 				}
@@ -7531,6 +7537,7 @@ int main(int argc, char **argv)
 		race_session->change_speed(delta, SDL_GetTicksNS());
 	};
 	auto change_replay_direction = [&](int direction) {
+		if (!race_session->paused() && race_session->clock().direction() == direction) return;
 		const auto error = race_session->set_direction(direction, SDL_GetTicksNS());
 		if (!error.empty()) menu.toast("Replay seek failed: " + error);
 		show_frame = true;
@@ -7540,15 +7547,19 @@ int main(int argc, char **argv)
 			menu.toast("Replay seek failed: " + error);
 		show_frame = true;
 	};
-	auto step_race_replay = [&] {
-		if (const auto error = race_session->step(SDL_GetTicksNS()); !error.empty())
+	auto step_race_replay = [&](int direction) {
+		if (const auto error = race_session->step(direction, SDL_GetTicksNS()); !error.empty())
 			menu.toast("Replay seek failed: " + error);
 		show_frame = true;
 	};
 	auto forward_race_replay = [&] {
 		if (race_session->paused() && race_replay_player->target() < race_replay_player->length())
-			step_race_replay();
+			step_race_replay(1);
 		else change_replay_direction(1);
+	};
+	auto rewind_race_replay = [&] {
+		if (race_session->paused()) step_race_replay(-1);
+		else change_replay_direction(-1);
 	};
 	auto change_race_replay_camera = [&](replay_session::camera_action action) {
 		if (const auto error = race_session->change_camera(action); !error.empty()) menu.toast(error);
@@ -8065,7 +8076,7 @@ int main(int argc, char **argv)
 					case replay_control_action::restart: restart_race_replay(); continue;
 					case replay_control_action::slower: change_replay_speed(-1); continue;
 					case replay_control_action::faster: change_replay_speed(1); continue;
-					case replay_control_action::rewind: change_replay_direction(-1); continue;
+					case replay_control_action::rewind: rewind_race_replay(); continue;
 					case replay_control_action::forward_direction: change_replay_direction(1); continue;
 					case replay_control_action::forward:
 						forward_race_replay();
@@ -8169,7 +8180,7 @@ int main(int argc, char **argv)
 					 replay_key == replay_control_action::faster || replay_key == replay_control_action::slower))
 					continue;
 				else if (replay_key == replay_control_action::rewind || replay_key == replay_control_action::forward) {
-					if (replay_key == replay_control_action::rewind) change_replay_direction(-1);
+					if (replay_key == replay_control_action::rewind) rewind_race_replay();
 					else forward_race_replay();
 				}
 				else if (replay_key == replay_control_action::faster || replay_key == replay_control_action::slower)

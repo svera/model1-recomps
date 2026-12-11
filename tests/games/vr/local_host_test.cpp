@@ -1106,6 +1106,64 @@ static void replay_playback_timing()
 	puts("VR replay timing: normal/half speed, delayed loops, pause/resume and refresh pacing passed");
 }
 
+static void replay_unchanged_controls()
+{
+	constexpr double hz = 16000000.0 / (656.0 * 424.0);
+	for (int direction : {-1, 1}) {
+		for (int limit : {-1, 1}) {
+			race_replay::playback_clock reference(hz), controlled(hz);
+			for (auto *clock : {&reference, &controlled}) {
+				clock->start(1000000000);
+				clock->set_direction(direction, 1000000000);
+				clock->change_speed(limit * 2, 1000000000);
+			}
+			int reference_frames = 0, controlled_frames = 0;
+			for (int i = 1; i <= 180; ++i) {
+				const uint64_t now = 1000000000ull + uint64_t(i) * 16666667;
+				if (i % 3 == 0) {
+					controlled.set_direction(direction, now - 8000000);
+					controlled.change_speed(limit, now - 7000000);
+				}
+				reference.update(now, false, 60);
+				controlled.update(now, false, 60);
+				assert(reference.defer_picture() == controlled.defer_picture());
+				while (reference.due()) { reference.advance(); ++reference_frames; }
+				while (controlled.due()) { controlled.advance(); ++controlled_frames; }
+				assert(reference_frames == controlled_frames);
+				assert(std::fabs(reference.presentation_offset() - controlled.presentation_offset()) < 1e-12);
+			}
+		}
+	}
+	model1::regions regions;
+	regions.title = game::vr::ID;
+	model1 machine(std::move(regions));
+	auto recording = std::make_shared<race_replay::race_recording>();
+	recording->frames.resize(2);
+	recording->frames[0].simulation = std::make_unique<race_replay::replay_simulation_frame>();
+	race_replay::race_player player(machine, recording, [] { return std::string(); });
+	assert(player.start(0).empty());
+	race_replay::playback_clock clock(60);
+	clock.start(0);
+	clock.update(5000000, false);
+	bool paused = true;
+	assert(race_replay::set_direction(player, clock, paused, 1, 6000000).empty());
+	assert(!paused && clock.fraction() == 0);
+	clock.update(11000000, false);
+	assert(race_replay::step_forward(player, clock, 12000000).empty());
+	assert(player.target() == 1 && clock.fraction() == 0);
+	clock.update(17000000, false);
+	assert(race_replay::restart(player, clock, paused, 18000000).empty());
+	assert(!paused && player.target() == 0 && clock.fraction() == 0);
+	assert(race_replay::set_direction(player, clock, paused, -1, 18000000).empty());
+	assert(paused);
+	assert(player.seek(player.length()).empty());
+	clock.set_direction(1, 18000000);
+	clock.update(23000000, false);
+	assert(race_replay::toggle_pause(player, clock, paused, 24000000).empty());
+	assert(!paused && player.target() == 0 && clock.fraction() == 0);
+	puts("VR replay timing: unchanged direction and speed preserve playback pacing");
+}
+
 static void replay_audio_capture_and_gate()
 {
 	constexpr uint64_t now = 1000000000;
@@ -1848,8 +1906,11 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 			scene_clock.set_direction(-1, 0);
 			assert(race_replay::step_forward(scenes, scene_clock, 0).empty());
 			assert(scene_paused && scenes.position() == 901 && scene_clock.direction() == 1 && !scene_clock.due());
+			assert(race_replay::step_backward(scenes, replay, scene_clock, 0).empty());
+			assert(scene_paused && scenes.position() == 900 && scene_clock.direction() == -1 && !scene_clock.due());
 			assert(race_replay::restart(scenes, scene_clock, scene_paused, 0).empty());
 			assert(!scene_paused && scenes.position() == 0 && scene_clock.direction() == 1 && scene_clock.speed() == speed);
+			assert(race_replay::step_backward(scenes, replay, scene_clock, 0).empty() && scenes.position() == 0);
 			assert(scenes.seek(scenes.length()).empty());
 			assert(race_replay::step_forward(scenes, scene_clock, 0).empty() && scenes.position() == scenes.length());
 			assert(scenes.seek(900).empty());
@@ -2382,6 +2443,8 @@ static void race_replay_with_roms(const char *dir, bool native, bool camera_pict
 					assert(paused && boundary.position() == 302 && boundary.target() == 302);
 					assert(!clock.due() && clock.fraction() == 0 && clock.direction() == -1);
 					assert(replay.replay_camera_override()->owner == camera.owner);
+					assert(race_replay::step_backward(boundary, replay, clock, 2000000000).empty());
+					assert(boundary.position() == 302 && !clock.due());
 					if (smooth) replay.render_smooth(double(replay.frame_number()) - 1, false);
 					assert(replay.replay_camera_available());
 					assert(game::vr::replay_target_label(replay).find("unavailable") == std::string::npos);
@@ -3025,6 +3088,9 @@ static void replay_session_checks(model1 &live, replay_support &source, bool sim
 	assert(session->set_direction(-1, 0).empty());
 	assert(session->update(100000000, 0).empty());
 	assert(session->player()->position() < length);
+	const auto unchanged_reverse = session->clock().presentation_offset();
+	assert(session->set_direction(-1, 105000000).empty());
+	assert(session->clock().presentation_offset() == unchanged_reverse);
 	const auto reverse_position = session->player()->position();
 	const auto reverse_offset = session->clock().presentation_offset();
 	assert(session->update(5000000000, 0, true, true).empty());
@@ -3038,6 +3104,9 @@ static void replay_session_checks(model1 &live, replay_support &source, bool sim
 	assert(!session->paused() && session->player()->position() == 0);
 	assert(session->clock().speed() == 0.5);
 	assert(session->update(5200000000, 0).empty());
+	const auto unchanged_forward = session->clock().presentation_offset();
+	assert(session->set_direction(1, 5205000000).empty());
+	assert(session->clock().presentation_offset() == unchanged_forward);
 	const auto forward_position = session->player()->position();
 	const auto forward_offset = session->clock().presentation_offset();
 	assert(session->update(25000000000, 0, true, true).empty());
@@ -3047,7 +3116,11 @@ static void replay_session_checks(model1 &live, replay_support &source, bool sim
 	assert(session->player()->position() > forward_position);
 	assert(session->restart(25100000000).empty());
 	session->pause(25100000000);
-	assert(session->step(25100000000).empty());
+	assert(session->step(1, 25100000000).empty());
+	assert(session->paused() && session->player()->position() == 1);
+	assert(session->step(-1, 25100000000).empty());
+	assert(session->paused() && session->player()->position() == 0);
+	assert(session->step(1, 25100000000).empty());
 	assert(session->paused() && session->player()->position() == 1);
 	assert(session->update(30000000000, 0, true, true).empty());
 	assert(session->paused() && session->player()->position() == 1);
@@ -3571,6 +3644,8 @@ int main(int argc, char **argv)
 		return profile_race_replay(argv[1], argv[3], frames, argc == 6 ? argv[5] : "views");
 	}
 	replay_playback_timing();
+	replay_unchanged_controls();
+	if (argc == 2 && std::string(argv[1]) == "--replay-timing") return 0;
 	replay_audio_capture_and_gate();
 	replay_pad_layout();
 	replay_progress_display();
@@ -3589,6 +3664,7 @@ int main(int argc, char **argv)
 	if (argc != 1) {
 		fprintf(stderr, "Usage: %s [regions-directory [--native [--camera-pictures]]]\n"
 			"       %s --replay-controls\n"
+			"       %s --replay-timing\n"
 			"       %s regions-directory --replay-boats [picture-directory]\n"
 			"       %s regions-directory --linked-replay-native\n"
 			"       %s regions-directory --scene-recording-native\n"
@@ -3597,7 +3673,7 @@ int main(int argc, char **argv)
 			"       %s regions-directory --game-over-rotation [picture-directory]\n"
 			"       %s regions-directory --replay-input-icons [picture-directory]\n"
 			"       %s regions-directory --profile-replay mode frames [scenario]\n",
-			argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+			argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
 		return 1;
 	}
 	for (auto size : {SDL_Point{800, 600}, SDL_Point{801, 601}})
