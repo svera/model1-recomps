@@ -5287,6 +5287,18 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			reset_perf();
 		}
 		if (quit_after < 0 && now >= next_save) { autosave(); next_save = now + 60000000000ull; }
+		// A setting that changes while the menu is closed (F9, the full-screen key, a closed Live Monitor window, a join):
+		// the settings file is written at once, so the change stays when the program does not close normally. (With the
+		// menu open, its close writes the settings with the rest of the save.)
+		if (quit_after < 0 && !join_overlay.is_open())
+			for (int p = 0; p < instance_count(); p++) {
+				if (!cabinets[p] || !cabinets[p]->settings_dirty) continue;
+				auto &c = cabinets[p];
+				if (p < cabinet_count) c->config.ctl[0] = bindings[p];
+				if (!c->config.save(p == 0 ? data_dir + "/settings.ini" : c->dir + "/settings.ini", *c->game))
+					fprintf(stderr, "two cabinets: could not save the settings of %s\n", c->dir.c_str());
+				c->settings_dirty = false;
+			}
 		const uint64_t wait_started = SDL_GetTicksNS();
 		uint64_t deadline = wait_started + ((defer_lan_picture || (lan_booting && lan_waiting)) ? 1000000ull : 8000000ull);
 		if (!paused && !frame_clock.due()) {
