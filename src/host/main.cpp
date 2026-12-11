@@ -4615,7 +4615,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		}
 		const uint64_t now = SDL_GetTicksNS();
 		if (wake_clock.update()) {
-			fprintf(stderr, "clock: sleep-inclusive clock detected a gap; restarting playback\n");
+			if (audio_debug_enabled())
+				fprintf(stderr, "clock: sleep-inclusive clock detected a gap; restarting playback\n");
 			const bool replay_active_now = replay_active();
 			sound_recovery.update(audio, sound_spec, hidden ? 0 : 1,
 				(!paused || replay_active_now) && !fast_forward && !menu_plays_attract,
@@ -8478,7 +8479,8 @@ int main(int argc, char **argv)
 		}
 		if (paused || (menu.is_open() && !menu_plays_attract)) { restart_clock(); picture_budget = 1; }
 		if (wake_clock.update()) {
-			fprintf(stderr, "clock: sleep-inclusive clock detected a gap; restarting playback\n");
+			if (audio_debug_enabled())
+				fprintf(stderr, "clock: sleep-inclusive clock detected a gap; restarting playback\n");
 			resume_clock(true);
 		} else if (sound_recovery.update(audio, spec, hidden ? 0 : cfg.volume / 100.0f,
 			(!paused || race_replay_active) && !menu.is_open() &&
