@@ -1171,8 +1171,9 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count, const g
 	}
 	const auto local_lights = model1_raytrace::local_lights(m_rt_triangles);
 	const auto draw_quad = [&](view_t *v, const quad_t &q) {
+		const bool shadows = rt_shadows_enabled() && q.rt_shadow;
 		if (!scene || q.rt_source == UINT32_MAX || (q.col & MOIRE) ||
-			(!rt_shadows_enabled() && !q.rt_reflection)) {
+			(!shadows && !q.rt_reflection)) {
 			fill_quad(bitmap, v, q);
 			return;
 		}
@@ -1195,13 +1196,13 @@ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count, const g
 		std::optional<model1_raytrace::half_shadow_cache> shadow_cache;
 		std::optional<model1_raytrace::half_light_cache> light_cache;
 		if (m_rt_reflections_half && q.rt_reflection) reflection_cache.emplace(bitmap.width());
-		if (m_rt_shadows_half && rt_shadows_enabled()) shadow_cache.emplace(bitmap.width());
+		if (m_rt_shadows_half && shadows) shadow_cache.emplace(bitmap.width());
 		if (m_rt_shadows_half && !local_lights.empty()) light_cache.emplace(bitmap.width());
 		t_rt_scene = scene;
 		t_rt_receiver = &receiver;
 		t_rt_local_lights = &local_lights;
 		t_rt_light_cache = light_cache ? &*light_cache : nullptr;
-		t_rt_flags = (rt_shadows_enabled() ? RT_SHADOW : 0) | q.rt_reflection;
+		t_rt_flags = (shadows ? RT_SHADOW : 0) | q.rt_reflection;
 		t_rt_reflection_cache = reflection_cache ? &*reflection_cache : nullptr;
 		t_rt_shadow_cache = shadow_cache ? &*shadow_cache : nullptr;
 		fill_quad(bitmap, v, q);
@@ -2213,6 +2214,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		if (extra_check && eye_through(cquad)) { m_extra_crossed = true; extra_check = false; }
 		if (m_probing) goto next;
 		surface = surface_of(tex_adr >= 0x40000 ? m_tgp_ram[tex_adr - 0x40000] : 0);
+		cquad.rt_shadow = !surface.reflection_decal;
 
 		if (m_rt_collect && effect.raytrace && surface.raytrace && !foreground && !(flags & 0x00002000)) {
 			const auto point = [](const point_t *p) { return glm::vec3(p->x, p->y, p->z); };
@@ -3969,8 +3971,9 @@ void model1::record_quads(view_t *view, int count)
 		m_rec_polys.push_back(g);
 		if (m_rec_rt) {
 			uint32_t receiver_index = UINT32_MAX;
+			const bool shadows = rt_shadows_enabled() && q.rt_shadow;
 			if (scene && q.rt_source != UINT32_MAX && !(q.col & MOIRE) &&
-				(rt_shadows_enabled() || q.rt_reflection)) {
+				(shadows || q.rt_reflection)) {
 				std::array<glm::vec3, 4> points;
 				std::array<glm::vec2, 4> screen;
 				for (int k = 0; k < 4; k++) {
@@ -3979,7 +3982,7 @@ void model1::record_quads(view_t *view, int count)
 				}
 				receiver_index = uint32_t(m_rec_rt_receivers.size());
 				m_rec_rt_receivers.push_back(model1_raytrace::receiver(points, screen, light, q.rt_source, q.rt_reflection_normal).gpu_data(
-					batch, (rt_shadows_enabled() ? RT_SHADOW : 0) | q.rt_reflection,
+					batch, (shadows ? RT_SHADOW : 0) | q.rt_reflection,
 					m_rec_rt_batches[batch].local_light_count != 0));
 			}
 			m_rec_rt_indices.push_back(receiver_index);
