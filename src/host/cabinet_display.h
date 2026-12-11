@@ -101,14 +101,36 @@ inline SDL_FRect cabinet_picture_rect(SDL_Rect viewport, float aspect)
 	return dst;
 }
 
+inline float cabinet_picture_aspect(SDL_Rect viewport, float max_aspect, bool triple_composition)
+{
+	float aspect = std::clamp(float(viewport.w) / viewport.h, 4.0f / 3, max_aspect);
+	// The composition viewport is rounded to whole pixels before its aspect is measured.
+	if (triple_composition && max_aspect >= 48.0f / 9 &&
+		std::fabs(viewport.w - viewport.h * (48.0f / 9)) <= (1 + 48.0f / 9) / 2)
+		aspect = 48.0f / 9;
+	return aspect;
+}
+
+inline float cabinet_center_display_aspect(SDL_FRect composition, SDL_FRect picture, float aspect)
+{
+	return aspect * std::min(1.0f, composition.w / (3 * picture.w));
+}
+
 inline SDL_Rect cabinet_composition_viewport(cabinet_layout layout, int width, int height,
 	int player, float aspect, int player_count, bool live_monitor_above = false)
 {
 	if (width <= 0 || height <= 0) return {};
-	if (aspect <= 0) aspect = std::clamp(float(width) / height, 4.0f / 3, 32.0f / 9);
+	if (aspect <= 0) aspect = std::clamp(float(width) / height, 4.0f / 3, 48.0f / 9);
 	const auto picture = cabinet_picture_rect({0, 0, width, height}, aspect);
-	auto viewport = cabinet_viewport(layout, int(std::lround(picture.w)), int(std::lround(picture.h)),
+	const int picture_width = int(std::lround(picture.w)), picture_height = int(std::lround(picture.h));
+	auto viewport = cabinet_viewport(layout, picture_width, picture_height,
 		player, player_count, live_monitor_above);
+	if (aspect >= 48.0f / 9 && layout != cabinet_layout::windows && live_monitor_above && player_count == 3) {
+		if (player == player_count)
+			viewport = {picture_width / 3, 0, 2 * picture_width / 3 - picture_width / 3, picture_height / 2};
+		else if (player == 0)
+			viewport = {2 * picture_width / 3, 0, picture_width - 2 * picture_width / 3, picture_height / 2};
+	}
 	viewport.x += int(std::lround(picture.x));
 	viewport.y += int(std::lround(picture.y));
 	return viewport;

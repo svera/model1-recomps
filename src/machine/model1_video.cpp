@@ -1932,7 +1932,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	const bool pin_object = hud_edge_pinning_active() &&
 		std::find(m_video->right_edge_objects.begin(), m_video->right_edge_objects.end(), poly_adr) != m_video->right_edge_objects.end();
 	if (pin_object) {
-		m_view->viewx += m_ext;
+		m_view->viewx += hud_edge_extent();
 		m_view->recompute_frustum();
 	}
 #if 0
@@ -3333,8 +3333,19 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 						missing_model_drawn = true;
 					}
 					quad_t *const first_quad = m_quadpt;
-					struct stamp_t { model1 *m; quad_t *from; uint32_t adr; ~stamp_t() { for (quad_t *q = from; q < m->m_quadpt; q++) q->obj = adr; } }
-						stamp{ this, first_quad, readi(list_offset + 4) };
+					// Edge-pinned HUD views share the world viewport, but must sort above it.
+					struct stamp_t {
+						model1 *m;
+						quad_t *from;
+						uint32_t adr;
+						bool hud;
+						~stamp_t() {
+							for (quad_t *q = from; q < m->m_quadpt; q++) {
+								q->obj = adr;
+								q->foreground |= hud;
+							}
+						}
+					} stamp{ this, first_quad, readi(list_offset + 4), hud_view && hud_edge_pinning_active() };
 					float blended[12], current[12];
 					if (m_replaying && smooth_matrix(readi(list_offset + 4), blended)) {
 						memcpy(current, m_view->translation, sizeof current);
@@ -3361,9 +3372,12 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 				// direct (2D-projected) polys; push them in the below-HUD pass so
 				// they share the per-viewport z-sort with the 0x01 objects
 				if (pass == RENDER_BELOW_HUD &&
-					!(m_regions.replay_presentation && !replay_recorded_hud_visible() && (hud_view || hud_viewport)))
+					!(m_regions.replay_presentation && !replay_recorded_hud_visible() && (hud_view || hud_viewport))) {
+					quad_t *const first_quad = m_quadpt;
 					list_offset = push_direct(list_offset);
-				else
+					if (hud_view && hud_edge_pinning_active())
+						for (quad_t *q = first_quad; q < m_quadpt; q++) q->foreground = true;
+				} else
 					list_offset = skip_direct(list_offset);
 				break;
 			}
@@ -3567,7 +3581,10 @@ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_
 							push_object(object.texture, object.polygon, object.size, extra_z, object.owner ? object.owner : owner,
 								object.bounds ? &*object.bounds : nullptr, rear_view() && !hud_view && !hud_viewport, !hud_view && !hud_viewport);
 							m_object_fade = 1;
-							for (quad_t *q = first; q < m_quadpt; q++) q->obj = object.polygon;
+							for (quad_t *q = first; q < m_quadpt; q++) {
+								q->obj = object.polygon;
+								q->foreground |= hud_view && hud_edge_pinning_active();
+							}
 							if (object_lighting && object.bounds) m_extra_colours.clear();
 							m_view->light = saved_light;
 							m_view->set_translation_matrix(mat);

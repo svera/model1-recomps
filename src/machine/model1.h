@@ -205,6 +205,8 @@ public:
 	// sky widen; 2D text stays in the middle 4:3 unless the game anchors its HUD to the edges.
 	void set_aspect(float aspect);
 	float aspect() const { return m_aspect; }
+	// Override the HUD's centered safe width as an aspect ratio; zero uses the picture's default.
+	bool set_hud_safe_aspect(float aspect);
 	// extra arcade pixels each side of the current picture (0: drawn 4:3)
 	int wide_ext() const { return m_wide_frame ? m_ext : 0; }
 	int render_scale() const { return m_scale; }
@@ -780,6 +782,7 @@ private:
 	uint64_t m_picture_frame = 0;    // the frame the picture is drawn in (m_frame moves on once machine_free runs)
 	bool let_machine_go();
 	float m_aspect = 4.0f / 3.0f;
+	float m_hud_safe_aspect = 0;
 	void resize_frame();
 	bitmap_rgb32 m_tile_tmp;         // 2D layers at arcade resolution when rendering scaled
 	// each layer at arcade resolution, kept for the game frame it was drawn for: smooth motion draws
@@ -870,6 +873,7 @@ private:
 	bool rebuild_hud_bands(layer_cache &c, uint64_t bands);
 #endif
 	float screen_edge_offset(float left, float right) const;
+	int hud_edge_extent() const;
 	float hud_edge_offset(float left, float right) const;
 	float hud_view_offset(float x, float y, bool viewport = false) const;
 	void pin_hud_point(point_t *point, float offset) const;

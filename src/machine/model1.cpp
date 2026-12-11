@@ -800,6 +800,15 @@ void model1::set_aspect(float aspect)
 	resize_frame();
 }
 
+bool model1::set_hud_safe_aspect(float aspect)
+{
+	const int old_extent = hud_edge_extent();
+	m_hud_safe_aspect = aspect;
+	if (hud_edge_extent() == old_extent) return false;
+	m_layer_cache[1].frame = ~0ull;
+	return true;
+}
+
 void model1::set_free_cam(bool on)
 {
 	m_free_cam = on;
@@ -1507,9 +1516,20 @@ bool model1::rebuild_hud_bands(layer_cache &c, uint64_t bands)
 
 float model1::screen_edge_offset(float left, float right) const
 {
-	if (right < SCREEN_W / 2.0f - 32) return -float(m_ext);
-	if (left > SCREEN_W / 2.0f + 32) return float(m_ext);
+	if (right < SCREEN_W / 2.0f - 32) return -float(hud_edge_extent());
+	if (left > SCREEN_W / 2.0f + 32) return float(hud_edge_extent());
 	return 0;
+}
+
+int model1::hud_edge_extent() const
+{
+	float safe_aspect = m_hud_safe_aspect;
+	if (safe_aspect <= 0) {
+		if (m_aspect < 48.0f / 9.0f || m_aspect >= 64.0f / 9.0f) return m_ext;
+		safe_aspect = 16.0f / 9.0f;
+	}
+	const float width = SCREEN_W * std::max(safe_aspect, 4.0f / 3.0f) / (4.0f / 3.0f);
+	return std::min(m_ext, int(std::lround((width - SCREEN_W) / 2)));
 }
 
 float model1::hud_edge_offset(float left, float right) const
@@ -1521,7 +1541,7 @@ float model1::hud_view_offset(float x, float y, bool viewport) const
 {
 	if (hud_edge_pinning_active())
 		for (const auto &view : viewport ? m_video->edge_viewports : m_video->edge_views)
-			if (x == view.x && y == view.y) return float(view.edge * m_ext);
+			if (x == view.x && y == view.y) return float(view.edge * hud_edge_extent());
 	return 0;
 }
 

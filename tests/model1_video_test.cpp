@@ -568,6 +568,41 @@ struct model1_video_test
 		assert(!replay.gpu3d_target() && input_replay::ram_hash(replay) == hash);
 	}
 
+	static void triple_display_overlay_layout()
+	{
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		regions.replay_presentation = true;
+		model1 m(std::move(regions));
+		m.set_aspect(32.0f / 9);
+		assert(m.screen_edge_offset(32, 80) == -m.m_ext);
+		assert(m.screen_edge_offset(352, 448) == m.m_ext);
+		m.set_aspect(48.0f / 9);
+		const int center_ext = int(std::lround((model1::SCREEN_W * (16.0f / 9) / (4.0f / 3) -
+			model1::SCREEN_W) / 2));
+		for (bool wide : {false, true})
+			for (uint8_t phase : {0x10, 0x14}) {
+				m.m_wide_frame = wide;
+				m.write8(0x501138, phase);
+				assert(m.screen_edge_offset(32, 80) == -center_ext);
+				assert(m.screen_edge_offset(352, 448) == center_ext);
+			}
+		m.set_aspect(64.0f / 9);
+		assert(m.screen_edge_offset(32, 80) == -m.m_ext);
+		m.m_layer_cache[1].frame = 42;
+		assert(m.set_hud_safe_aspect(32.0f / 9));
+		const int stacked_ext = int(std::lround((model1::SCREEN_W * (32.0f / 9) / (4.0f / 3) -
+			model1::SCREEN_W) / 2));
+		assert(m.m_layer_cache[1].frame == ~0ull);
+		assert(m.screen_edge_offset(32, 80) == -stacked_ext);
+		m.m_wide_frame = true;
+		m.write8(0x501138, 0x14);
+		assert(m.hud_view_offset(405, 59, true) == stacked_ext);
+		assert(!m.set_hud_safe_aspect(32.0f / 9));
+		assert(m.set_hud_safe_aspect(0));
+		assert(m.screen_edge_offset(32, 80) == -m.m_ext);
+	}
+
 	static void replay_overlay_layout()
 	{
 		model1::regions regions{};
@@ -583,7 +618,7 @@ struct model1_video_test
 		};
 		bitmap_rgb32 overlay;
 		uint64_t key = 0, gen = 0;
-		for (float aspect : {4.0f / 3, 16.0f / 9, 21.0f / 9}) {
+		for (float aspect : {4.0f / 3, 16.0f / 9, 21.0f / 9, 32.0f / 9, 48.0f / 9, 64.0f / 9}) {
 			replay.set_aspect(aspect);
 			replay.m_wide_frame = true;
 			replay.write8(0x501138, 0x14);
@@ -7910,6 +7945,69 @@ struct model1_video_test
 		assert(colour(1) == 0xffffff);  // A negative starting shade uses the current pose.
 	}
 
+	static void vr_map_priority(const char *dir)
+	{
+		model1 m(load_regions(dir, game::id{"vr"}));
+		rec::hints map;
+		assert(map.read("assets/games/vr/vr_map.txt"));
+		rec::attach(m.cpu(), "vr");
+		assert(rec::build_native(m.program_rom(), map));
+		m.run_cpu = [](int cycles) { rec::run(cycles); };
+		m.set_aspect(48.0f / 9);
+		m.set_smooth(true);
+		m.reset();
+		auto play = game::make_auto_play(game::id{"vr"}, "", 12345, false);
+		assert(play);
+		int racing_frames = 0;
+		for (int frame = 1; frame <= 4500 && racing_frames < 180; frame++) {
+			const auto in = play->frame(frame, m);
+			for (size_t c = 0; c < in.analog.size(); c++)
+				if (in.analog[c] >= 0) assert(m.set_analog_input(c, uint8_t(in.analog[c])));
+			for (size_t p = 0; p < in.pressed.size(); p++) m.m_inputs[p] = uint8_t(~in.pressed[p]);
+			if (racing_frames >= 100 && racing_frames < 106) m.m_inputs[0] &= ~0x20;
+			m.set_drawing(frame >= 3100);
+			m.run_frame();
+			if (m.work_ram()[0x1138] == 0x14) racing_frames++;
+		}
+		assert(m.work_ram()[0x1138] == 0x14);
+		assert(m.render_smooth(double(m.frame_number()) - 0.5));
+		const auto callback = m.m_gameplay.object;
+		std::set<uint32_t> map_models;
+		m.m_gameplay.object = [&](uint32_t owner, uint32_t texture, uint32_t polygon, uint32_t size, const float *data) {
+			if (m.m_view->viewx == 149 + m.hud_edge_extent() && m.m_view->viewy == 12)
+				map_models.insert(polygon);
+			return callback(owner, texture, polygon, size, data);
+		};
+		for (bool replaying : {false, true}) {
+			map_models.clear();
+			m.m_replaying = replaying;
+			m.gpu3d_begin(m.m_bitmap);
+			m.tgp_render(m.m_bitmap, m.m_bitmap.cliprect(), model1::RENDER_BELOW_HUD);
+			size_t map_quads = 0;
+			bool map_with_world = false;
+			for (const auto &batch : m.m_rec_batches) {
+				bool foreground_seen = false;
+				bool world_seen = false, map_seen = false;
+				for (size_t i = batch.first; i < batch.first + batch.count; i++) {
+					const auto *quad = m.m_rec_quads[i];
+					foreground_seen |= quad->foreground;
+					world_seen |= !quad->foreground;
+					assert(!foreground_seen || quad->foreground);
+					if (map_models.count(quad->obj & 0x7fffff)) {
+						map_quads++;
+						map_seen = true;
+						assert(quad->foreground);
+					}
+				}
+				map_with_world |= map_seen && world_seen;
+			}
+			assert(!map_models.empty() && map_quads > 0 && map_with_world);
+			m.m_rec = false;
+		}
+		m.m_replaying = false;
+		puts("VR track map: HUD geometry sorted after world geometry");
+	}
+
 	static void foreground_order()
 	{
 		model1::regions regions;
@@ -8215,6 +8313,25 @@ struct model1_video_test
 		m.pin_hud_point(&a, offset);
 		m.pin_hud_point(&b, offset);
 		assert(a.fx - b.fx == 50 && offset == ext);
+		m.set_aspect(48.0f / 9);
+		const int center_ext = int(std::lround((model1::SCREEN_W * (16.0f / 9.0f) / (4.0f / 3.0f) -
+			model1::SCREEN_W) / 2));
+		assert(m.hud_edge_extent() == center_ext);
+		assert(m.hud_edge_offset(48, 100) == -center_ext);
+		assert(m.hud_edge_offset(400, 448) == center_ext);
+		assert(m.hud_view_offset(149, 12) == center_ext);
+		assert(m.hud_view_offset(-232, 134) == -center_ext);
+		assert(m.hud_view_offset(405, 59, true) == center_ext);
+		bitmap_rgb32 triple_display;
+		triple_display.allocate(model1::SCREEN_W + 2 * m.m_ext, model1::SCREEN_H);
+		triple_display.fill(KEY);
+		triple_display.pix(100, m.m_ext + 20) = 0x000000ff;
+		triple_display.pix(100, m.m_ext + 400) = 0x00ff0000;
+		m.pin_hud_tiles(triple_display, 1);
+		assert(triple_display.pix(100, m.m_ext - center_ext + 20) == 0x000000ff);
+		assert(triple_display.pix(100, m.m_ext + center_ext + 400) == 0x00ff0000);
+		assert(triple_display.pix(100, m.m_ext + 20) == KEY);
+		assert(triple_display.pix(100, m.m_ext + 400) == KEY);
 		m.m_ram_b[0x1138] = 0x10;
 		model1::point_t unchanged{ .x = -200 };
 		m.m_view->project_point_direct(&unchanged);
@@ -9157,6 +9274,16 @@ struct model1_video_test
 
 int main(int argc, char **argv)
 {
+	if (argc == 3 && std::string(argv[2]) == "--vr-map-priority") {
+		model1_video_test::vr_map_priority(argv[1]);
+		return 0;
+	}
+	if (argc == 2 && std::string(argv[1]) == "--triple-display-overlay") {
+		model1_video_test::triple_display_overlay_layout();
+		model1_video_test::replay_overlay_layout();
+		puts("Triple display: replay and Live Monitor overlay offsets passed");
+		return 0;
+	}
 	if (argc == 3 && std::string(argv[2]) == "--hud-transition") {
 		for (const char *scenario : {"", "intermediate"})
 			model1_video_test::race_grid_hud_transition(argv[1], scenario);

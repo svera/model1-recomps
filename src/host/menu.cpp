@@ -2,6 +2,7 @@
 #include <RmlUi/Core.h>
 #include "RmlUi_Platform_SDL.h"
 #include "RmlUi_Renderer_SDL.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -55,6 +56,32 @@ int first_selectable(const menu_page &p)
 	for (size_t i = 0; i < p.items.size(); i++)
 		if (!p.items[i].info) return int(i);
 	return 0;
+}
+
+struct menu_render_area
+{
+	int width, height, left, top;
+	int picture_left, picture_width;
+};
+
+bool get_menu_render_area(SDL_Renderer *renderer, float aspect, menu_render_area &area)
+{
+	int width = 0, height = 0;
+	if (!SDL_GetRenderOutputSize(renderer, &width, &height)) {
+		fprintf(stderr, "menu: render output size: %s\n", SDL_GetError());
+		return false;
+	}
+	area = { width, height, 0, 0, 0, width };
+	if (aspect <= 0 && height > 0) aspect = float(width) / height;
+	if (width > 0 && height > 0 && aspect >= 48.0f / 9.0f) {
+		area.height = std::min(height, int(std::lround(width / (48.0f / 9.0f))));
+		area.width = int(std::lround(area.height * 16.0f / 9.0f));
+		area.left = (width - area.width) / 2;
+		area.top = (height - area.height) / 2;
+		area.picture_width = std::min(width, int(std::lround(area.height * 48.0f / 9.0f)));
+		area.picture_left = (width - area.picture_width) / 2;
+	}
+	return true;
 }
 
 } // namespace
@@ -592,8 +619,10 @@ bool game_menu::handle_event(const SDL_Event &e)
 	}
 	case SDL_EVENT_MOUSE_MOTION: {
 		if (m_capture) return true;   // (typing into a row: the pointer doesn't move the selection off it)
+		menu_render_area area;
+		if (!get_menu_render_area(m->ren, m_picture_aspect, area)) return true;
 		const float d = SDL_GetWindowPixelDensity(m->win);
-		m->ctx->ProcessMouseMove(int(e.motion.x * d), int(e.motion.y * d), 0);
+		m->ctx->ProcessMouseMove(int(e.motion.x * d) - area.left, int(e.motion.y * d) - area.top, 0);
 		return true;
 	}
 	case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -618,44 +647,91 @@ void game_menu::render(const SDL_FRect *game_viewport)
 	if (m_toast_until && SDL_GetTicks() >= m_toast_until) toast("");
 	if (!m_open && m_fps.empty() && m_notice.empty() && !m_toast_until &&
 		!(m_replay_inputs_visible && m_replay_inputs_enabled)) return;
-	// the menu is laid out in window pixels, not the game's letterboxed picture
+	// The menu uses the window, except on triple displays where it is bound to the center panel.
 	int lw = 0, lh = 0;
 	SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
-	SDL_GetRenderLogicalPresentation(m->ren, &lw, &lh, &mode);
-	SDL_SetRenderLogicalPresentation(m->ren, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
-	int w = 0, h = 0;
-	SDL_GetCurrentRenderOutputSize(m->ren, &w, &h);
-	if (w <= 0 || h <= 0) {
-		SDL_SetRenderLogicalPresentation(m->ren, lw, lh, mode);
+	if (!SDL_GetRenderLogicalPresentation(m->ren, &lw, &lh, &mode)) {
+		fprintf(stderr, "menu: get logical presentation: %s\n", SDL_GetError());
 		return;
 	}
-	const SDL_FRect viewport = game_viewport ? *game_viewport : SDL_FRect{0, 0, float(w), float(h)};
-	if (!std::isfinite(viewport.x) || !std::isfinite(viewport.y) ||
-		!std::isfinite(viewport.w) || !std::isfinite(viewport.h) || viewport.w <= 0 || viewport.h <= 0) {
+	auto restore_presentation = [&] {
+		if (!SDL_SetRenderLogicalPresentation(m->ren, lw, lh, mode))
+			fprintf(stderr, "menu: restore logical presentation: %s\n", SDL_GetError());
+	};
+	if (!SDL_SetRenderLogicalPresentation(m->ren, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED)) {
+		fprintf(stderr, "menu: disable logical presentation: %s\n", SDL_GetError());
+		return;
+	}
+	menu_render_area area;
+	if (!get_menu_render_area(m->ren, m_picture_aspect, area)) {
+		restore_presentation();
+		return;
+	}
+	SDL_Rect previous_viewport;
+	const bool viewport_set = SDL_RenderViewportSet(m->ren);
+	if (!SDL_GetRenderViewport(m->ren, &previous_viewport)) {
+		fprintf(stderr, "menu: get viewport: %s\n", SDL_GetError());
+		restore_presentation();
+		return;
+	}
+	SDL_FRect requested_overlay_viewport{0, 0, float(area.width), float(area.height)};
+	if (game_viewport)
+		requested_overlay_viewport = SDL_FRect{
+			game_viewport->x - area.left, game_viewport->y - area.top, game_viewport->w, game_viewport->h
+		};
+	if (!std::isfinite(requested_overlay_viewport.x) || !std::isfinite(requested_overlay_viewport.y) ||
+		!std::isfinite(requested_overlay_viewport.w) || !std::isfinite(requested_overlay_viewport.h) ||
+		requested_overlay_viewport.w <= 0 || requested_overlay_viewport.h <= 0) {
 		fprintf(stderr, "menu: invalid game overlay viewport\n");
-		SDL_SetRenderLogicalPresentation(m->ren, lw, lh, mode);
+		restore_presentation();
 		return;
 	}
-	const float overlay_scale = viewport.h / h;
-	// Keep layout in window dp units, then scale only the overlay into the game picture.
-	if (m->overlay && (m->overlay_viewport.x != viewport.x || m->overlay_viewport.y != viewport.y ||
-		m->overlay_viewport.w != viewport.w || m->overlay_viewport.h != viewport.h || m->overlay_scale != overlay_scale)) {
+	SDL_FRect overlay_viewport{
+		std::max(0.0f, requested_overlay_viewport.x),
+		std::max(0.0f, requested_overlay_viewport.y),
+		0.0f,
+		0.0f
+	};
+	const float overlay_right = std::min(float(area.width), requested_overlay_viewport.x + requested_overlay_viewport.w);
+	const float overlay_bottom = std::min(float(area.height), requested_overlay_viewport.y + requested_overlay_viewport.h);
+	overlay_viewport.w = overlay_right - overlay_viewport.x;
+	overlay_viewport.h = overlay_bottom - overlay_viewport.y;
+	if (overlay_viewport.w <= 0 || overlay_viewport.h <= 0) {
+		fprintf(stderr, "menu: game overlay viewport outside menu bounds\n");
+		restore_presentation();
+		return;
+	}
+	const float overlay_scale = requested_overlay_viewport.h / float(area.height);
+	if (!std::isfinite(overlay_scale) || overlay_scale <= 0) {
+		fprintf(stderr, "menu: invalid game overlay scale\n");
+		restore_presentation();
+		return;
+	}
+	// Keep layout in menu dp units, then scale only the overlay into the game picture.
+	if (m->overlay && (m->overlay_viewport.x != overlay_viewport.x || m->overlay_viewport.y != overlay_viewport.y ||
+		m->overlay_viewport.w != overlay_viewport.w || m->overlay_viewport.h != overlay_viewport.h ||
+		m->overlay_scale != overlay_scale)) {
 		auto *overlay = m->overlay->GetElementById("game-overlay");
-		const auto px = [](float value) { return Rml::Property(value, Rml::Unit::PX); };
-		if (!overlay->SetProperty(Rml::PropertyId::Left, px(viewport.x)) ||
-			!overlay->SetProperty(Rml::PropertyId::Top, px(viewport.y)) ||
-			!overlay->SetProperty(Rml::PropertyId::Width, px(viewport.w / overlay_scale)) ||
-			!overlay->SetProperty(Rml::PropertyId::Height, px(viewport.h / overlay_scale)) ||
-			!overlay->SetProperty("transform", "scale(" + std::to_string(overlay_scale) + ")")) {
-			fprintf(stderr, "menu: could not position the game overlay\n");
-			SDL_SetRenderLogicalPresentation(m->ren, lw, lh, mode);
+		if (!overlay) {
+			fprintf(stderr, "menu: missing game overlay viewport element\n");
+			restore_presentation();
 			return;
 		}
-		m->overlay_viewport = viewport;
+		const auto px = [](float value) { return Rml::Property(value, Rml::Unit::PX); };
+		if (!overlay->SetProperty(Rml::PropertyId::Left, px(overlay_viewport.x)) ||
+			!overlay->SetProperty(Rml::PropertyId::Top, px(overlay_viewport.y)) ||
+			!overlay->SetProperty(Rml::PropertyId::Width, px(overlay_viewport.w / overlay_scale)) ||
+			!overlay->SetProperty(Rml::PropertyId::Height, px(overlay_viewport.h / overlay_scale)) ||
+			!overlay->SetProperty("transform", "scale(" + std::to_string(overlay_scale) + ")")) {
+			fprintf(stderr, "menu: could not position the game overlay\n");
+			restore_presentation();
+			return;
+		}
+		m->overlay_viewport = overlay_viewport;
 		m->overlay_scale = overlay_scale;
 	}
-	const Rml::Vector2i size(w, h);
-	const float dp_ratio = float(h) / 720.0f;
+	const Rml::Vector2i size(area.width, area.height);
+	const float dp_ratio = float(area.height) / 720.0f;
 	const bool resized = m->ctx->GetDimensions() != size || m->ctx->GetDensityIndependentPixelRatio() != dp_ratio;
 	m->ctx->SetDimensions(size);
 	m->ctx->SetDensityIndependentPixelRatio(dp_ratio);
@@ -664,7 +740,8 @@ void game_menu::render(const SDL_FRect *game_viewport)
 		if (auto *toast = m->overlay->GetElementById("toast")) {
 			auto *notice = m->overlay->GetElementById("notice");
 			const float bottom = notice && !m_notice.empty() && m_notice_style == notice_style::notification
-				? viewport.y + viewport.h / overlay_scale - notice->GetAbsoluteOffset().y + 8 * dp_ratio : 40 * dp_ratio;
+				? overlay_viewport.y + overlay_viewport.h / overlay_scale - notice->GetAbsoluteOffset().y + 8 * dp_ratio
+				: 40 * dp_ratio;
 			toast->SetProperty(Rml::PropertyId::Bottom, Rml::Property(bottom, Rml::Unit::PX));
 			m->ctx->Update();
 		}
@@ -672,13 +749,54 @@ void game_menu::render(const SDL_FRect *game_viewport)
 		if (auto *panel = m->doc->GetElementById("panel")) {
 			auto *notice = m->overlay ? m->overlay->GetElementById("notice") : nullptr;
 			const float notice_space = notice && m_notice_over_menu && !m_notice.empty()
-				? float(h) - (viewport.y + (notice->GetAbsoluteOffset().y - viewport.y) * overlay_scale) : 0;
+				? float(area.height) - (overlay_viewport.y +
+					(notice->GetAbsoluteOffset().y - overlay_viewport.y) * overlay_scale) : 0;
 			panel->SetProperty(Rml::PropertyId::Bottom, Rml::Property(notice_space + 20 * dp_ratio, Rml::Unit::PX));
 			m->ctx->Update();
 		}
 	if (m_open && resized) scroll_to_selected();
 	m->gfx->BeginOverlay();
+	if (m_open && area.picture_width > area.width) {
+		Uint8 r, g, b, a;
+		SDL_BlendMode blend;
+		if (!SDL_GetRenderDrawColor(m->ren, &r, &g, &b, &a) || !SDL_GetRenderDrawBlendMode(m->ren, &blend)) {
+			fprintf(stderr, "menu: get background draw state: %s\n", SDL_GetError());
+			if (!SDL_SetRenderViewport(m->ren, viewport_set ? &previous_viewport : nullptr))
+				fprintf(stderr, "menu: restore viewport: %s\n", SDL_GetError());
+			restore_presentation();
+			return;
+		}
+		const SDL_FRect left{float(area.picture_left), float(area.top),
+			float(area.left - area.picture_left), float(area.height)};
+		const SDL_FRect right{float(area.left + area.width), float(area.top),
+			float(area.picture_left + area.picture_width - area.left - area.width), float(area.height)};
+		// Continue the two endpoints of menu.rcss's shade gradient beyond the center display.
+		const bool drawn = SDL_SetRenderDrawBlendMode(m->ren, SDL_BLENDMODE_BLEND) &&
+			SDL_SetRenderDrawColor(m->ren, 0x04, 0x08, 0x18, 0xf2) && SDL_RenderFillRect(m->ren, &left) &&
+			SDL_SetRenderDrawColor(m->ren, 0x04, 0x08, 0x18, 0x50) && SDL_RenderFillRect(m->ren, &right);
+		if (!drawn) fprintf(stderr, "menu: draw background: %s\n", SDL_GetError());
+		const bool color_restored = SDL_SetRenderDrawColor(m->ren, r, g, b, a);
+		const bool blend_restored = SDL_SetRenderDrawBlendMode(m->ren, blend);
+		if (!color_restored || !blend_restored)
+			fprintf(stderr, "menu: restore background draw state: %s\n", SDL_GetError());
+		if (!drawn) {
+			if (!SDL_SetRenderViewport(m->ren, viewport_set ? &previous_viewport : nullptr))
+				fprintf(stderr, "menu: restore viewport: %s\n", SDL_GetError());
+			restore_presentation();
+			return;
+		}
+	}
+	const SDL_Rect viewport{area.left, area.top, area.width, area.height};
+	if (!SDL_SetRenderViewport(m->ren, &viewport)) {
+		fprintf(stderr, "menu: set viewport: %s\n", SDL_GetError());
+		if (!SDL_SetRenderViewport(m->ren, viewport_set ? &previous_viewport : nullptr))
+			fprintf(stderr, "menu: restore viewport: %s\n", SDL_GetError());
+		restore_presentation();
+		return;
+	}
 	m->ctx->Render();
 	m->gfx->EndFrame();
-	SDL_SetRenderLogicalPresentation(m->ren, lw, lh, mode);
+	if (!SDL_SetRenderViewport(m->ren, viewport_set ? &previous_viewport : nullptr))
+		fprintf(stderr, "menu: restore viewport: %s\n", SDL_GetError());
+	restore_presentation();
 }

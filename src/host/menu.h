@@ -55,6 +55,7 @@ public:
 	bool set_notice(const std::string &text, bool over_menu = false,
 		notice_style style = notice_style::banner);  // persistent status; empty hides it, false if its element is missing
 	bool set_replay_progress(double fraction, const std::string &speed, const std::string &elapsed, const std::string &duration);
+	void set_picture_aspect(float aspect) { m_picture_aspect = aspect; }
 	bool set_replay_inputs(float steering, float accelerator, float brake);
 	void clear_replay_inputs();
 	void toggle_replay_inputs();
@@ -83,6 +84,7 @@ public:
 private:
 	std::unique_ptr<impl> m;
 	bool m_open = false;
+	float m_picture_aspect = 0;
 	std::string m_fps;
 	std::string m_notice;
 	bool m_notice_over_menu = false;
