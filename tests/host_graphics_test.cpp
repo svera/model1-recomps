@@ -521,6 +521,43 @@ static void triple_display_geometry_checks()
 	assert(original3.x == 960 && original3.w == 1920);
 }
 
+static void replay_hud_state_checks(SDL_Window *window, SDL_Renderer *renderer)
+{
+	game_menu menu;
+	assert(menu.init(window, renderer, "assets"));
+	auto *ctx = Rml::GetContext("menu");
+	assert(ctx);
+	auto *overlay = ctx->GetDocument(1);
+	auto *notice = overlay->GetElementById("notice");
+	auto *inputs = overlay->GetElementById("replay-inputs");
+	assert(notice && inputs);
+	assert(menu.set_replay_progress(0.25, "1x", "0:15", "1:00"));
+	assert(menu.set_replay_inputs(0, 0.5f, 0));
+	ctx->Update();
+	assert(overlay->IsVisible() && notice->IsVisible() && inputs->IsVisible());
+	menu.toggle_replay_inputs();
+	assert(menu.set_replay_progress(0.5, "2x", "0:30", "1:00"));
+	ctx->Update();
+	assert(!overlay->IsVisible() && !notice->IsVisible() && !inputs->IsVisible());
+	assert(menu.set_notice("Paused", false, game_menu::notice_style::notification));
+	ctx->Update();
+	assert(overlay->IsVisible() && notice->IsVisible() && !inputs->IsVisible());
+	assert(menu.set_replay_progress(0.75, "4x", "0:45", "1:00"));
+	menu.set_fps("60 FPS");
+	ctx->Update();
+	assert(overlay->IsVisible() && !notice->IsVisible() && !inputs->IsVisible());
+	menu.toggle_replay_inputs();
+	ctx->Update();
+	assert(notice->IsVisible() && inputs->IsVisible());
+	assert(notice->GetElementById("replay-elapsed")->GetInnerRML() == "0:45");
+	menu.open({"Settings", "", {}});
+	ctx->Update();
+	assert(!notice->IsVisible() && !inputs->IsVisible());
+	menu.close();
+	ctx->Update();
+	assert(notice->IsVisible() && inputs->IsVisible());
+}
+
 static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
 {
 	game_menu menu;
@@ -598,10 +635,10 @@ static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
 	assert(overlay->IsVisible() && notice->IsVisible() && inputs->IsVisible());
 	menu.toggle_replay_inputs();
 	menu.render();
-	assert(overlay->IsVisible() && notice->IsVisible() && !inputs->IsVisible());
+	assert(!overlay->IsVisible() && !notice->IsVisible() && !inputs->IsVisible());
 	assert(menu.set_replay_inputs(-0.5f, 0.25f, 0.75f));
 	menu.render();
-	assert(!inputs->IsVisible() && notice->IsVisible());
+	assert(!inputs->IsVisible() && !notice->IsVisible());
 	menu.clear_replay_inputs();
 	assert(menu.set_replay_inputs(0.25f, 0.5f, 0));
 	menu.render();
@@ -749,6 +786,20 @@ static bool replay_wheel_artwork_check(SDL_Window *window, SDL_Renderer *rendere
 
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !std::strcmp(argv[1], "--replay-hud-state")) {
+		SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+		assert(SDL_Init(SDL_INIT_VIDEO));
+		auto *window = SDL_CreateWindow("Replay HUD state", 1280, 720, SDL_WINDOW_HIDDEN);
+		assert(window);
+		auto *renderer = SDL_CreateRenderer(window, "software");
+		assert(renderer);
+		replay_hud_state_checks(window, renderer);
+		SDL_DestroyRenderer(renderer);
+		SDL_DestroyWindow(window);
+		SDL_Quit();
+		puts("Replay HUD state: progress visibility and unrelated notices passed");
+		return 0;
+	}
 	if (argc == 2 && !std::strcmp(argv[1], "--triple-display-layout")) {
 		triple_display_geometry_checks();
 		assert(SDL_Init(SDL_INIT_VIDEO));
@@ -762,7 +813,7 @@ int main(int argc, char **argv)
 	}
 	const bool notice_test = argc == 2 && !std::strcmp(argv[1], "--replay-notice-test");
 	if (argc > 1 && !notice_test && (argc != 3 || std::strcmp(argv[1], "--replay-notice-pictures"))) {
-		fprintf(stderr, "usage: host_graphics_test [--replay-notice-test | --replay-notice-pictures output-directory]\n");
+		fprintf(stderr, "usage: host_graphics_test [--replay-hud-state | --replay-notice-test | --replay-notice-pictures output-directory]\n");
 		return 2;
 	}
 	SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");

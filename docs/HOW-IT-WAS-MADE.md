@@ -2634,7 +2634,13 @@ multiplayer replays. A/Cross pauses replay playback,
 while B/Circle has no dedicated replay action. Completed recordings are opened through the root menu's Watch replay
 action and begin at the first recorded scene. The menu action is available only
 when all local players have completed recordings; it keeps other players running
-in multiplayer. Opening settings holds replay playback without changing its
+in multiplayer. Completed recordings survive game-setting restarts and manual resets;
+only an unfinished recording is cleared after boot. The next race countdown replaces
+the completed recording. The nonvisual regression
+`build/bin/vr_local_host_test build/vr --replay-reset-retention` changes car color,
+boots again, manually resets, plays the retained recording, and checks replacement
+at the next countdown and cleanup of an unfinished recording.
+Opening settings holds replay playback without changing its
 play/pause state; closing settings restores that state without catching up elapsed
 menu time. During a solo race, the pause menu offers Resume race, Replay when
 the current recording is available, Settings, Restart race when supported, and

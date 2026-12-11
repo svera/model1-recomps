@@ -145,15 +145,16 @@ void game_menu::show_overlay()
 {
 	if (!m->overlay) return;
 	const bool visible_inputs = !m_open && m_replay_inputs_visible && m_replay_inputs_enabled;
+	const bool visible_notice = !m_notice.empty() && (!m_open || m_notice_over_menu) &&
+		(m_notice_style != notice_style::progress || m_replay_inputs_enabled);
 	if (Rml::Element *e = m->overlay->GetElementById("fps"))
 		e->SetProperty("visibility", m_open || m_fps.empty() ? "hidden" : "visible");
 	if (Rml::Element *e = m->overlay->GetElementById("toast"))
 		e->SetProperty("visibility", m_open ? "hidden" : "visible");
 	if (Rml::Element *e = m->overlay->GetElementById("notice"))
-		e->SetProperty("visibility", m_open && !m_notice_over_menu ? "hidden" : "visible");
+		e->SetProperty("visibility", visible_notice ? "visible" : "hidden");
 	if (Rml::Element *e = m->overlay->GetElementById("replay-inputs"))
 		e->SetProperty("visibility", visible_inputs ? "visible" : "hidden");
-	const bool visible_notice = !m_notice.empty() && (!m_open || m_notice_over_menu);
 	if ((m_open && !visible_notice) ||
 		(m_fps.empty() && !visible_notice && !m_toast_until && !visible_inputs))
 		m->overlay->Hide();
@@ -645,7 +646,9 @@ void game_menu::render(const SDL_FRect *game_viewport)
 	if (!m->ctx) return;   // (no menu: its files weren't found)
 	if (m_toast_wait > 0 && !m_open) { m_toast_until = SDL_GetTicks() + uint64_t(m_toast_wait * 1000); m_toast_wait = 0; show_overlay(); }
 	if (m_toast_until && SDL_GetTicks() >= m_toast_until) toast("");
-	if (!m_open && m_fps.empty() && m_notice.empty() && !m_toast_until &&
+	const bool visible_notice = !m_notice.empty() &&
+		(m_notice_style != notice_style::progress || m_replay_inputs_enabled);
+	if (!m_open && m_fps.empty() && !visible_notice && !m_toast_until &&
 		!(m_replay_inputs_visible && m_replay_inputs_enabled)) return;
 	// The menu uses the window, except on triple displays where it is bound to the center panel.
 	int lw = 0, lh = 0;

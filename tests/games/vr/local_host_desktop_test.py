@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
             timed_events="200:p,230:down,260:return,300:home,500:status,"
                          "600:down,800:status,900:down,1100:status,"
                          "1200:up,1400:up,1600:up,1800:status,1900:up,2100:status,"
-                         "2200:space,2400:status,2500:left,2650:status,2700:right,2750:status,"
+                         "2200:space,2400:status,2500:left,2600:space,2600:left,2650:status,2700:right,2750:status,"
                          "2800:escape,2900:return,3100:status,3200:close")
         audio_states = [(float(speed), int(eligible)) for speed, eligible in re.findall(
             r"two cabinets: audio paused=-?\d+ queued=-?\d+ speed=([0-9.]+) replay=(\d+)", output)]
