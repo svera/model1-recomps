@@ -42,6 +42,75 @@ struct model1_video_test
 		machine.m_list_replay_camera_rigs[0] = {game::replay_camera_rig{0x400d00, {}}};
 	}
 
+	static void replay_reset_retention(const char *dir)
+	{
+		model1 machine(load_regions(dir, game::vr::ID));
+		machine.set_drawing(false);
+		auto host = make_game_host();
+		bool pc_mode = true;
+		host_context context{.machine = machine, .pc_mode = pc_mode};
+		context.race_replay_enabled = true;
+		context.settings_changed = [] {};
+		host->start(context);
+		const auto boot = [&] {
+			for (int attempt = 0; attempt < 3; ++attempt) {
+				machine.reset();
+				machine.forget_camera();
+				for (int i = 0; i < 900 && !machine.past_boot(); ++i) machine.run_frame();
+				assert(machine.past_boot());
+				if (!host->booted()) return;
+			}
+			assert(false && "VR settings did not settle after boot");
+		};
+		boot();
+		auto &source = *host->replay();
+		machine.work_ram()[0x1138] = 0x12;
+		ready_replay_scene(machine);
+		source.begin_race_record_frame();
+		++machine.m_frame;
+		host->after_frame();
+		assert(source.race_recording(false) && source.race_recording(false)->frames.size() == 1);
+		machine.work_ram()[0x1138] = 0x1a;
+		source.begin_race_record_frame();
+		machine.m_logic[1].slots.emplace_back().polys.push_back(0x100ede);
+		++machine.m_frame;
+		host->after_frame();
+		const auto completed = source.race_recording(true);
+		assert(completed && completed->frames.size() == 1 && source.replay_available());
+
+		const int old_color = game::vr::machine_setting_value(machine, game::vr::machine_setting::car_color);
+		auto items = host->game_menu_items();
+		const auto color = std::find_if(items.begin(), items.end(),
+			[](const menu_item &item) { return item.label == "Car color"; });
+		assert(color != items.end() && old_color >= 0);
+		color->change(1);
+		assert(host->menu_closed() == game_host::restart::game);
+		boot();
+		assert(game::vr::machine_setting_value(machine, game::vr::machine_setting::car_color) == (old_color + 1) % 8);
+		assert(source.race_recording(true) == completed && source.replay_available());
+		boot();
+		assert(source.race_recording(true) == completed && source.replay_available());
+		auto regions = load_regions(dir, game::vr::ID);
+		regions.replay_presentation = true;
+		model1 viewer(std::move(regions));
+		viewer.set_drawing(false);
+		viewer.run_cpu = [](int) { assert(false && "scene replay must not run the CPU"); };
+		race_replay::race_player player(viewer, source.race_recording(true), race_replay::race_player::mode::scenes);
+		assert(player.start(0).empty() && player.step().empty());
+		assert(player.position() == 1);
+
+		machine.work_ram()[0x1138] = 0x12;
+		ready_replay_scene(machine);
+		source.begin_race_record_frame();
+		assert(!source.race_recording(true) && source.race_recording(false) != completed);
+		++machine.m_frame;
+		host->after_frame();
+		assert(source.race_recording(false));
+		boot();
+		assert(!source.race_recording(false) && !source.race_recording(true));
+		puts("VR replay retention: settings restart and manual reset preserve completed races; next race replaces them");
+	}
+
 	static void replay_filter_sync()
 	{
 		model1::regions live_regions;
@@ -3604,6 +3673,10 @@ static void rival_wheels_with_roms(const char *dir)
 
 int main(int argc, char **argv)
 {
+	if (argc == 3 && std::string(argv[2]) == "--replay-reset-retention") {
+		model1_video_test::replay_reset_retention(argv[1]);
+		return 0;
+	}
 	if (argc == 3 && std::string(argv[2]) == "--rival-wheels") {
 		rival_wheels_with_roms(argv[1]);
 		linked_replay_with_roms(argv[1], true, true);
@@ -3655,7 +3728,10 @@ int main(int argc, char **argv)
 	if (argc == 2 || ((argc == 3 || (argc == 4 && std::string(argv[3]) == "--camera-pictures")) &&
 		std::string(argv[2]) == "--native")) {
 		const bool native = argc >= 3;
-		if (!native) replay_input_images_with_roms(argv[1], nullptr);
+		if (!native) {
+			replay_input_images_with_roms(argv[1], nullptr);
+			model1_video_test::replay_reset_retention(argv[1]);
+		}
 		race_restart_with_roms(argv[1], native, argc == 4);
 		race_replay_with_roms(argv[1], native, argc == 4);
 		linked_replay_with_roms(argv[1], native);
@@ -3669,11 +3745,12 @@ int main(int argc, char **argv)
 			"       %s regions-directory --linked-replay-native\n"
 			"       %s regions-directory --scene-recording-native\n"
 			"       %s regions-directory --race-menu-policy\n"
+			"       %s regions-directory --replay-reset-retention\n"
 			"       %s regions-directory --rival-wheels\n"
 			"       %s regions-directory --game-over-rotation [picture-directory]\n"
 			"       %s regions-directory --replay-input-icons [picture-directory]\n"
 			"       %s regions-directory --profile-replay mode frames [scenario]\n",
-			argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+			argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
 		return 1;
 	}
 	for (auto size : {SDL_Point{800, 600}, SDL_Point{801, 601}})

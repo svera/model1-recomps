@@ -136,7 +136,8 @@ On Android, hold the on-screen stick down to look back.
 During a solo race, **P**, **Esc**, **Start** or **View / Select** opens the
 pause menu. Choose **Replay** when a recording is available to view the race at
 the current moment. After a race, choose **Watch replay** from the menu to play
-the completed recording from the beginning.
+the completed recording from the beginning. It stays available across game-setting
+changes and resets until the next race begins or you close the game.
 
 Choose **Quit race** during a race or its instant replay to return to attract
 mode. Local players stay joined; in a LAN race, this leaves the LAN session and
@@ -155,7 +156,7 @@ Replay audio includes sound effects and voices, but no music.
 | Pause / resume playback | Space / Enter | A (Cross) |
 | Previous / next frame while paused | Left / Right | D-pad Left / Right |
 | Restart from the beginning | Home | Y (Triangle) |
-| Show / hide replay HUD and input indicators | H | X (Square) |
+| Show / hide replay HUD, time bar and input indicators | H | X (Square) |
 | Exit completed / multiplayer replay | P | Start |
 | Switch game views / LIVE cameras | L | ZR (RT) |
 | Cycle views in the current group | C (your Camera key) | ZL (LT) |
