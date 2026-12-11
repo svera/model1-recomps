@@ -1788,6 +1788,23 @@ struct model1_video_test
 		m.next_batch();
 		m.gpu3d_end(bitmap);
 		assert(gpu.target_called && !gpu.called);
+		q.rt_shadow = false;
+		gpu.expected_flags = RT_WATER;
+		gpu.target_called = false;
+		m.gpu3d_begin(bitmap);
+		m.m_rt_triangles = {{{0, -6, 5}, {6, -6, 5}, {6, 6, 5}, 3, 0x123456}};
+		m.record_quads(m.m_view.get(), 1);
+		m.next_batch();
+		m.gpu3d_end(bitmap);
+		assert(gpu.target_called && !gpu.called);
+		q.rt_reflection = 0;
+		m.gpu3d_begin(bitmap);
+		m.m_rt_triangles = {{{0, -6, 5}, {6, -6, 5}, {6, 6, 5}, 3, 0x123456}};
+		m.record_quads(m.m_view.get(), 1);
+		assert(m.m_rec_rt_indices.back() == UINT32_MAX && m.m_rec_rt_receivers.empty());
+		q.rt_shadow = true;
+		q.rt_reflection = RT_WATER;
+		gpu.expected_flags = RT_WATER | RT_SHADOW;
 		m.set_raytrace_reflections_half(false);
 		gpu.expected_half = false;
 		gpu.target_called = false;
@@ -2490,6 +2507,7 @@ struct model1_video_test
 				0x28e, 0x28f, 0x2b2, 0x2b3, 0x361, 0x362}) {
 			m.m_tgp_ram[0] = pen;
 			assert(push(0x800000, 1) == 1 && m.m_rt_triangles.size() == 2);
+			assert(!m.m_quaddb[0].rt_shadow);
 			for (const auto &triangle : m.m_rt_triangles) assert(triangle.reflection_decal);
 			assert(m.m_quaddb[0].p[0]->z == 8);
 			assert(std::fabs(m.m_rt_triangles[0].a.z - 7.998f) < 1e-5f);
@@ -2508,9 +2526,11 @@ struct model1_video_test
 		m.set_raytrace_reflections(false);
 		m.m_tgp_ram[0] = 0x28e;
 		assert(push(0x800000, 0x400d00) == 1);
+		assert(m.m_quaddb[0].rt_shadow);
 		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
 		poly[7] = 1; poly[8] = 0;
 		assert(push(0x800000, 1) == 1);
+		assert(m.m_quaddb[0].rt_shadow);
 		assert(m.m_quaddb[0].rt_source != UINT32_MAX && m.m_rt_triangles.size() == 2);
 		poly[7] = 0; poly[8] = -1;
 		for (uint16_t pen : {0x28b, 0x290, 0x2b1, 0x2b4, 0x360, 0x363}) {

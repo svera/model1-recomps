@@ -76,7 +76,9 @@ the face from shadow casting. With reflections enabled, markings enter the BVH a
 reflection decals: their traced geometry is lifted by `0.002` model units toward the
 camera-facing normal so coplanar asphalt cannot hide their colour. Raster geometry
 and ordinary sort-depth bias are unchanged. CPU and GPU shadow rays ignore these
-decals. The ownership and normal checks avoid
+decals. They also remain excluded from shadow receiving when reflections are enabled:
+adding paint to the reflection BVH must not make nearby asphalt shadow the paint.
+The ownership and normal checks avoid
 treating car parts or vertical scenery as road markings.
 Independently of ray tracing, these markings receive a `0.05` model-unit sort-depth
 bias, scaled by the object transform. The pit-exit skids sit slightly above the road;
