@@ -525,6 +525,13 @@ bool in_course_selection(model1 &machine)
 		machine.work_ram()[0x1138] == 0x10 && machine.camera() == 0x502150;
 }
 
+bool in_course_wheel(model1 &machine)
+{
+	// The sub-screen byte of the select phase: 0 is the course wheel. An Extended set adds 1 (COURSE DIRECTION) and
+	// 3 (COURSE WEATHER) with the same select camera.
+	return in_course_selection(machine) && machine.read8(0x502295) == 0;
+}
+
 void camera_cycle::update(model1 &machine, bool pressed)
 {
 	const uint8_t phase = machine.work_ram()[0x1138];

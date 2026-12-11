@@ -81,7 +81,9 @@ public:
 	{
 		if (channel != 0) return game_host::analog_key_input(machine, channel, low, high, value);
 		const bool entering_initials = machine.work_ram()[0x1138] == 0x1e && machine.read32(0x5018fc) != 0;
-		const bool selecting_course = in_course_selection(machine);
+		// The course cursor is for the course wheel only. On the direction and weather screens of an Extended set the
+		// wheel goes to the game as it is, as in the arcade game.
+		const bool selecting_course = in_course_wheel(machine);
 		using screen = menu_steering::screen;
 		const auto frame = machine.frame_number();
 		const float seconds = steering_frame && *steering_frame == frame ? 0 : menu_steering::FRAME_SECONDS;
