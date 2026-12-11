@@ -69,6 +69,10 @@ world pass, avoiding a second shadow under each car; other moiré faces remain.
 model submitted by the game. White road paint is part of the track mesh,
 not a separate object: the three courses use palette entries `243`, `2b0` and `344`,
 with Beginner also using white-line variants `24e` and `24f`, and `23d` on its bridges.
+Beginner's yellow hatched road areas use `23e`.
+Yellow transverse checkpoint strips use `25d` on Beginner, `35b` on Medium,
+and `2ad` on Expert; Expert's orange checkpoint strips use `2ae`.
+All follow the same road-paint policy.
 Their skid marks are also track-mesh faces, using entries `28c`–`28f`, `2b2`–`2b3`
 and `361`–`362`. For static world faces using these entries and a predominantly
 upward-facing normal, the renderer keeps the normal rasterized colour and excludes
@@ -76,7 +80,23 @@ the face from shadow casting. With reflections enabled, markings enter the BVH a
 reflection decals: their traced geometry is lifted by `0.002` model units toward the
 camera-facing normal so coplanar asphalt cannot hide their colour. Raster geometry
 and ordinary sort-depth bias are unchanged. CPU and GPU shadow rays ignore these
-decals. The ownership and normal checks avoid
+decals. White lines and yellow/orange checkpoint strips receive shadows from cars
+and scenery, without casting shadows themselves. They remain in the BVH as
+non-casting decals even with reflections disabled so both CPU and GPU rendering
+can identify them as shadow receivers. Skid marks remain excluded from shadow
+receiving.
+The low-poly paint and road meshes are not exactly coplanar: Expert's white lines
+can intersect their supporting asphalt by almost `0.2` model units. A numerical
+normal offset alone cannot prevent that asphalt from falsely shadowing the paint.
+Upward-facing static track faces are tagged as shadow supports; paint receivers
+ignore support intersections within a `0.25` model-unit normal-distance tolerance,
+scaled by the object transform. This does not move the ray origin past nearby
+tyres or other casters: only supporting track faces get the tolerance, and elevated
+supports beyond it still cast shadows. CPU, Metal and SDL_GPU tracing apply the
+same rule, including local-light visibility; reflections and raster geometry are
+unchanged. `build/bin/model1_video_test --road-shadow-rom build/vr` checks real
+Expert paint/asphalt intersections without comparing rendered pixels.
+The ownership and normal checks avoid
 treating car parts or vertical scenery as road markings.
 Independently of ray tracing, these markings receive a `0.05` model-unit sort-depth
 bias, scaled by the object transform. The pit-exit skids sit slightly above the road;
@@ -96,10 +116,19 @@ The remapping also applies to off-screen BVH face colours. Its nonvisual regress
 
 The lettering on the animated start and checkpoint banners is likewise rasterized normally
 but excluded from ray tracing; the banner fabric and supports remain in the BVH.
+The podium scene mesh (`0x120004`) uses separate, slightly raised faces for its painted
+numbers (faces 0–48) and VIRTUA RACING billboard lettering (faces 1244–1417).
+These faces also remain normally rasterized but are excluded from the BVH for shadows
+and reflections, avoiding raised-letter shadows on their backing surfaces. The podium,
+billboard panel and supports, and surrounding scenery remain in the BVH.
+Its nonvisual geometry regression is `build/bin/model1_video_test --raytrace-podium-rom build/vr`.
 The start-line traffic lights (polygon `0x106ec4`) are likewise drawn normally but kept out of
 the BVH, so they cast no shadow.
-The screen-space GAME OVER model (`0x100ede`) is also excluded from the BVH, for both shadows
-and reflections. Both object exclusions are selected by VR's gameplay object callback through
+The screen-space GAME OVER model (`0x100ede`) and the flying GOAL lettering (`0x101777`)
+are also excluded from the BVH, for both shadows and reflections. GOAL remains normally
+rasterized throughout its handoff from the player's car record to the still world,
+but cannot cast a shadow onto the track or car. These object exclusions are selected
+by VR's gameplay object callback through
 the generic `object_effects::raytrace` flag, which defaults to enabled; the shared renderer
 does not identify these VR models. GAME OVER's foreground classification also keeps it out
 of the BVH independently of the callback. Traffic lights remain in reflections-only scenes, preserving
@@ -515,6 +544,8 @@ menu (RmlUi), saves, the first-launch file picker, and the parts that go beyond 
   Wake recovery also closes and reopens the default playback device, restoring volume and the
   menu's pause state. Both desktop hosts watch queued samples: two seconds without consumption
   while playing reopens a stalled device, and a failed open is retried every two seconds.
+  Routine clock-gap and resume notices are quiet by default; set `M1_AUDIO_DEBUG=1` to print them.
+  Playback stalls and device-reopen failures remain visible without the flag.
   `make test-host-audio` checks stalled playback, consumption, volume, pause and retry with SDL's
   dummy device. `M1_EVENTS_AT=80:stall` checks recovery in the single-cabinet host without an unstall event.
   macOS wake detection uses `mach_continuous_time`, which advances during sleep even when SDL's
@@ -2603,12 +2634,21 @@ multiplayer replays. A/Cross pauses replay playback,
 while B/Circle has no dedicated replay action. Completed recordings are opened through the root menu's Watch replay
 action and begin at the first recorded scene. The menu action is available only
 when all local players have completed recordings; it keeps other players running
-in multiplayer. Opening settings holds replay playback without changing its
+in multiplayer. Completed recordings survive game-setting restarts and manual resets;
+only an unfinished recording is cleared after boot. The next race countdown replaces
+the completed recording. The nonvisual regression
+`build/bin/vr_local_host_test build/vr --replay-reset-retention` changes car color,
+boots again, manually resets, plays the retained recording, and checks replacement
+at the next countdown and cleanup of an unfinished recording.
+Opening settings holds replay playback without changing its
 play/pause state; closing settings restores that state without catching up elapsed
 menu time. During a solo race, the pause menu offers Resume race, Replay when
-the current recording is available, Display, Sound, Controls and Quit. Entering
-replay replaces Replay with Back to replay; Resume race exits replay and restores
-the live race. Sound settings remain available. Free camera is available during replay and operates
+the current recording is available, Settings, Restart race when supported, and
+Quit race. Settings groups Display, Sound and Controls with a Back action; outside
+a race these remain top-level entries. During instant replay, the menu offers only Resume race
+and Back to replay; Resume race exits replay and restores the live race.
+Settings, Restart race and Quit race remain in the live-game menu,
+not the replay menu. Free camera is available during replay and operates
 on the replay viewer; Live Monitor remains hidden. Replay recording captures
 an effects-only stereo mix separately from live audio. Virtua Racing shares both
 MultiPCMs between music and effects: its ROM command descriptors identify track
@@ -2623,13 +2663,13 @@ in either direction at every speed, with SDL adjusting its speed and pitch
 from 0.25x to 4x. Rewind reverses recorded stereo sample frames while preserving
 the left and right channels; changing direction clears queued audio. Paused
 playback remains muted.
-Completed and multiplayer replay menus offer Back to replay, Exit replay, Display,
-Controls and Quit. Live Monitor remains hidden during replay, and race-disrupting choices remain
+Completed and multiplayer replay menus offer Back to replay, Exit replay and Quit.
+Live Monitor remains hidden during replay, and race-disrupting choices remain
 unavailable during a race.
 Opening the menu during an unpaused, non-LAN Virtua Racing attract sequence
 instead leaves the simulation running with game inputs suppressed and audio
-silenced until the menu closes. The running attract menu offers Close menu
-instead of Resume. This applies only when all local cabinets are in attract
+silenced until the menu closes. In this mode there is no dedicated close-menu
+item; dismiss controls close it. This applies only when all local cabinets are in attract
 mode when the menu opens; explicitly paused games stay paused.
 F8 and the controller Share button are not replay shortcuts.
 Page Up and Page Down have no dedicated replay action; timeline seeking, Home

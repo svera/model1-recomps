@@ -105,6 +105,9 @@ struct surface_effects
 	bool emissive_cluster = false;
 	float depth_bias = 0; // model units along the face normal; positive sorts toward the camera
 	bool reflection_decal = false; // reflected coplanar detail, not a shadow caster
+	bool receive_shadow = true;
+	bool shadow_support = false;
+	float shadow_support_bias = 0; // model-space tolerance for intersecting supporting surfaces
 	std::optional<std::array<float, 3>> reflection_normal; // model-space reflection shading normal
 };
 

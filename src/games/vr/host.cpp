@@ -573,7 +573,7 @@ public:
 
 	bool booted() override
 	{
-		clear_recording();
+		if (!recording_complete) clear_recording();
 		race_snapshot.reset();
 		race_gameplay.reset();
 		menu_wheel = {};

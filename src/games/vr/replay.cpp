@@ -175,6 +175,7 @@ public:
 	std::string set_direction(int direction, uint64_t now) override
 	{
 		if (!playback) return "replay has not started";
+		if (!is_paused && playback_clock.direction() == direction) return {};
 		viewer->sync_replay_render_settings(live);
 		auto error = race_replay::set_direction(*playback, playback_clock, is_paused, direction, now);
 		if (error.empty() && !playback->seeking() && playback->position() == 0) viewer->redraw();
@@ -188,11 +189,13 @@ public:
 		if (error.empty() && !playback->seeking()) viewer->redraw();
 		return error;
 	}
-	std::string step(uint64_t now) override
+	std::string step(int direction, uint64_t now) override
 	{
 		if (!playback) return "replay has not started";
 		viewer->sync_replay_render_settings(live);
-		return race_replay::step_forward(*playback, playback_clock, now);
+		return direction < 0
+			? race_replay::step_backward(*playback, *viewer, playback_clock, now)
+			: race_replay::step_forward(*playback, playback_clock, now);
 	}
 	std::string change_camera(camera_action action) override
 	{

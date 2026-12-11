@@ -231,12 +231,14 @@ void bvh::build_node(uint32_t index, uint32_t first, uint32_t count)
 	build_node(2 * index + 2, first + left_count, count - left_count);
 }
 
-bool bvh::occluded(glm::vec3 origin, glm::vec3 direction, uint32_t ignore_source, float max_distance) const
+bool bvh::occluded(glm::vec3 origin, glm::vec3 direction, uint32_t ignore_source, float max_distance,
+	float support_distance) const
 {
-	return occluded(origin, ray_direction(direction), ignore_source, max_distance);
+	return occluded(origin, ray_direction(direction), ignore_source, max_distance, support_distance);
 }
 
-bool bvh::occluded(glm::vec3 origin, const ray_direction &direction, uint32_t ignore_source, float max_distance) const
+bool bvh::occluded(glm::vec3 origin, const ray_direction &direction, uint32_t ignore_source, float max_distance,
+	float support_distance) const
 {
 	if (m_nodes.empty() || !finite(origin) || !direction.valid || !(max_distance > 0)) return false;
 
@@ -251,7 +253,8 @@ bool bvh::occluded(glm::vec3 origin, const ray_direction &direction, uint32_t ig
 				const triangle &t = m_triangles[m_order[i]];
 				float distance;
 				if (!t.reflection_decal && t.source != ignore_source &&
-					hit_triangle(origin, direction.value, t, &distance) && distance < max_distance) return true;
+					hit_triangle(origin, direction.value, t, &distance) && distance < max_distance &&
+					(!t.shadow_support || distance > support_distance)) return true;
 			}
 		} else if (count + 2 <= pending.size()) {
 			pending[count++] = n.left;
@@ -352,7 +355,8 @@ void bvh::append_gpu(std::vector<gpu3d_rt_node> &nodes, std::vector<gpu3d_rt_tri
 		triangles.push_back({{t.a.x, t.a.y, t.a.z}, {t.b.x, t.b.y, t.b.z},
 			{t.c.x, t.c.y, t.c.z}, t.source, (t.color & 0x00ffffffu) |
 				(t.single_sided ? RT_SINGLE_SIDED : 0u) |
-				(t.reflection_decal ? RT_REFLECTION_DECAL : 0u)});
+				(t.reflection_decal ? RT_REFLECTION_DECAL : 0u) |
+				(t.shadow_support ? RT_SHADOW_SUPPORT : 0u)});
 	}
 }
 
@@ -375,7 +379,8 @@ uint32_t reflection_color(uint32_t color, uint32_t reflected, uint32_t strength)
 }
 
 receiver::receiver(const std::array<glm::vec3, 4> &points, const std::array<glm::vec2, 4> &screen,
-	glm::vec3 light, uint32_t source, glm::vec3 reflection_normal) : m_light(light), m_source(source)
+	glm::vec3 light, uint32_t source, glm::vec3 reflection_normal, float shadow_support_bias)
+	: m_light(light), m_source(source), m_shadow_support_bias(shadow_support_bias)
 {
 	const float normal_length = glm::length(reflection_normal);
 	if (std::isfinite(normal_length) && normal_length > 1e-6f)
@@ -429,7 +434,8 @@ bool receiver::shadowed(const bvh &scene, float x, float y) const
 	glm::vec3 origin, normal;
 	if (!surface(x, y, origin, normal, true)) return false;
 	const float bias = std::max(0.002f, glm::length(origin) * 1e-4f);
-	return scene.occluded(origin + normal * bias, m_light, m_source);
+	return scene.occluded(origin + normal * bias, m_light, m_source, std::numeric_limits<float>::max(),
+		m_shadow_support_bias / glm::dot(normal, m_light.value));
 }
 
 std::optional<hit> receiver::reflected(const bvh &scene, float x, float y) const
@@ -458,7 +464,7 @@ float receiver::local_illumination(const bvh &scene, std::span<const local_light
 		if (!(distance > 1e-4f && distance < 16.0f)) continue;
 		const glm::vec3 direction = delta / distance;
 		const float cosine = glm::dot(normal, direction);
-		if (cosine <= 0 || scene.occluded(start, direction, m_source, distance)) continue;
+		if (cosine <= 0 || scene.occluded(start, direction, m_source, distance, m_shadow_support_bias / cosine)) continue;
 		const float falloff = 1.0f - distance / 16.0f;
 		intensity += light.intensity * 2.0f * cosine * falloff * falloff;
 	}
@@ -471,6 +477,7 @@ gpu3d_rt_receiver receiver::gpu_data(uint32_t batch, uint32_t flags, bool local_
 	data.source = m_source;
 	data.batch = batch;
 	data.flags = flags;
+	data.shadow_support_bias = m_shadow_support_bias;
 	data.reflection_normal[0] = m_reflection_normal.x;
 	data.reflection_normal[1] = m_reflection_normal.y;
 	data.reflection_normal[2] = m_reflection_normal.z;

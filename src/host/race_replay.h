@@ -54,12 +54,15 @@ public:
 
 	void change_speed(int delta, uint64_t now)
 	{
-		m_speed_index = std::clamp(m_speed_index + delta, 0, 4);
+		const int next = std::clamp(m_speed_index + delta, 0, 4);
+		if (next == m_speed_index) return;
+		m_speed_index = next;
 		reset(now);
 	}
 
 	void set_direction(int direction, uint64_t now)
 	{
+		if (direction == m_direction) return;
 		m_direction = direction;
 		reset(now);
 	}
@@ -85,6 +88,7 @@ public:
 	int direction() const { return m_direction; }
 	bool due() const { return m_pending >= 1; }
 	bool defer_picture() const { return m_pending >= 2; }
+	void queue_step() { m_pending = 1; }
 	void advance() { --m_pending; }
 	double fraction() const { return std::clamp(m_pending, 0.0, 1.0); }
 	double presentation_offset() const { return m_direction * std::clamp(m_pending, -1.0, 1.0); }
@@ -679,6 +683,7 @@ inline std::string toggle_pause(race_player &player, playback_clock &clock, bool
 			const auto error = player.seek(0);
 			if (!error.empty()) return error;
 			clock.set_direction(1, now);
+			clock.reset(now);
 		} else clock.resume_forward(now);
 	} else {
 		clock.hold(now);
@@ -691,6 +696,7 @@ inline std::string set_direction(race_player &player, playback_clock &clock, boo
 	int direction, uint64_t now)
 {
 	clock.set_direction(direction, now);
+	if (paused) clock.reset(now);
 	paused = direction < 0 ? player.target() == 0 : player.target() == player.length();
 	return {};
 }
@@ -700,6 +706,7 @@ inline std::string step_forward(race_player &player, playback_clock &clock, uint
 {
 	if (player.seeking() || player.target() >= player.length()) return {};
 	clock.set_direction(1, now);
+	clock.reset(now);
 	return player.seek(player.target() + 1);
 }
 
@@ -708,6 +715,7 @@ inline std::string restart(race_player &player, playback_clock &clock, bool &pau
 {
 	if (const auto error = player.seek(0); !error.empty()) return error;
 	clock.set_direction(1, now);
+	clock.reset(now);
 	paused = false;
 	return {};
 }
@@ -790,6 +798,16 @@ inline std::string rewind(race_player &player, model1 &machine, playback_clock &
 	}
 	if (!player.seeking() && player.position() == 0) paused = true;
 	return {};
+}
+
+inline std::string step_backward(race_player &player, model1 &machine, playback_clock &clock, uint64_t now)
+{
+	if (player.seeking() || !player.target()) return {};
+	clock.set_direction(-1, now);
+	clock.reset(now);
+	clock.queue_step();
+	bool paused = true;
+	return rewind(player, machine, clock, paused);
 }
 
 inline std::string forward(race_player &player, model1 &machine, playback_clock &clock)

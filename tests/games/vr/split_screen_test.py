@@ -313,9 +313,11 @@ with tempfile.TemporaryDirectory(prefix="vr-split-screen-") as directory:
 
     run(["--aspect", "32:9"], "40:close")
     assert picture_shape() == 5
+    run(["--aspect", "48:9"], "40:close")
+    assert picture_shape() == 6
     wide_reload = run([], "10:t,80:status,100:close")
     assert "player 2 joined, two cabinets running" in wide_reload
-    assert picture_shape() == picture_shape(2) == 5
+    assert picture_shape() == picture_shape(2) == 6
 
     shape_menu = "10:escape,12:down,14:return,16:down,18:down,20:down"
     run(["--aspect", "21:9"], shape_menu + ",22:right,24:escape,26:escape,40:close")

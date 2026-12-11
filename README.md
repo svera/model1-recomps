@@ -23,7 +23,10 @@ Based on Mr. Finster's [Virtua Fighter recomp](https://github.com/mr-finster/vf1
 
 Every game includes:
 
-- Sharper graphics, with widescreen and ultrawide views (up to 32:9) that don't stretch the HUD.
+- Sharper graphics, with widescreen and ultrawide views (up to 48:9) that don't stretch the HUD.
+  At 48:9, Virtua Racing's edge HUD, spinning SEGA logo, and app menus stay within the center 16:9 display.
+  Menus also stay there when the picture is letterboxed in a taller window.
+  With three players and Live Monitor above, the monitor occupies the center display's upper area.
 - **Display:** adjust screen shape, frame rate, fullscreen, graphics quality and screen filters.
 - **Screen filter and colours:** CRT colours, brightness and gamma where supported.
 - **Quality:** choose detailed models and full draw distance, or the original arcade appearance.
@@ -133,7 +136,15 @@ On Android, hold the on-screen stick down to look back.
 During a solo race, **P**, **Esc**, **Start** or **View / Select** opens the
 pause menu. Choose **Replay** when a recording is available to view the race at
 the current moment. After a race, choose **Watch replay** from the menu to play
-the completed recording from the beginning.
+the completed recording from the beginning. It stays available across game-setting
+changes and resets until the next race begins or you close the game.
+
+Choose **Quit race** during a race or its instant replay to return to attract
+mode. Local players stay joined; in a LAN race, this leaves the LAN session and
+returns your game to solo attract mode.
+
+Choose **Restart race** during a solo race or its instant replay to restart
+from the countdown. This is also available through the on-screen Android menu.
 
 Solo replay keeps the race paused; multiplayer replay does not pause other players.
 Replay audio includes sound effects and voices, but no music.
@@ -143,13 +154,15 @@ Replay audio includes sound effects and voices, but no music.
 | Play backward / forward | Left / Right | D-pad Left / Right |
 | Speed (0.25x to 4x) | Down / Up | L / R (LB / RB) |
 | Pause / resume playback | Space / Enter | A (Cross) |
-| Next frame while paused | Right | D-pad Right |
+| Previous / next frame while paused | Left / Right | D-pad Left / Right |
 | Restart from the beginning | Home | Y (Triangle) |
-| Show / hide replay HUD and input indicators | H | X (Square) |
+| Show / hide replay HUD, time bar and input indicators | H | X (Square) |
 | Exit completed / multiplayer replay | P | Start |
 | Switch game views / LIVE cameras | L | ZR (RT) |
 | Cycle views in the current group | C (your Camera key) | ZL (LT) |
 | Follow previous / next car | [ / ] | D-pad Up / Down |
+
+Resume playback before choosing a direction for continuous playback.
 
 LIVE cameras include helicopter and trackside views. To use cockpit views for
 other cars, set **Display > Quality > Rival cars** to **Player**. If a car is
