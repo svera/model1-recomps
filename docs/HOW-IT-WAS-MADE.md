@@ -184,8 +184,8 @@ Rebuilding the BVH and tracing at render resolution can be expensive. It only se
 geometry submitted in the same viewport batch: objects
 the game never submits, direct screen-space geometry, and other batches cannot cast
 or receive these shadows. Its hard edges and self-shadowing artifacts are experimental.
-Other original stippled shadows remain. AO, soft shadows and Wing War support are
-not implemented. With the option off, the normal renderer is unchanged.
+Other original stippled shadows remain. AO and soft shadows are not implemented.
+With the option off, the normal renderer is unchanged.
 
 The ROM-free BVH and raster checks are `build/bin/model1_video_test --raytrace-bvh`
 and `M1_RT_SHADOWS=1 build/bin/model1_video_test --raytrace-render` after
@@ -288,6 +288,12 @@ of 9.991/12.449 and 10.025/12.835 ms before this change, versus 8.242/10.140
 and 8.138/10.361 ms after. These short runs include CPU work and exclude desktop
 presentation; the result is scene- and hardware-dependent.
 
+The alternate Metal shader also checks the shadow ray's box slabs together and
+visits nearer BVH children first. In a 6x Wing War attract-mode readback sample
+on an Apple M5 Max, with both effects at Half, mean GPU time fell from about
+45 ms to 38 ms. This short sample excludes desktop presentation; the scene can
+still be slow at this scale.
+
 In the desktop game, **Display > Quality > Ray-traced shadows** and **Ray-traced
 reflections** independently select Off, Half or Full. Both are needed for tunnel
 lighting. Settings are saved and shared between local cabinets. They use the GPU
@@ -335,6 +341,54 @@ MoltenVK with the Khronos validation layer and synchronization validation enable
 a 2x racing frame was manually inspected. This does not validate native Vulkan
 drivers or Vulkan's direct-texture path. Direct3D shaders were compiled but not
 run here; appearance and performance are not established for every scene or platform.
+
+## Wing War ray tracing
+
+Wing War uses the same viewport-batch ray tracer, with separate Off, Half and Full
+settings for shadows and reflections. Both default to Off. Its gameplay object
+callback excludes the background skies, including the credits' large sky mesh
+(`483e5`), and the attract-mode 3D title logo from ray tracing
+and suppresses aircraft shadow models in the traced world pass only when shadows
+are enabled; reflections alone retain the original shadows. Mode and aircraft
+selection, the stage-intro bracket/versus screen and their camera transitions
+retain the original lighting, bypassing RT
+without changing the player's shadow or reflection settings. Water receivers are
+identified by their scenery model, palette entry and upward-facing normal. The
+canyon river and desert lakes (both distant and detailed scenery), forest lake
+and countryside stream (including its distant strip model), city-park lakes and
+harbor/coast water use the shared
+water reflection material. The desert tunnel's stepped pools use a separate
+dark-blue material, restricted to its five pool models (two in desert scenery,
+three continuing in the high scenery bank) and upward-facing surfaces.
+Harbor water is recognised between y = -2 and its
+gently sloped shorelines at about y = -1, including the separate palette entry
+used under bridges; roofs sharing the water palette entry sit higher and are
+excluded. In widescreen, the artificially extended ground
+remains a receiver but is excluded from the BVH: its huge coplanar triangles
+otherwise produce spurious water shadows and reflections. City, harbor and industrial ground plates at y = 0 or y = 0.15, plus raised road
+paint, are non-casting decals, so overlapping ground layers cannot produce broad
+false shadows. The desert's overlapping base terrain, flat
+ground tiles and raised road paint use the same policy; rocks, trees, cliffs,
+buildings and other elevated geometry still
+cast shadows. Desert water faces are receiver-only: they remain visible, reflect
+scenery and receive shadows, but are omitted from the BVH so overlapping water
+layers cannot cast false shadows or reflect one another's dark undersides.
+The coarse flat river backdrop intersects the detailed water and is likewise
+receiver-only, preventing its underside from forming a dark band in reflections.
+The continue screen's translucent searchlight beams are omitted from the BVH, so
+they neither cast shadows nor appear as solid reflection hits.
+The game-over hangar paints its diagonal light strips 1–3 cm above the floor;
+these are decals too, so they no longer cast striped shadows across the floor
+and the GAME OVER lettering.
+Coplanar window strips and glazed facade artwork are also reflection decals when
+reflections are enabled: only their traced geometry is lifted, so window and wall
+hits no longer alternate colours. The waterfront building at ROM polygon `0x11b9cf`
+also uses pens `0x22c` and `0x22f` for this artwork; those pens are restricted to
+that model. Structural walls and roofs
+remain shadow casters, and the original raster geometry is unchanged.
+The renderer still only traces geometry in the
+same viewport batch, and reflections and hard shadows are experimental; CPU
+rendering can be very slow.
 
 ## Virtua Racing ray-traced reflections
 
@@ -2005,6 +2059,20 @@ frame for its first second, and every list of it was drawn unblended, at 30 pict
 units or more. Static scenery, including renderer-only Full-distance copies, follows one camera motion;
 extra copies keep their current anchor-relative offsets instead of blending unrelated anchors.
 The arcade simulation, original display-list bytes, and 30 FPS default are unchanged.
+
+The animated `YOU LOST` and `YOU WON` messages use scratch matrices outside the moving-record
+range, but their glyphs move in view space, not with the scenery. Their eight distinct glyph
+models use the existing foreground-overlay metadata, like VR's rotating `GAME OVER`. Each letter
+blends from its own older on-screen pose, including the two occurrences of `O`, without inheriting
+flight-camera movement. Newly appearing letters retain their current pose until a matching older
+letter exists; the arcade animation and timing remain unchanged.
+
+The forest waterfall's falling sheets swap ROM models every game frame. They're drawn through the shared
+routine at `0x279a`, called from `0x38314`, with R24 holding a moving-object record. Without a known
+writer, they had no owner: the new model couldn't pair with the old one, so they were drawn at the
+newer camera's pose while the scenery followed the interpolated camera, and they wobbled against the
+cliff. That writer and caller are registered as a non-camera-follow record writer. Each sheet now
+pairs by its record and blends in world space with the scenery.
 
 `make test-wingwar-interpolation` runs 3,200 attract frames with Arcade and Full distance,
 checking recovered camera poses against completed matrices, stable moving-record pairing,

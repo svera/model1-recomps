@@ -176,6 +176,19 @@ bool rt_box(float3 origin, float3 direction, float3 inverse, const device rt_nod
 	return far_t > 1e-4f;
 }
 
+bool rt_shadow_box(float3 origin, float3 inverse, bool3 parallel, const device rt_node &n, float far_t, thread float &near_t)
+{
+	const float3 lo = float3(n.minimum), hi = float3(n.maximum);
+	if (any(parallel & ((origin < lo) | (origin > hi)))) return false;
+	const float3 a = (lo - origin) * inverse, b = (hi - origin) * inverse;
+	// Parallel axes inside the slab impose no distance limit.
+	const float3 lower = select(min(a, b), float3(-3.402823466e+38f), parallel);
+	const float3 upper = select(max(a, b), float3(3.402823466e+38f), parallel);
+	near_t = max(0.0f, max(lower.x, max(lower.y, lower.z)));
+	far_t = min(far_t, min(upper.x, min(upper.y, upper.z)));
+	return near_t <= far_t && far_t > 1e-4f;
+}
+
 float rt_hit(float3 origin, float3 direction, const device rt_triangle &t)
 {
 	const float3 edge1 = float3(t.b) - float3(t.a), edge2 = float3(t.c) - float3(t.a);
@@ -197,13 +210,14 @@ bool rt_occluded(float3 origin, float3 direction, float max_distance, float supp
 	const device rt_node *nodes, const device rt_triangle *triangles)
 {
 	if (!batch.node_count || !all(isfinite(origin))) return false;
-	const float3 inverse = precise::divide(float3(1.0f), direction);
+	const bool3 parallel = abs(direction) < 1e-8f;
+	const float3 inverse = select(precise::divide(float3(1.0f), direction), float3(0), parallel);
 	uint pending[64], count = 1;
+	float root_near;
+	if (!rt_shadow_box(origin, inverse, parallel, nodes[batch.node_base], max_distance, root_near)) return false;
 	pending[0] = 0;
 	while (count) {
 		const device rt_node &n = nodes[batch.node_base + pending[--count]];
-		float near_t;
-		if (!rt_box(origin, direction, inverse, n, max_distance, near_t)) continue;
 		if (n.count) {
 			for (uint i = 0; i < n.count; i++) {
 				const device rt_triangle &t = triangles[batch.triangle_base + n.first + i];
@@ -214,8 +228,17 @@ bool rt_occluded(float3 origin, float3 direction, float max_distance, float supp
 				}
 			}
 		} else if (count + 2 <= 64) {
-			pending[count++] = n.left;
-			pending[count++] = n.right;
+			float left_near, right_near;
+			const bool left_hit = rt_shadow_box(origin, inverse, parallel, nodes[batch.node_base + n.left], max_distance, left_near);
+			const bool right_hit = rt_shadow_box(origin, inverse, parallel, nodes[batch.node_base + n.right], max_distance, right_near);
+			if (left_hit && right_hit) {
+				// Visit the nearer child first so an occluder can end the search early.
+				const bool left_first = left_near < right_near;
+				pending[count++] = left_first ? n.right : n.left;
+				pending[count++] = left_first ? n.left : n.right;
+			} else if (left_hit || right_hit) {
+				pending[count++] = left_hit ? n.left : n.right;
+			}
 		}
 	}
 	return false;

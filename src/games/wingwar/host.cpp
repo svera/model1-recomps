@@ -1,4 +1,5 @@
 #include "../../host/game_host.h"
+#include "../../host/raytrace_quality.h"
 #include "controls.h"
 #include "gameplay.h"
 #include "link.h"
@@ -107,6 +108,22 @@ public:
 
 	void load_settings(const settings_map &settings) override
 	{
+		const auto read_enabled = [&](const char *key, std::optional<bool> &value) {
+			if (const auto it = settings.find(key); it != settings.end()) {
+				if (it->second == "on" || it->second == "off") value = it->second == "on";
+				else fprintf(stderr, "Wing War: invalid %s '%s'; expected on or off\n", key, it->second.c_str());
+			}
+		};
+		const auto read_resolution = [&](const char *key, bool &half) {
+			if (const auto it = settings.find(key); it != settings.end()) {
+				if (it->second == "half" || it->second == "full") half = it->second == "half";
+				else fprintf(stderr, "Wing War: invalid %s '%s'; expected half or full\n", key, it->second.c_str());
+			}
+		};
+		read_enabled("raytrace_shadows", rt_shadows);
+		read_enabled("raytrace_reflections", rt_reflections);
+		read_resolution("shadow_resolution", shadows_half);
+		read_resolution("reflection_resolution", reflections_half);
 		if (const auto it = settings.find("arcade_coins"); it != settings.end()) {
 			int64_t value;
 			const auto &text = it->second;
@@ -126,13 +143,27 @@ public:
 		if (ctx) {
 			set_extended_draw_distance(ctx->machine, extended);
 			set_lod(ctx->machine, lod);
+			apply_raytrace(ctx->machine);
 		}
+	}
+
+	settings_map shared_display_settings() const override
+	{
+		return {{"draw_distance", extended ? "extended" : "arcade"}, {"lod", lod ? "on" : "off"},
+			{"raytrace_shadows", rt_shadows.value_or(false) ? "on" : "off"},
+			{"shadow_resolution", shadows_half ? "half" : "full"},
+			{"raytrace_reflections", rt_reflections.value_or(false) ? "on" : "off"},
+			{"reflection_resolution", reflections_half ? "half" : "full"}};
 	}
 
 	void save_settings(FILE *f) const override
 	{
 		fprintf(f, "draw_distance = %s\n", extended ? "extended" : "arcade");
 		fprintf(f, "lod = %s\n", lod ? "on" : "off");
+		fprintf(f, "raytrace_shadows = %s\n", rt_shadows.value_or(false) ? "on" : "off");
+		fprintf(f, "shadow_resolution = %s\n", shadows_half ? "half" : "full");
+		fprintf(f, "raytrace_reflections = %s\n", rt_reflections.value_or(false) ? "on" : "off");
+		fprintf(f, "reflection_resolution = %s\n", reflections_half ? "half" : "full");
 		if (arcade_coin >= 0) fprintf(f, "arcade_coins = %012llx\n", (long long)arcade_coin);
 	}
 
@@ -145,6 +176,9 @@ public:
 		if (context.replay) lod = false;
 		set_extended_draw_distance(context.machine, extended);
 		set_lod(context.machine, lod);
+		if (!rt_shadows) rt_shadows = context.machine.rt_shadows_enabled();
+		if (!rt_reflections) rt_reflections = context.machine.rt_reflections_enabled();
+		apply_raytrace(context.machine);
 	}
 
 	bool has_play_style() const override { return true; }
@@ -214,6 +248,20 @@ public:
 			[this](int) {
 				lod = !lod;
 				set_lod(ctx->machine, lod);
+				ctx->settings_changed();
+			} },
+			{ "Ray-traced shadows", "Experimental hard shadows. Half traces fewer rays with less detail. Uses the GPU when supported; the CPU fallback can be very slow.",
+			[this] { return raytrace_quality(rt_shadows, shadows_half); },
+			[this](int d) {
+				change_raytrace_quality(rt_shadows, shadows_half, d);
+				apply_raytrace(ctx->machine);
+				ctx->settings_changed();
+			} },
+			{ "Ray-traced reflections", "Experimental water reflections. Half traces fewer rays with less detail. Uses the GPU when supported; the CPU fallback can be very slow.",
+			[this] { return raytrace_quality(rt_reflections, reflections_half); },
+			[this](int d) {
+				change_raytrace_quality(rt_reflections, reflections_half, d);
+				apply_raytrace(ctx->machine);
 				ctx->settings_changed();
 			} } };
 	}
@@ -297,6 +345,14 @@ public:
 	}
 
 private:
+	void apply_raytrace(model1 &machine) const
+	{
+		machine.set_raytrace_shadows_half(shadows_half);
+		machine.set_raytrace_reflections_half(reflections_half);
+		if (rt_shadows) machine.set_raytrace_shadows(*rt_shadows);
+		if (rt_reflections) machine.set_raytrace_reflections(*rt_reflections);
+	}
+
 	bool apply_coin_setting()
 	{
 		const auto now = coin_setting(ctx->machine);
@@ -369,6 +425,8 @@ private:
 	host_context *ctx = nullptr;
 	bool lod = false;
 	bool extended = true;
+	std::optional<bool> rt_shadows, rt_reflections;
+	bool shadows_half = false, reflections_half = false;
 	std::array<int, 7> choices{};
 	bool assignments_changed = false;
 	int64_t arcade_coin = -1;

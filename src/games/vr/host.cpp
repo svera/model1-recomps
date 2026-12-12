@@ -1,6 +1,7 @@
 // Virtua Racing in the desktop host (src/host/game_host.h): its set and controls; the rest is the
 // shared host's.
 #include "../../host/game_host.h"
+#include "../../host/raytrace_quality.h"
 #include "../../host/race_replay.h"
 #include "controls.h"
 #include "gameplay.h"

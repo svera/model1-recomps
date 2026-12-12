@@ -36,6 +36,44 @@ int main(int argc, char **argv)
 	host_context context{machine, "", "", pc_mode, [&] { settings_calls++; }, {}, {},
 		[&] { service_calls++; }};
 	host->start(context);
+	{
+		auto quality = host->display_quality_menu_items();
+		auto find = [&](const char *name) -> menu_item & {
+			for (auto &item : quality) if (item.label == name) return item;
+			std::abort();
+		};
+		auto &shadows = find("Ray-traced shadows");
+		auto &reflections = find("Ray-traced reflections");
+		assert(shadows.value() == "Off" && reflections.value() == "Off");
+		shadows.change(1);
+		assert(shadows.value() == "Half" && machine.rt_shadows_enabled() && machine.rt_shadows_half());
+		reflections.change(-1);
+		assert(reflections.value() == "Full" && machine.rt_reflections_enabled() && !machine.rt_reflections_half());
+		const auto shared = host->shared_display_settings();
+		model1::regions other_regions;
+		other_regions.title = game::wingwar::ID;
+		model1 other(std::move(other_regions));
+		auto other_host = make_game_host();
+		other_host->load_settings(shared);
+		host_context other_context{other, "", "", pc_mode, [] {}, {}, {}, [] {}};
+		other_host->start(other_context);
+		assert(other.rt_shadows_enabled() && other.rt_shadows_half());
+		assert(other.rt_reflections_enabled() && !other.rt_reflections_half());
+		FILE *saved = tmpfile();
+		assert(saved);
+		host->save_settings(saved);
+		rewind(saved);
+		char text[1024] = {};
+		const auto count = fread(text, 1, sizeof(text) - 1, saved);
+		assert(count > 0 && !ferror(saved));
+		fclose(saved);
+		assert(strstr(text, "raytrace_shadows = on\n") && strstr(text, "shadow_resolution = half\n"));
+		assert(strstr(text, "raytrace_reflections = on\n") && strstr(text, "reflection_resolution = full\n"));
+		shadows.change(-1);
+		reflections.change(1);
+		assert(!machine.rt_shadows_enabled() && !machine.rt_reflections_enabled());
+		settings_calls = 0;
+	}
 	host->begin_local_boot();
 	machine.write8(0x40f004, 0);
 	machine.write8(0x40f006, 2);
