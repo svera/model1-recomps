@@ -565,7 +565,11 @@ hotkey read_inputs(model1 &m, SDL_Gamepad *pads[2], pad_state ps[2], const playe
 			if (btn(SDL_GAMEPAD_BUTTON_DPAD_DOWN) || (prof.pad_stick_vertical && ly > dead)) press(C_DOWN);
 			if (btn(SDL_GAMEPAD_BUTTON_DPAD_LEFT) || lx < -dead) press(C_LEFT);
 			if (btn(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || lx > dead) press(C_RIGHT);
-			prof.right_stick_input(in, p, SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTY));
+			bool right_stick_y_bound = false;
+			for (const game::host_axis axis : ctl[p].analog_axis)
+				right_stick_y_bound |= axis == game::host_axis::right_y;
+			if (!right_stick_y_bound)
+				prof.right_stick_input(in, p, SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTY));
 			if (back) {
 				// View held: hotkeys on Start, LB, RB and R3, not moves
 				const bool pstart = btn(SDL_GAMEPAD_BUTTON_START);
@@ -655,7 +659,11 @@ hotkey read_inputs(model1 &m, SDL_Gamepad *pads[2], pad_state ps[2], const playe
 			uint8_t value = m.free_cam() || axis == game::host_axis::none || !pad
 				? neutral
 				: player_controls::analog_value(player_controls::axis_value(pad, axis),
-												profile.analog_kinds[channel], neutral);
+												profile.analog_kinds[channel], neutral,
+												axis == game::host_axis::left_x ||
+												axis == game::host_axis::left_y ||
+												axis == game::host_axis::right_x ||
+												axis == game::host_axis::right_y);
 			if (!m.free_cam()) {
 				for (const auto &k : prof.analog_keys) {
 					if (k.channel != int(channel)) continue;
