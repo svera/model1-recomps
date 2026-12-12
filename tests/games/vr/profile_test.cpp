@@ -22,6 +22,10 @@ static void pedal_mapping()
 			assert(calibrated > previous);
 			previous = calibrated;
 		}
+		assert(player_controls::analog_value(-16000, game::analog_kind::pedal, neutral, true) ==
+			player_controls::analog_value(16000, game::analog_kind::pedal, neutral, true));
+		assert(player_controls::analog_value(-32768, game::analog_kind::pedal, neutral) ==
+			player_controls::analog_value(0, game::analog_kind::pedal, neutral));
 		assert(io.analog_port(channel, player_controls::analog_value(0, game::analog_kind::pedal, neutral)) == 0x38);
 		assert(io.analog_port(channel, player_controls::analog_value(32767, game::analog_kind::pedal, neutral)) ==
 			(channel == 1 ? 0xc0 : 0xa0));
