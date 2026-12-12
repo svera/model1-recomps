@@ -311,9 +311,10 @@ gameplay_callbacks create_gameplay(model1 &machine)
 			polygon == 0x4d936 || polygon == 0x4d9b5);
 		const bool sky_model = texture == 0x5b471 && polygon == 0xa7 && size == 10 &&
 			data == machine.polygon_data(true);
+		const bool credits_sky = rom && texture == 0x4335b && polygon == 0x483e5 && size == 10;
 		const bool title_logo = rom && ((texture == 0x43364 && polygon == 0x48450 && size == 650) ||
 			(texture == 0x43461 && polygon == 0x49dbb && size == 136));
-		if (sky_model || title_logo) effect.raytrace = false;
+		if (sky_model || credits_sky || title_logo) effect.raytrace = false;
 		// Continue-screen searchlight beams are light, not solid geometry.
 		if (rom && (polygon == 0xcf417 || polygon == 0xcf57c)) effect.raytrace_occluder = false;
 		const bool river = rom && polygon == 0xc7453;
@@ -330,8 +331,10 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		const bool harbor = rom && (polygon == 0xc6d4d || polygon == 0xc6e0f ||
 			harbor_scenery);
 		const bool hangar_floor = rom && polygon == 0xd05a6;
-		if ((shadows && (aircraft_shadow || hangar_floor)) || (reflections && (river || forest || distant_stream || city_park || city_scenery || harbor)) ||
-			((shadows || reflections) && (harbor_scenery || industrial_ground || desert_scenery || river || cave_pools))) {
+		if ((shadows && (aircraft_shadow || hangar_floor)) ||
+			(reflections && (river || forest || distant_stream || city_park || city_scenery || harbor)) ||
+			((shadows || reflections) && (harbor_scenery || industrial_ground || desert_scenery ||
+				river || cave_pools || city_scenery))) {
 			effect.surface = [=](int face, uint32_t flags, const std::array<float, 3> &normal, bool collect, surface_effects &surface) {
 				if (collect && shadows && aircraft_shadow) surface.hidden = true;
 				const auto pen = surface.material & 0x3ff;
@@ -341,11 +344,13 @@ gameplay_callbacks create_gameplay(model1 &machine)
 					if (y > 0 && y <= 0.05f && data[polygon + 6 + face * 10 + 8] == y)
 						surface.reflection_decal = true;
 				}
-				if ((harbor_scenery || industrial_ground || desert_scenery || river) && normal[0] == 0 &&
+				if ((city_scenery || harbor_scenery || industrial_ground || desert_scenery || river) &&
+					normal[0] == 0 &&
 					normal[1] == -1 && normal[2] == 0) {
 					const float y = data[polygon + 6 + face * 10 + 5];
 					// Ground plates and raised road paint must not shadow the ground beneath them.
-					const bool ground_decal = (harbor_scenery || industrial_ground) && (y == 0 || y == 0.15f);
+					const bool ground_decal = (city_scenery || harbor_scenery || industrial_ground) &&
+						(y == 0 || y == 0.15f);
 					const bool desert_decal = (river && pen == 0x216 && y == -0.4f) ||
 						(desert_scenery && ((pen == 0x216 && y == 0) ||
 							(pen >= 0x293 && pen <= 0x295 && y == 0.065f)));
@@ -356,7 +361,9 @@ gameplay_callbacks create_gameplay(model1 &machine)
 					}
 				}
 				// Window artwork is coplanar with walls; lift only its traced geometry.
-				if (reflections && city_scenery && (pen == 0x228 || pen == 0x23a) &&
+				const bool window_art = pen == 0x228 || pen == 0x23a ||
+					(polygon == 0x11b9cf && (pen == 0x22c || pen == 0x22f));
+				if (reflections && city_scenery && window_art &&
 					!(flags & 0xc00) && normal[1] == 0 && (normal[0] != 0 || normal[2] != 0))
 					surface.reflection_decal = true;
 				// Harbor water shares its palette entry with roofs. It lies at y = -2 and slopes
@@ -376,8 +383,8 @@ gameplay_callbacks create_gameplay(model1 &machine)
 				if (water_material && normal[1] < 0 && normal[1] * normal[1] >= 0.64f *
 					(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2])) {
 					if (reflections) surface.reflection = reflection_surface::water;
-					// Overlapping water layers must not shadow or reflect each other's undersides.
-					if (river || desert_scenery || cave_pools) surface.raytrace_occluder = false;
+					// Water layers must not shadow or reflect each other's undersides.
+					if (river || desert_scenery || cave_pools || harbor_water) surface.raytrace_occluder = false;
 				}
 			};
 		}

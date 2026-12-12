@@ -7,6 +7,22 @@
 #include <mach/mach_time.h>
 #endif
 
+inline bool audio_debug_enabled()
+{
+	return getenv("M1_AUDIO_DEBUG") != nullptr;
+}
+
+inline bool set_audio_playback_speed(SDL_AudioStream *audio, float speed)
+{
+	const float previous = SDL_GetAudioStreamFrequencyRatio(audio);
+	if (previous > 0 && previous == speed) return true;
+	if (previous <= 0 || !SDL_SetAudioStreamFrequencyRatio(audio, speed)) {
+		fprintf(stderr, "sound: cannot set playback speed to %.2fx: %s\n", speed, SDL_GetError());
+		return false;
+	}
+	return true;
+}
+
 class audio_wake_clock {
 	Uint64 last;
 
@@ -54,8 +70,9 @@ public:
 		expected = queued;
 		if (!restart && audio && (!active || now - progress_at < 2000)) return false;
 		if (!restart && now < retry_at) return false;
-		fprintf(stderr, "sound: %s; reopening the default playback device\n",
-			restart ? "resuming after suspension" : audio ? "playback stalled" : "retrying playback");
+		if (!restart || audio_debug_enabled())
+			fprintf(stderr, "sound: %s; reopening the default playback device\n",
+				restart ? "resuming after suspension" : audio ? "playback stalled" : "retrying playback");
 		// Close first: opening another logical device can otherwise reuse the stalled physical device.
 		audio.reset();
 		audio.reset(SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr));

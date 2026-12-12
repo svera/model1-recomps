@@ -215,10 +215,12 @@ struct player_controls
 		}
 	}
 
-	static uint8_t analog_value(int raw, game::analog_kind kind, uint8_t neutral)
+	static uint8_t analog_value(int raw, game::analog_kind kind, uint8_t neutral, bool stick_axis = false)
 	{
 		if (kind == game::analog_kind::pedal) {
-			const int value = std::clamp(raw, 0, 32767);
+			const int value = stick_axis
+				? std::clamp(std::abs(raw), 0, 32767)
+				: std::clamp(raw, 0, 32767);
 			return uint8_t(neutral + (value * (255 - neutral) + 16383) / 32767);
 		}
 		const int value = std::clamp(raw, -32768, 32767) + 32768;

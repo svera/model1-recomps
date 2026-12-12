@@ -1,6 +1,7 @@
 #pragma once
 
 #include <RmlUi/Core/RenderInterface.h>
+#include <RmlUi/Core/Matrix4.h>
 
 #if RMLUI_SDL_VERSION_MAJOR == 3
 	#include <SDL3/SDL.h>
@@ -32,6 +33,7 @@ public:
 
 	void EnableScissorRegion(bool enable) override;
 	void SetScissorRegion(Rml::Rectanglei region) override;
+	void SetTransform(const Rml::Matrix4f* transform) override;
 
 private:
 	struct GeometryView {
@@ -43,6 +45,8 @@ private:
 	SDL_BlendMode blend_mode = {};
 	SDL_Rect rect_scissor = {};
 	bool scissor_region_enabled = false;
+	Rml::Matrix4f transform = Rml::Matrix4f::Identity();
+	bool transform_enabled = false;
 	Rml::UniquePtr<SDL_Vertex[]> sdl_vertices;
 	size_t sdl_vertices_size = 0;
 };

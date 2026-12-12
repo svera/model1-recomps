@@ -3,6 +3,7 @@ GAMES += vr
 # the desktop build uses the same startup recompilation as the downloads
 vr_HOST_REC = native
 vr_HOST_SRC = src/games/vr/replay.cpp
+$(OBJ)/src/games/vr/replay.o: CXXFLAGS += $(SDL_CFLAGS)
 # the scripted runs model1cov records for the recompile (make vr-coverage, vr-static)
 vr_COV_SCENARIOS = default alternate intermediate views service qualifying
 vr_COV_FRAMES ?= 26000
@@ -32,6 +33,9 @@ test-vr-local-host: $(BIN)/vr_local_host_test
 test-vr-local-host-rom: $(BIN)/vr_local_host_test vr-regions
 	$(BIN)/vr_local_host_test build/vr
 	$(BIN)/vr_local_host_test build/vr --native
+test-vr-rival-wheels: $(BIN)/vr_local_host_test vr-regions
+	$(BIN)/vr_local_host_test build/vr --rival-wheels
+.PHONY: test-vr-rival-wheels
 $(OBJ)/tests/games/vr/local_menu_host.o: CXXFLAGS += $(SDL_CFLAGS)
 $(OBJ)/tests/games/vr/renamed_host.o: src/games/vr/host.cpp
 	@mkdir -p $(dir $@)
@@ -41,6 +45,10 @@ $(BIN)/vr_local_menu_host: $(OBJ)/src/host/main_native.o $(OBJ)/tests/games/vr/l
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS) $(SDL_LIBS) $(FT_LIBS) $(GPU3D_LIBS) $(LAN_LIBS)
 test-vr-local-host-desktop: $(BIN)/vr-native $(BIN)/wingwar-native $(BIN)/vr_local_menu_host vr-regions
 	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host
+	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host --quit-race
+	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host --single-quit-race
+	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host --restart-race
+	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host --single-restart-race
 test-vr-replay-desktop: $(BIN)/vr-native vr-regions
 	python3 tests/games/vr/replay_desktop_test.py $(BIN)/vr-native build/vr
 
@@ -62,11 +70,14 @@ test-vr-lan: $(BIN)/vr_lan_test
 	$(BIN)/vr_lan_test
 test-vr-lan-desktop: $(BIN)/vr-native vr-regions
 	python3 tests/games/vr/lan_desktop_test.py $(BIN)/vr-native build/vr
+test-vr-lan-quit-race: $(BIN)/vr-native vr-regions
+	M1_TEST_QUIT_RACE=guest python3 tests/games/vr/lan_desktop_test.py $(BIN)/vr-native build/vr
+	M1_TEST_QUIT_RACE=host python3 tests/games/vr/lan_desktop_test.py $(BIN)/vr-native build/vr
 test-vr-lan-name: $(BIN)/vr-native vr-regions
 	python3 tests/games/vr/lan_name_desktop_test.py $(BIN)/vr-native build/vr
 test-vr-lan-desktop-four: $(BIN)/vr-native vr-regions
 	python3 tests/games/vr/lan_desktop_test.py $(BIN)/vr-native build/vr 4
-.PHONY: test-vr-lan test-vr-lan-name test-vr-lan-desktop test-vr-lan-desktop-four
+.PHONY: test-vr-lan test-vr-lan-name test-vr-lan-desktop test-vr-lan-desktop-four test-vr-lan-quit-race
 test-vr-link-rom: $(BIN)/vr_link_test vr-regions
 	$(BIN)/vr_link_test --roms build/vr
 test-vr-two-cabinets: $(BIN)/vr_link_test vr-regions

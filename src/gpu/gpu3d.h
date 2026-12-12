@@ -49,9 +49,15 @@ struct gpu3d_rt_face
 	float points[3][3], screen[2], a[2], b[2], normal[3], inverse_area;
 };
 enum gpu3d_rt_flags : uint32_t { RT_SHADOW = 1, RT_WATER = 2, RT_CAR = 4 };
-struct gpu3d_rt_receiver { gpu3d_rt_face faces[2]; uint32_t source, batch, flags; float reflection_normal[3]; };
+struct gpu3d_rt_receiver {
+	gpu3d_rt_face faces[2];
+	uint32_t source, batch, flags;
+	float reflection_normal[3], shadow_support_bias;
+};
 struct gpu3d_rt_node { float minimum[3], maximum[3]; uint32_t first, count, left, right; };
-enum gpu3d_rt_material : uint32_t { RT_SINGLE_SIDED = 1u << 24, RT_REFLECTION_DECAL = 1u << 25 };
+enum gpu3d_rt_material : uint32_t {
+	RT_SINGLE_SIDED = 1u << 24, RT_REFLECTION_DECAL = 1u << 25, RT_SHADOW_SUPPORT = 1u << 26
+};
 struct gpu3d_rt_triangle { float a[3], b[3], c[3]; uint32_t source, colour; }; // RGB plus gpu3d_rt_material flags
 struct gpu3d_rt_local_light { float position[3]; uint32_t source; float intensity = 1; };
 struct gpu3d_rt_batch

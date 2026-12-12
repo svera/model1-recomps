@@ -69,6 +69,10 @@ world pass, avoiding a second shadow under each car; other moiré faces remain.
 model submitted by the game. White road paint is part of the track mesh,
 not a separate object: the three courses use palette entries `243`, `2b0` and `344`,
 with Beginner also using white-line variants `24e` and `24f`, and `23d` on its bridges.
+Beginner's yellow hatched road areas use `23e`.
+Yellow transverse checkpoint strips use `25d` on Beginner, `35b` on Medium,
+and `2ad` on Expert; Expert's orange checkpoint strips use `2ae`.
+All follow the same road-paint policy.
 Their skid marks are also track-mesh faces, using entries `28c`–`28f`, `2b2`–`2b3`
 and `361`–`362`. For static world faces using these entries and a predominantly
 upward-facing normal, the renderer keeps the normal rasterized colour and excludes
@@ -76,7 +80,23 @@ the face from shadow casting. With reflections enabled, markings enter the BVH a
 reflection decals: their traced geometry is lifted by `0.002` model units toward the
 camera-facing normal so coplanar asphalt cannot hide their colour. Raster geometry
 and ordinary sort-depth bias are unchanged. CPU and GPU shadow rays ignore these
-decals. The ownership and normal checks avoid
+decals. White lines and yellow/orange checkpoint strips receive shadows from cars
+and scenery, without casting shadows themselves. They remain in the BVH as
+non-casting decals even with reflections disabled so both CPU and GPU rendering
+can identify them as shadow receivers. Skid marks remain excluded from shadow
+receiving.
+The low-poly paint and road meshes are not exactly coplanar: Expert's white lines
+can intersect their supporting asphalt by almost `0.2` model units. A numerical
+normal offset alone cannot prevent that asphalt from falsely shadowing the paint.
+Upward-facing static track faces are tagged as shadow supports; paint receivers
+ignore support intersections within a `0.25` model-unit normal-distance tolerance,
+scaled by the object transform. This does not move the ray origin past nearby
+tyres or other casters: only supporting track faces get the tolerance, and elevated
+supports beyond it still cast shadows. CPU, Metal and SDL_GPU tracing apply the
+same rule, including local-light visibility; reflections and raster geometry are
+unchanged. `build/bin/model1_video_test --road-shadow-rom build/vr` checks real
+Expert paint/asphalt intersections without comparing rendered pixels.
+The ownership and normal checks avoid
 treating car parts or vertical scenery as road markings.
 Independently of ray tracing, these markings receive a `0.05` model-unit sort-depth
 bias, scaled by the object transform. The pit-exit skids sit slightly above the road;
@@ -96,10 +116,19 @@ The remapping also applies to off-screen BVH face colours. Its nonvisual regress
 
 The lettering on the animated start and checkpoint banners is likewise rasterized normally
 but excluded from ray tracing; the banner fabric and supports remain in the BVH.
+The podium scene mesh (`0x120004`) uses separate, slightly raised faces for its painted
+numbers (faces 0–48) and VIRTUA RACING billboard lettering (faces 1244–1417).
+These faces also remain normally rasterized but are excluded from the BVH for shadows
+and reflections, avoiding raised-letter shadows on their backing surfaces. The podium,
+billboard panel and supports, and surrounding scenery remain in the BVH.
+Its nonvisual geometry regression is `build/bin/model1_video_test --raytrace-podium-rom build/vr`.
 The start-line traffic lights (polygon `0x106ec4`) are likewise drawn normally but kept out of
 the BVH, so they cast no shadow.
-The screen-space GAME OVER model (`0x100ede`) is also excluded from the BVH, for both shadows
-and reflections. Both object exclusions are selected by VR's gameplay object callback through
+The screen-space GAME OVER model (`0x100ede`) and the flying GOAL lettering (`0x101777`)
+are also excluded from the BVH, for both shadows and reflections. GOAL remains normally
+rasterized throughout its handoff from the player's car record to the still world,
+but cannot cast a shadow onto the track or car. These object exclusions are selected
+by VR's gameplay object callback through
 the generic `object_effects::raytrace` flag, which defaults to enabled; the shared renderer
 does not identify these VR models. GAME OVER's foreground classification also keeps it out
 of the BVH independently of the callback. Traffic lights remain in reflections-only scenes, preserving
@@ -259,6 +288,12 @@ of 9.991/12.449 and 10.025/12.835 ms before this change, versus 8.242/10.140
 and 8.138/10.361 ms after. These short runs include CPU work and exclude desktop
 presentation; the result is scene- and hardware-dependent.
 
+The alternate Metal shader also checks the shadow ray's box slabs together and
+visits nearer BVH children first. In a 6x Wing War attract-mode readback sample
+on an Apple M5 Max, with both effects at Half, mean GPU time fell from about
+45 ms to 38 ms. This short sample excludes desktop presentation; the scene can
+still be slow at this scale.
+
 In the desktop game, **Display > Quality > Ray-traced shadows** and **Ray-traced
 reflections** independently select Off, Half or Full. Both are needed for tunnel
 lighting. Settings are saved and shared between local cabinets. They use the GPU
@@ -311,7 +346,8 @@ run here; appearance and performance are not established for every scene or plat
 
 Wing War uses the same viewport-batch ray tracer, with separate Off, Half and Full
 settings for shadows and reflections. Both default to Off. Its gameplay object
-callback excludes the background sky and attract-mode 3D title logo from the BVH
+callback excludes the background skies, including the credits' large sky mesh
+(`483e5`), and the attract-mode 3D title logo from ray tracing
 and suppresses aircraft shadow models in the traced world pass only when shadows
 are enabled; reflections alone retain the original shadows. Mode and aircraft
 selection, the stage-intro bracket/versus screen and their camera transitions
@@ -329,9 +365,9 @@ gently sloped shorelines at about y = -1, including the separate palette entry
 used under bridges; roofs sharing the water palette entry sit higher and are
 excluded. In widescreen, the artificially extended ground
 remains a receiver but is excluded from the BVH: its huge coplanar triangles
-otherwise produce spurious water shadows and reflections. Harbor/industrial
-ground plates and raised road paint are reflection decals, not shadow casters, so overlapping ground layers
-cannot produce broad false shadows. The desert's overlapping base terrain, flat
+otherwise produce spurious water shadows and reflections. City, harbor and industrial ground plates at y = 0 or y = 0.15, plus raised road
+paint, are non-casting decals, so overlapping ground layers cannot produce broad
+false shadows. The desert's overlapping base terrain, flat
 ground tiles and raised road paint use the same policy; rocks, trees, cliffs,
 buildings and other elevated geometry still
 cast shadows. Desert water faces are receiver-only: they remain visible, reflect
@@ -346,7 +382,9 @@ these are decals too, so they no longer cast striped shadows across the floor
 and the GAME OVER lettering.
 Coplanar window strips and glazed facade artwork are also reflection decals when
 reflections are enabled: only their traced geometry is lifted, so window and wall
-hits no longer alternate colours. Structural walls and roofs
+hits no longer alternate colours. The waterfront building at ROM polygon `0x11b9cf`
+also uses pens `0x22c` and `0x22f` for this artwork; those pens are restricted to
+that model. Structural walls and roofs
 remain shadow casters, and the original raster geometry is unchanged.
 The renderer still only traces geometry in the
 same viewport batch, and reflections and hard shadows are experimental; CPU
@@ -560,6 +598,8 @@ menu (RmlUi), saves, the first-launch file picker, and the parts that go beyond 
   Wake recovery also closes and reopens the default playback device, restoring volume and the
   menu's pause state. Both desktop hosts watch queued samples: two seconds without consumption
   while playing reopens a stalled device, and a failed open is retried every two seconds.
+  Routine clock-gap and resume notices are quiet by default; set `M1_AUDIO_DEBUG=1` to print them.
+  Playback stalls and device-reopen failures remain visible without the flag.
   `make test-host-audio` checks stalled playback, consumption, volume, pause and retry with SDL's
   dummy device. `M1_EVENTS_AT=80:stall` checks recovery in the single-cabinet host without an unstall event.
   macOS wake detection uses `mach_continuous_time`, which advances during sleep even when SDL's
@@ -609,7 +649,16 @@ default host-axis mappings. The shared I/O board models the ADC channels and sec
 be supplied to the headless VR runner with `VR_WHEEL`, `VR_ACCEL`, and `VR_BRAKE` when the optional Model 1 I/O-board
 ROM is available. The SDL host now builds as separate `vf` and `vr` executables; the VR binary loads the VR region
 directory, has its own settings/save directory, and exposes VR-profiled shift, steering, and pedal controls without
-showing VF's arcade settings or cheats. VR's TGP track, collision, and vehicle-operation handlers are in
+showing VF's arcade settings or cheats.
+
+The host maps pedal trigger travel onto the arcade calibration ranges: `0x38` to
+`0xc0` for the accelerator (`FE67D4`) and `0x38` to `0xa0` for the brake (`FE683E`).
+Using the full ADC byte range instead made the game saturate before the trigger
+reached its end. Keys remain digital; analog trigger samples use the calibrated
+ranges. A ROM-backed test sends independent partial trigger
+values through SDL and executes the game's pedal calibration to check the result.
+
+VR's TGP track, collision, and vehicle-operation handlers are in
 `src/games/vr/tgp.cpp` (`game::vr::tgp_track_hle`, which owns their state), while the shared machine keeps common TGP
 operations and dispatch. VR runs its real TGP program, so they wait for a VR HLE table; VF's table, which never sends
 them, leaves them out. Both hosts read the player's
@@ -1107,13 +1156,14 @@ The free-camera and recording features from upstream commits `e82fe453` and `441
 for Virtua Racing, Star Wars Arcade, and Wing War, rather than enabled for Virtua Fighter. **F4** or
 **View/Back + R3** toggles the camera, which can also be enabled from **Display > Free camera**. The
 shared machine applies an extra transform after the game's camera transform; this is an offset from
-the game camera, not a world-anchored replacement. The host disables gameplay controls while free
-camera is active.
+the game camera, not a world-anchored replacement. In live play, the host disables gameplay
+controls while free camera is active.
 
 VR's default local-multiplayer mode uses a separate host loop, even with only one player.
 That loop has its own F4 handler, movement controls and Display menu entry, applying the free-camera
-state to the active cabinets and optional Live Monitor. The split-screen regression checks both
-F4 toggling and menu activation.
+state to the active replay viewer or live cabinets. During replay, arrow keys and R control camera
+look and reset instead of replay direction and speed. The split-screen regression checks F4 toggling
+during replay as well as menu activation.
 
 ### Scripted camera paths
 
@@ -2633,8 +2683,9 @@ owns recording policy, while `src/games/vr/replay.cpp` owns the
 isolated viewer, playback clock, pause/seek/restart state, camera actions and
 freeze/resume lifecycle. Both desktop host loops use that same session through
 `src/host/replay_session.h`, retaining their own window, audio, input-edge detection
-and picture scheduling. Replay input mappings live in `src/games/vr/replay_controls.h`,
-not the shared gameplay bindings. The session implementation is linked only into
+and picture scheduling. The VR session interprets replay input mappings from
+`src/games/vr/replay_controls.h` and returns actions and sampled controls to the host.
+The session implementation is linked only into
 VR hosts and their tests, including the Android VR host.
 
 General input replay and Model 1 scene capture, interpolation and renderer settings
@@ -2651,19 +2702,42 @@ multiplayer replays. A/Cross pauses replay playback,
 while B/Circle has no dedicated replay action. Completed recordings are opened through the root menu's Watch replay
 action and begin at the first recorded scene. The menu action is available only
 when all local players have completed recordings; it keeps other players running
-in multiplayer. Opening settings holds replay playback without changing its
+in multiplayer. Completed recordings survive game-setting restarts and manual resets;
+only an unfinished recording is cleared after boot. The next race countdown replaces
+the completed recording. The nonvisual regression
+`build/bin/vr_local_host_test build/vr --replay-reset-retention` changes car color,
+boots again, manually resets, plays the retained recording, and checks replacement
+at the next countdown and cleanup of an unfinished recording.
+Opening settings holds replay playback without changing its
 play/pause state; closing settings restores that state without catching up elapsed
 menu time. During a solo race, the pause menu offers Resume race, Replay when
-the current recording is available, Display, Sound, Controls and Quit. Entering
-replay replaces Replay with Back to replay; Resume race exits replay and restores
-the live race. Sound settings remain available but playback stays silent.
-Completed and multiplayer replay menus offer Back to replay, Exit replay, Display,
-Controls and Quit. Live Monitor and free camera are hidden during replay, and
-race-disrupting choices remain unavailable during a race.
+the current recording is available, Settings, Restart race when supported, and
+Quit race. Settings groups Display, Sound and Controls with a Back action; outside
+a race these remain top-level entries. During instant replay, the menu offers only Resume race
+and Back to replay; Resume race exits replay and restores the live race.
+Settings, Restart race and Quit race remain in the live-game menu,
+not the replay menu. Free camera is available during replay and operates
+on the replay viewer; Live Monitor remains hidden. Replay recording captures
+an effects-only stereo mix separately from live audio. Virtua Racing shares both
+MultiPCMs between music and effects: its ROM command descriptors identify track
+ownership, including voices reused for effects. Music voices are excluded before
+mixing; reserved engine/tire voices and FM effects remain audible. Live volumes
+are unchanged. VR supplies this routing policy to the shared sound board, while
+games without replay routing do not maintain a separate effects mix. VR also
+interprets the recorded analog channels for the shared replay HUD; those input
+indicators are hidden when following a car whose inputs were not recorded.
+Recorded replay sound plays
+in either direction at every speed, with SDL adjusting its speed and pitch
+from 0.25x to 4x. Rewind reverses recorded stereo sample frames while preserving
+the left and right channels; changing direction clears queued audio. Paused
+playback remains muted.
+Completed and multiplayer replay menus offer Back to replay, Exit replay and Quit.
+Live Monitor remains hidden during replay, and race-disrupting choices remain
+unavailable during a race.
 Opening the menu during an unpaused, non-LAN Virtua Racing attract sequence
 instead leaves the simulation running with game inputs suppressed and audio
-silenced until the menu closes. The running attract menu offers Close menu
-instead of Resume. This applies only when all local cabinets are in attract
+silenced until the menu closes. In this mode there is no dedicated close-menu
+item; dismiss controls close it. This applies only when all local cabinets are in attract
 mode when the menu opens; explicitly paused games stay paused.
 F8 and the controller Share button are not replay shortcuts.
 Page Up and Page Down have no dedicated replay action; timeline seeking, Home
@@ -3197,8 +3271,9 @@ At recorded tick 900, native and interpreter ROM-backed checks found 16 captured
 targets for 16 active cars. This is sampled coverage, not a guarantee for all
 scenes or draw-distance settings. With LOD Off, supplemented cars use the same
 full-detail shadow, body and wheels as visible ones; with LOD On or Arcade
-distance, rival geometry can still be a coarse one-piece model. Player-model substitution can supply a detailed body and nose, but scenery
-coverage and separately submitted parts still depend on the captured scene.
+distance, Arcade-model rivals can still be a coarse one-piece model. Player-model
+substitution uses a detailed body and wheels, but scenery coverage still depends
+on the captured scene.
 
 Target discovery excludes screen-space and above-HUD objects and matches each
 active car's body or distant-model descriptor, including retained rigs whose
@@ -3271,8 +3346,8 @@ at tile address 700588 (row 11, column 4), with entry + 1 in the row below: an
 8×16 font. "FROM" sits at row 9, column 7 in the 8×8 font. The
 player cabinet holds the same font tiles and palette line as the monitor, so the
 replay builds these entries itself and draws them with the machine's own tiles,
-as a presentation-only image in the top layer's place (the recorded HUD stays
-hidden), pinned to the left edge in widescreen like the monitor's HUD. Nothing is
+as a presentation-only image in the top layer's place, pinned to the left edge in
+widescreen like the monitor's HUD. Nothing is
 written to tile RAM. The replay label then names only the view (Helicopter or
 Trackside).
 Replay overlay groups use the output screen's edge offsets independently of the
@@ -3485,13 +3560,11 @@ redraw. Player mode allows the rival cockpit preset and preserves it when
 switching cars. Returning to Arcade while in a rival cockpit selects external
 view 0; the recorded player's four views remain available in either mode.
 
-The original Player-model replacement retains distance-based detail: the rival
-table's distant descriptor maps to the player's simpler model. For the selected
-replay rival only, replacement instead uses the detailed body (player table field
-4) externally or nose (field 8) in cockpit. Both reuse the existing livery-5
-surface-paint mapping and cache. Unselected rivals keep the normal model/detail
-policy. The recorded player is rendered externally when following another car's
-cockpit, rather than incorrectly replacing its body with a nose.
+Player-model replacement maps near and distant rival descriptors to the detailed
+player body (player table field 4). The selected replay rival instead uses the
+player nose (field 8) in cockpit. Both reuse the existing livery-5 surface-paint
+mapping and cache. The recorded player is rendered externally when following
+another car's cockpit, rather than incorrectly replacing its body with a nose.
 
 ROM-backed descriptor checks cover near and distant source models for two rival
 slots, both replacement views and preservation of the recorded player's body.
@@ -3501,23 +3574,23 @@ cockpit fallback when the option is disabled. RAM and live state remain unchange
 scene playback executes zero CPU calls, and the actual game build matches
 `vr-native`. All four views for cars 2 and 16, non-smooth cockpit views and CPU
 ray tracing were manually inspected without automated pixel comparisons.
-For the followed Player-model rival, all four missing wheel assemblies are added
-relative to the captured, interpolated body transform. The renderer follows
+For each Player-model rival, all four missing wheel assemblies are added
+relative to its body transform, including in live play and replay. The renderer follows
 FF10F1: ROM offsets at FD3856, the car's recorded steering at +162 and wheel
 spin at +B4, suspension tilt at +E5/+E9, and detached-wheel flags. It uses the
 original front/rear left/right wheel descriptors, applies steering only to the
 front pair and the arcade's 1.2x rear-wheel width on the undamaged path, and skips
-a wheel already present in the selected render history, including extra objects.
-For this followed rival only, the original combined wheel model selected from
-FF13B9 is suppressed during rendering; retaining it alongside the four detailed
-assemblies drew a second, displaced set. This applies equally to arcade-listed
-and supplemented cars. Other rivals, Arcade-model replay and the recorded
-player's captured wheels retain their existing behavior. ROM-backed native and
-interpreter tests count exactly one wheel set for every followed rival in chase,
-cockpit and trackside views at three fractions with smooth motion on and off,
-and require unselected rivals' wheel sets to remain intact.
+a wheel already present in the selected replay history, including extra objects.
+The original combined wheel model selected from FF13B9 is suppressed for these
+rivals; retaining it alongside the four detailed assemblies draws a second,
+displaced set. This applies equally to arcade-listed and supplemented cars.
+Arcade-model rivals and the recorded player's wheels retain their existing behavior.
+ROM-backed nonvisual checks count the wheel models in solo and linked live play
+and replay with smooth motion on and off, including a linked human rival,
+distant LOD cars and unselected replay rivals.
 A Car 9 first-corner trackside fixture was also manually inspected: it shows one
-four-wheel set, with no displaced duplicate assemblies.
+four-wheel set, with no displaced duplicate assemblies before this extension.
+The extension has not been manually visually checked.
 The detailed replacement body does not include rear wheels; these must be added
 alongside the front pair. No simulation calls, RAM writes or additional recorded
 scene fields are involved.
@@ -3563,8 +3636,10 @@ The remappable look-back action now reaches the isolated replay machine after
 scene loading, including while paused. Previously the replay camera transform
 overrode the rear-view transform. Native/interpreter checks retain unchanged RAM
 and live state, zero scene-playback CPU calls and deterministic hash verification.
-The screen-space game HUD is hidden during replay; only the broadcast views'
-LIVE Monitor caption and car panel are drawn in its place.
+The recorded screen-space game HUD is shown only in game views following the
+recorded player, never for another car or the broadcast cameras. Broadcast views
+retain their LIVE Monitor caption and car panel. H or X/Square hides both the
+replay HUD and the wheel/pedal indicators, independently of replay progress.
 
 ## VR's LAN rooms
 

@@ -205,6 +205,8 @@ public:
 	// sky widen; 2D text stays in the middle 4:3 unless the game anchors its HUD to the edges.
 	void set_aspect(float aspect);
 	float aspect() const { return m_aspect; }
+	// Override the HUD's centered safe width as an aspect ratio; zero uses the picture's default.
+	bool set_hud_safe_aspect(float aspect);
 	// extra arcade pixels each side of the current picture (0: drawn 4:3)
 	int wide_ext() const { return m_wide_frame ? m_ext : 0; }
 	int render_scale() const { return m_scale; }
@@ -273,6 +275,9 @@ public:
 		bool native_view = false;
 	};
 	bool set_replay_camera(std::optional<replay_camera> camera);
+	void set_replay_overlay_visible(bool visible) { m_replay_overlay_visible = visible; }
+	bool replay_overlay_visible() const { return m_replay_overlay_visible; }
+	bool replay_recorded_hud_visible() const;
 	const std::optional<replay_camera> &replay_camera_override() const { return m_replay_camera; }
 	bool replay_camera_available() const { return m_replay_camera_available.load(std::memory_order_relaxed); }
 	std::vector<uint32_t> replay_camera_targets() const;
@@ -448,6 +453,8 @@ public:
 	void set_volumes(float music, float effects);   // music / effects and voices, 1 = as the cabinet
 	m1audio *audio() { return m_audio.get(); }
 	std::vector<int16_t> m_audio_out;
+	void set_effects_recording(bool on) { m_effects_recording = on; m_audio_effects_out.clear(); }
+	std::vector<int16_t> m_audio_effects_out;
 
 	struct spoint_t
 	{
@@ -484,6 +491,8 @@ public:
 		bool foreground = false;
 		uint16_t occlusion_group = 0;
 		uint32_t rt_source = UINT32_MAX;
+		bool rt_shadow = true;
+		float rt_shadow_support_bias = 0;
 		uint32_t rt_reflection = 0;
 		glm::vec3 rt_reflection_normal{};
 	};
@@ -775,6 +784,7 @@ private:
 	uint64_t m_picture_frame = 0;    // the frame the picture is drawn in (m_frame moves on once machine_free runs)
 	bool let_machine_go();
 	float m_aspect = 4.0f / 3.0f;
+	float m_hud_safe_aspect = 0;
 	void resize_frame();
 	bitmap_rgb32 m_tile_tmp;         // 2D layers at arcade resolution when rendering scaled
 	// each layer at arcade resolution, kept for the game frame it was drawn for: smooth motion draws
@@ -865,6 +875,7 @@ private:
 	bool rebuild_hud_bands(layer_cache &c, uint64_t bands);
 #endif
 	float screen_edge_offset(float left, float right) const;
+	int hud_edge_extent() const;
 	float hud_edge_offset(float left, float right) const;
 	float hud_view_offset(float x, float y, bool viewport = false) const;
 	void pin_hud_point(point_t *point, float offset) const;
@@ -876,6 +887,7 @@ private:
 	// where it has nothing, pinned to the edge as the HUD it stands in for. False: there is none.
 	bool replay_overlay_image(bitmap_rgb32 &out, uint64_t &key, uint64_t &gen);
 	bitmap_rgb32 m_replay_overlay;
+	bool m_replay_overlay_visible = true;
 	uint64_t m_replay_overlay_key = ~0ull, m_replay_overlay_gen = 0;
 	bool stretch_backdrops() const { return !m_video || m_video->stretch_backdrops; }
 	// A replay-only panorama in widescreen: play shows the 4:3 tile sky stretched across the width,
@@ -984,6 +996,7 @@ private:
 	int m_uart_txbuf = -1, m_uart_shift = -1, m_uart_rx = -1;
 	int m_uart_shift_left = 0, m_uart_rx_left = 0;
 	std::unique_ptr<class m1audio> m_audio;
+	bool m_effects_recording = false;
 	void uart_write(uint8_t v);
 	uint8_t uart_status();
 	uint8_t uart_read();

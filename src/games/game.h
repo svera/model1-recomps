@@ -12,6 +12,7 @@
 #include <vector>
 
 class model1;
+class audio_effects_router;
 
 namespace game {
 
@@ -105,6 +106,9 @@ struct surface_effects
 	bool emissive_cluster = false;
 	float depth_bias = 0; // model units along the face normal; positive sorts toward the camera
 	bool reflection_decal = false; // reflected coplanar detail, not a shadow caster
+	bool receive_shadow = true;
+	bool shadow_support = false;
+	float shadow_support_bias = 0; // model-space tolerance for intersecting supporting surfaces
 	std::optional<std::array<float, 3>> reflection_normal; // model-space reflection shading normal
 };
 
@@ -221,6 +225,8 @@ struct gameplay_callbacks
 	std::function<bool(uint32_t, uint32_t)> replay_camera_anchor_model;
 	std::function<std::vector<replay_camera_rig>()> replay_camera_rigs;
 	std::function<std::optional<replay_sky_inputs>()> replay_sky;
+	// Whether the recorded game HUD describes the current replay camera.
+	std::function<bool()> replay_recorded_hud;
 	// Presentation-only tile artwork over a replay whose recorded HUD is hidden (never written to RAM).
 	std::function<std::vector<replay_tiles>()> replay_overlay;
 	// Renderer-only model selection; false omits the object from this view.
@@ -237,6 +243,9 @@ struct gameplay_callbacks
 	std::function<void(uint32_t, uint32_t &, uint32_t &, uint32_t &)> rear_view_model;
 	// Renderer-only model replacement: owner, mutable texture, polygon and face limit.
 	std::function<void(uint32_t, uint32_t &, uint32_t &, uint32_t &)> object_model;
+	// Optional world-space object filter and parts relative to an object's transform.
+	std::function<bool(uint32_t, uint32_t)> object_visible;
+	std::function<std::vector<render_object>(uint32_t, uint32_t)> object_parts;
 	// Owner is the recorded RAM record, 1 for the static world, or 0 when unknown.
 	std::function<object_effects(uint32_t, uint32_t, uint32_t, uint32_t, const float *)> object;
 	// Diagnostic outlines instead of filled polygons; nullopt omits an object.
@@ -408,6 +417,7 @@ struct definition
 	// scripted play (src/games/script.h): nullptr for a scenario the game hasn't
 	std::unique_ptr<auto_play> (*play)(const std::string &scenario, uint32_t seed, bool checks) = nullptr;
 	bool (*macros)(const std::string &cmd, std::istream &args, macro &out) = nullptr;   // nullptr: none
+	std::unique_ptr<audio_effects_router> (*replay_audio)(std::span<const uint8_t> rom) = nullptr;
 };
 
 // in a game's game.cpp: static const game::registration REGISTERED{ { &PROFILE, ... } };

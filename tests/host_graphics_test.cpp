@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include <vector>
 
 static int colour_delta = 0;
 static int changed_pixels = 0;
@@ -93,7 +95,7 @@ static void compose_checks(SDL_Renderer *renderer)
 
 static void split_screen_checks()
 {
-	for (float aspect : {4.0f / 3, 16.0f / 9, 64.0f / 27, 32.0f / 9}) {
+	for (float aspect : {4.0f / 3, 16.0f / 9, 64.0f / 27, 32.0f / 9, 48.0f / 9}) {
 		const int width = 1920, height = 1440;
 		const int picture_height = int(std::lround(width / aspect));
 		const int top = int(std::lround((height - width / aspect) / 2));
@@ -123,6 +125,8 @@ static void split_screen_checks()
 	}
 	const auto fitted = cabinet_composition_viewport(cabinet_layout::side_by_side, 1600, 1200, 0, 0);
 	assert(fitted.x == 0 && fitted.y == 0 && fitted.w == 800 && fitted.h == 1200);
+	const auto triple_display = cabinet_composition_viewport(cabinet_layout::windows, 5760, 1080, 0, 0);
+	assert(triple_display.x == 0 && triple_display.y == 0 && triple_display.w == 5760 && triple_display.h == 1080);
 	const auto narrow_picture = cabinet_picture_rect(fitted, 4.0f / 3);
 	assert(narrow_picture.x == 0 && narrow_picture.y == 300 && narrow_picture.w == 800 && narrow_picture.h == 600);
 	const auto empty = cabinet_composition_viewport(cabinet_layout::side_by_side, 0, 0, 0, 0);
@@ -289,6 +293,55 @@ static void menu_scroll_checks(SDL_Window *window, game_menu &menu, Rml::Element
 	key.key.scancode = SDL_SCANCODE_DOWN;
 	assert(menu.handle_event(key));
 	assert(rows->GetScrollTop() == 0);
+
+	// A pointer at rest over the rows. A key, pad or wheel move that scrolls the page brings other
+	// rows under it, and they must not take the selection; a motion of the pointer selects its row with no scroll.
+	auto selected = [&] {
+		int n = -1;
+		for (int i = 0; i < 14; ++i)
+			if (doc->GetElementById("r" + std::to_string(i))->IsClassSet("selected")) { assert(n < 0); n = i; }
+		return n;
+	};
+	auto point_at = [&](int i) {
+		auto *r = doc->GetElementById("r" + std::to_string(i));
+		const Rml::Vector2f o = r->GetAbsoluteOffset(Rml::BoxArea::Border);
+		const float d = SDL_GetWindowPixelDensity(window);
+		SDL_Event motion{};
+		motion.type = SDL_EVENT_MOUSE_MOTION;
+		motion.motion.x = (o.x + 20) / d;
+		motion.motion.y = (o.y + r->GetOffsetHeight() / 2) / d;
+		assert(menu.handle_event(motion));
+		menu.render();
+	};
+	point_at(2);
+	assert(selected() == 2);
+	key.key.scancode = SDL_SCANCODE_DOWN;
+	for (int i = 3; i < 14; ++i) {   // down to the last row: the page scrolls under the pointer
+		assert(menu.handle_event(key));
+		menu.render();
+		assert(selected() == i);
+	}
+	assert(rows->GetScrollTop() > 0);
+	assert(menu.handle_event(key));   // wrap to the first row: the page scrolls back under the pointer
+	menu.render();
+	menu.render();
+	assert(selected() == 0 && rows->GetScrollTop() == 0);
+	key.key.scancode = SDL_SCANCODE_UP;
+	assert(menu.handle_event(key));   // and wrap to the last again
+	menu.render();
+	menu.render();
+	assert(selected() == 13 && rows->GetScrollTop() > 0);
+	SDL_Event wheel{};
+	wheel.type = SDL_EVENT_MOUSE_WHEEL;
+	wheel.wheel.y = 1;
+	for (int i = 12; i >= 0; --i) {   // the wheel up to the top: each notch moves one row, whatever is under the pointer
+		assert(menu.handle_event(wheel));
+		menu.render();
+		assert(selected() == i);
+	}
+	const float scroll = rows->GetScrollTop();
+	point_at(4);   // the pointer moves: its row takes the selection, and the page does not scroll
+	assert(selected() == 4 && rows->GetScrollTop() == scroll);
 	menu.close();
 	assert(SDL_SetWindowSize(window, w, h));
 	assert(SDL_SyncWindow(window));
@@ -296,6 +349,8 @@ static void menu_scroll_checks(SDL_Window *window, game_menu &menu, Rml::Element
 
 static void menu_checks(SDL_Window *window, SDL_Renderer *renderer)
 {
+	int original_w = 0, original_h = 0;
+	assert(SDL_GetWindowSize(window, &original_w, &original_h));
 	game_menu menu;
 	menu.render();
 	menu.toast("No overlay yet");
@@ -395,13 +450,161 @@ static void menu_checks(SDL_Window *window, SDL_Renderer *renderer)
 		menu.render();
 		int width = 0, height = 0;
 		assert(SDL_GetRenderOutputSize(renderer, &width, &height));
+		const int menu_width = float(width) / height >= 48.0f / 9.0f
+			? int(std::lround(height * 16.0f / 9.0f)) : width;
+		assert(ctx->GetDimensions() == Rml::Vector2i(menu_width, height));
 		const auto bounds = notice->GetBox().GetSize();
-		assert(bounds.x > width * 0.8f && bounds.x <= width);
+		assert(bounds.x > menu_width * 0.8f && bounds.x <= menu_width);
 		assert(bounds.y < height * 0.2f);
 	}
 	assert(menu.set_notice(""));
 	menu.render();
 	assert(!overlay->IsVisible() && notice->GetNumChildren() == 0);
+	assert(SDL_SetWindowSize(window, original_w, original_h));
+	assert(SDL_SyncWindow(window));
+}
+
+static void triple_display_menu_case(SDL_Window *window, int width, int height, float aspect)
+{
+	const int center_height = std::min(height, int(std::lround(width / (48.0f / 9.0f))));
+	const int center_width = int(std::lround(center_height * 16.0f / 9.0f));
+	const int top = (height - center_height) / 2;
+	auto *surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_XRGB8888);
+	assert(surface);
+	auto *renderer = SDL_CreateSoftwareRenderer(surface);
+	assert(renderer);
+	assert(SDL_SetRenderLogicalPresentation(renderer, width, height, SDL_LOGICAL_PRESENTATION_LETTERBOX));
+	const SDL_Rect original_viewport{ 10, 10, width - 20, height - 20 };
+	assert(SDL_SetRenderViewport(renderer, &original_viewport));
+	{
+		game_menu menu;
+		assert(menu.init(window, renderer, "assets"));
+		menu.set_picture_aspect(aspect);
+		menu.set_fps("60 FPS");
+		assert(menu.set_notice("Triple display notice", true));
+		menu.open({ "Triple display", "", { { "First", "", {}, {}, [] {} }, { "Second", "", {}, {}, [] {} } } });
+		assert(SDL_SetRenderDrawColor(renderer, 20, 80, 180, 255));
+		assert(SDL_RenderClear(renderer));
+		menu.render();
+		auto *ctx = Rml::GetContext("menu");
+		auto *doc = ctx->GetDocument(0);
+		auto *overlay = ctx->GetDocument(1);
+		auto *panel = doc->GetElementById("panel");
+		auto *notice = overlay->GetElementById("notice");
+		auto *second = doc->GetElementById("r1");
+		assert(ctx->GetDimensions() == Rml::Vector2i(center_width, center_height));
+		assert(panel && notice && second && notice->IsVisible());
+		const auto panel_size = panel->GetBox().GetSize();
+		assert(panel->GetAbsoluteLeft() >= 0);
+		assert(panel->GetAbsoluteLeft() + panel_size.x <= center_width);
+		int logical_w = 0, logical_h = 0;
+		SDL_RendererLogicalPresentation presentation = SDL_LOGICAL_PRESENTATION_DISABLED;
+		assert(SDL_GetRenderLogicalPresentation(renderer, &logical_w, &logical_h, &presentation));
+		assert(logical_w == width && logical_h == height && presentation == SDL_LOGICAL_PRESENTATION_LETTERBOX);
+		SDL_Rect restored_viewport;
+		assert(SDL_RenderViewportSet(renderer));
+		assert(SDL_GetRenderViewport(renderer, &restored_viewport));
+		assert(restored_viewport.x == original_viewport.x && restored_viewport.y == original_viewport.y &&
+			restored_viewport.w == original_viewport.w && restored_viewport.h == original_viewport.h);
+
+		const float density = SDL_GetWindowPixelDensity(window);
+		SDL_Event motion{};
+		motion.type = SDL_EVENT_MOUSE_MOTION;
+		motion.motion.x = ((width - center_width) / 2.0f +
+			second->GetAbsoluteLeft() + second->GetBox().GetSize().x / 2) / density;
+		motion.motion.y = (top + second->GetAbsoluteTop() + second->GetOffsetHeight() / 2) / density;
+		assert(menu.handle_event(motion));
+		assert(second->IsClassSet("selected"));
+
+		if (const char *preview = std::getenv("M1_MENU_PREVIEW")) {
+			assert(SDL_RenderPresent(renderer));
+			assert(SDL_SetRenderViewport(renderer, nullptr));
+			auto *pixels = SDL_RenderReadPixels(renderer, nullptr);
+			assert(pixels);
+			auto *rgb = SDL_ConvertSurface(pixels, SDL_PIXELFORMAT_XRGB8888);
+			SDL_DestroySurface(pixels);
+			assert(rgb);
+			std::vector<uint32_t> image(size_t(width) * height);
+			for (int y = 0; y < height; y++)
+				memcpy(&image[size_t(y) * width], (uint8_t *)rgb->pixels + y * rgb->pitch, size_t(width) * 4);
+			assert(write_png(preview, image.data(), width, height));
+			SDL_DestroySurface(rgb);
+			assert(SDL_SetRenderViewport(renderer, &original_viewport));
+		}
+		menu.set_picture_aspect(32.0f / 9.0f);
+		menu.render();
+		assert(ctx->GetDimensions() == Rml::Vector2i(width, height));
+		menu.close();
+		menu.render();
+	}
+	SDL_DestroyRenderer(renderer);
+	SDL_DestroySurface(surface);
+}
+
+static void triple_display_menu_checks(SDL_Window *window)
+{
+	triple_display_menu_case(window, 5760, 1080, 0);
+	triple_display_menu_case(window, 2000, 730, 48.0f / 9.0f);
+}
+
+static void triple_display_geometry_checks()
+{
+	constexpr float triple = 48.0f / 9;
+	const SDL_Rect rounded{0, 0, 1999, 375};
+	assert(cabinet_picture_aspect(rounded, triple, true) == triple);
+	assert(cabinet_picture_aspect(rounded, triple, false) != triple);
+	const auto composition = cabinet_picture_rect({0, 0, 5760, 1080}, triple);
+	const auto viewport = cabinet_composition_viewport(cabinet_layout::side_by_side,
+		5760, 1080, 1, triple, 1, true);
+	const float monitor_aspect = cabinet_picture_aspect(viewport, 64.0f / 9, true);
+	const auto picture = cabinet_picture_rect(viewport, monitor_aspect);
+	assert(monitor_aspect == 64.0f / 9);
+	assert(std::fabs(cabinet_center_display_aspect(composition, picture, monitor_aspect) - 32.0f / 9) < 0.0001f);
+	const auto monitor3 = cabinet_composition_viewport(cabinet_layout::side_by_side, 5760, 1080, 3, triple, 3, true);
+	const auto first3 = cabinet_composition_viewport(cabinet_layout::side_by_side, 5760, 1080, 0, triple, 3, true);
+	const auto second3 = cabinet_composition_viewport(cabinet_layout::side_by_side, 5760, 1080, 1, triple, 3, true);
+	assert(monitor3.x == 1920 && monitor3.w == 1920 && monitor3.y == 0 && monitor3.h == 540);
+	assert(first3.x == 3840 && first3.w == 1920 && first3.y == 0 && first3.h == 540);
+	assert(second3.x == 0 && second3.w == 2880 && second3.y == 540 && second3.h == 540);
+	const auto original3 = cabinet_composition_viewport(cabinet_layout::side_by_side, 5760, 1080, 3, 32.0f / 9, 3, true);
+	assert(original3.x == 960 && original3.w == 1920);
+}
+
+static void replay_hud_state_checks(SDL_Window *window, SDL_Renderer *renderer)
+{
+	game_menu menu;
+	assert(menu.init(window, renderer, "assets"));
+	auto *ctx = Rml::GetContext("menu");
+	assert(ctx);
+	auto *overlay = ctx->GetDocument(1);
+	auto *notice = overlay->GetElementById("notice");
+	auto *inputs = overlay->GetElementById("replay-inputs");
+	assert(notice && inputs);
+	assert(menu.set_replay_progress(0.25, "1x", "0:15", "1:00"));
+	assert(menu.set_replay_inputs(0, 0.5f, 0));
+	ctx->Update();
+	assert(overlay->IsVisible() && notice->IsVisible() && inputs->IsVisible());
+	menu.toggle_replay_inputs();
+	assert(menu.set_replay_progress(0.5, "2x", "0:30", "1:00"));
+	ctx->Update();
+	assert(!overlay->IsVisible() && !notice->IsVisible() && !inputs->IsVisible());
+	assert(menu.set_notice("Paused", false, game_menu::notice_style::notification));
+	ctx->Update();
+	assert(overlay->IsVisible() && notice->IsVisible() && !inputs->IsVisible());
+	assert(menu.set_replay_progress(0.75, "4x", "0:45", "1:00"));
+	menu.set_fps("60 FPS");
+	ctx->Update();
+	assert(overlay->IsVisible() && !notice->IsVisible() && !inputs->IsVisible());
+	menu.toggle_replay_inputs();
+	ctx->Update();
+	assert(notice->IsVisible() && inputs->IsVisible());
+	assert(notice->GetElementById("replay-elapsed")->GetInnerRML() == "0:45");
+	menu.open({"Settings", "", {}});
+	ctx->Update();
+	assert(!notice->IsVisible() && !inputs->IsVisible());
+	menu.close();
+	ctx->Update();
+	assert(notice->IsVisible() && inputs->IsVisible());
 }
 
 static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
@@ -413,10 +616,12 @@ static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
 	}
 	auto *ctx = Rml::GetContext("menu");
 	assert(ctx);
+	auto *menu_document = ctx->GetDocument(0);
 	auto *overlay = ctx->GetDocument(1);
 	auto *notice = overlay->GetElementById("notice");
 	auto *toast = overlay->GetElementById("toast");
-	assert(notice && toast);
+	auto *inputs = overlay->GetElementById("replay-inputs");
+	assert(notice && toast && inputs);
 	assert(menu.set_notice("Paused", false, game_menu::notice_style::notification));
 	menu.render();
 	assert(notice->IsVisible() && notice->IsClassSet("notification"));
@@ -428,7 +633,9 @@ static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
 	menu.render();
 	assert(notice->IsVisible());
 	assert(menu.set_replay_progress(0, "0.25x", "0:00", "2:01"));
+	assert(menu.set_replay_inputs(0, 0.75f, 0.2f));
 	menu.render();
+	assert(overlay->IsVisible() && notice->IsVisible() && inputs->IsVisible());
 	auto *marker = notice->GetElementById("replay-marker");
 	auto *fill = notice->GetElementById("replay-fill");
 	auto *duration = notice->GetElementById("replay-duration");
@@ -453,8 +660,19 @@ static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
 	menu.render();
 	menu.open({"Settings", "", {}});
 	menu.render();
-	assert(overlay->IsVisible() && notice->IsVisible());
+	assert(!overlay->IsVisible() && !notice->IsVisible() && !inputs->IsVisible());
+	assert(menu.set_notice("Status over the menu", true));
+	menu.render();
+	assert(overlay->IsVisible() && notice->IsVisible() && !inputs->IsVisible());
+	menu.clear_replay_inputs();
+	assert(menu.set_replay_inputs(0.5f, 0.5f, 0.25f));
 	assert(menu.set_replay_progress(1, "4x", "1:02:03", "1:02:03"));
+	menu.render();
+	assert(!overlay->IsVisible() && !notice->IsVisible() && !inputs->IsVisible());
+	marker = notice->GetElementById("replay-marker");
+	fill = notice->GetElementById("replay-fill");
+	duration = notice->GetElementById("replay-duration");
+	elapsed = notice->GetElementById("replay-elapsed");
 	assert(elapsed->GetInnerRML() == "1:02:03");
 	assert(marker->GetInnerRML() == "4x" && duration->GetInnerRML() == "1:02:03");
 	assert(marker->GetLocalProperty(Rml::PropertyId::Left)->value.Get<float>() == 100);
@@ -463,12 +681,85 @@ static bool replay_notice_checks(SDL_Window *window, SDL_Renderer *renderer)
 	assert(!menu.set_replay_progress(1.1, "1x", "2:01", "2:01"));
 	menu.close();
 	menu.render();
-	assert(overlay->IsVisible() && notice->IsVisible());
+	assert(overlay->IsVisible() && notice->IsVisible() && inputs->IsVisible());
+	menu.toggle_replay_inputs();
+	menu.render();
+	assert(!overlay->IsVisible() && !notice->IsVisible() && !inputs->IsVisible());
+	assert(menu.set_replay_inputs(-0.5f, 0.25f, 0.75f));
+	menu.render();
+	assert(!inputs->IsVisible() && !notice->IsVisible());
+	menu.clear_replay_inputs();
+	assert(menu.set_replay_inputs(0.25f, 0.5f, 0));
+	menu.render();
+	assert(!inputs->IsVisible());
+	menu.open({"Replay", "", {}});
+	menu.toggle_replay_inputs();
+	menu.render();
+	assert(!inputs->IsVisible() && !notice->IsVisible());
+	menu.close();
+	menu.render();
+	assert(inputs->IsVisible() && notice->IsVisible());
+	assert(inputs->GetElementById("replay-accelerator-fill")->GetLocalProperty(Rml::PropertyId::Height)->value.Get<float>() == 50);
 	assert(menu.set_notice("Paused", false, game_menu::notice_style::notification));
 	assert(notice->IsClassSet("notification") && !notice->IsClassSet("progress"));
 	assert(!notice->GetElementById("replay-marker") && notice->GetFirstChild()->GetInnerRML() == "Paused");
 	assert(menu.set_replay_progress(0, "1x", "0:00", "2:01"));
 	assert(notice->GetElementById("replay-marker") && notice->IsClassSet("progress"));
+	assert(menu.set_replay_inputs(0, 0.75f, 0.2f));
+	menu.open({"Settings", "", {}});
+	menu.render();
+	auto *panel = menu_document->GetElementById("panel");
+	assert(panel);
+	const auto menu_position = panel->GetAbsoluteOffset();
+	const float menu_width = panel->GetBox().GetSize().x;
+	menu.close();
+	for (const SDL_FRect viewport : {
+		SDL_FRect{160, 0, 960, 720}, SDL_FRect{0, 120, 1280, 480},
+		SDL_FRect{640, 180, 640, 360}, SDL_FRect{10.5f, 92.25f, 1000, 375}}) {
+		menu.render(&viewport);
+		const float dp = viewport.h / 720.f;
+		Rml::Vector2f input_position{viewport.x + 24 * dp, viewport.y + 0.35f * viewport.h};
+		Rml::Vector2f progress_position{viewport.x + 24 * dp, viewport.y + viewport.h - 28 * dp};
+		assert(inputs->Project(input_position) && notice->Project(progress_position));
+		const auto input_offset = inputs->GetAbsoluteOffset(), progress_offset = notice->GetAbsoluteOffset();
+		assert(std::abs(input_position.x - input_offset.x) < 1.5f && std::abs(input_position.y - input_offset.y) < 1.5f);
+		assert(std::abs(progress_position.x - progress_offset.x) < 1.5f && std::abs(progress_position.y - progress_offset.y) < 1.5f);
+		menu.open({"Settings", "", {}});
+		menu.render(&viewport);
+		assert(panel->GetAbsoluteOffset().x == menu_position.x && panel->GetBox().GetSize().x == menu_width);
+		menu.close();
+	}
+	int window_width = 0, window_height = 0;
+	assert(SDL_GetWindowSize(window, &window_width, &window_height));
+	assert(SDL_SetWindowSize(window, 960, 960));
+	const SDL_FRect resized_viewport{0, 210, 960, 540};
+	menu.render(&resized_viewport);
+	Rml::Vector2f resized_input_position{18, 399};
+	assert(inputs->Project(resized_input_position));
+	assert(std::abs(resized_input_position.x - inputs->GetAbsoluteOffset().x) < 1.5f);
+	assert(std::abs(resized_input_position.y - inputs->GetAbsoluteOffset().y) < 1.5f);
+	assert(SDL_SetWindowSize(window, window_width, window_height));
+	menu.render();
+	int width = 0, height = 0;
+	assert(SDL_GetCurrentRenderOutputSize(renderer, &width, &height));
+	assert(std::abs(inputs->GetAbsoluteOffset().x - 24 * height / 720.f) < 1.5f);
+	assert(std::abs(inputs->GetAbsoluteOffset().y - 0.35f * height) < 1.5f);
+	assert(SDL_SetWindowSize(window, 2000, 730));
+	menu.set_picture_aspect(48.0f / 9.0f);
+	assert(menu.set_replay_inputs(0.5f, 0.75f, 0.25f));
+	const SDL_FRect wide_viewport{0, 0, 2000, 730};
+	menu.render(&wide_viewport);
+	auto *wheel = inputs->GetElementById("replay-wheel");
+	assert(wheel && inputs->IsVisible());
+	const int center_height = std::min(730, int(std::lround(2000 / (48.0f / 9.0f))));
+	const int center_width = int(std::lround(center_height * 16.0f / 9.0f));
+	assert(ctx->GetDimensions() == Rml::Vector2i(center_width, center_height));
+	const auto wheel_offset = wheel->GetAbsoluteOffset();
+	assert(wheel_offset.x >= 0 && wheel_offset.x <= center_width);
+	assert(SDL_SetWindowSize(window, window_width, window_height));
+	menu.set_picture_aspect(0);
+	menu.render();
+	menu.clear_replay_inputs();
 	assert(menu.set_notice(""));
 	menu.render();
 	assert(!overlay->IsVisible() && !notice->IsClassSet("progress"));
@@ -499,6 +790,11 @@ static bool replay_notice_pictures(SDL_Window *window, SDL_Renderer *renderer, c
 			}
 			if (state == 2) menu.open({"Settings", "", {{"Resume", "", {}, {}, [&] { menu.close(); }}}});
 			else menu.close();
+			if (paused) menu.clear_replay_inputs();
+			else if (!menu.set_replay_inputs(0.5f, 0.75f, 0.25f)) {
+				fprintf(stderr, "Replay notice export: could not set replay inputs\n");
+				return false;
+			}
 			menu.toast("");
 			menu.render();
 			auto surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>(
@@ -521,11 +817,52 @@ static bool replay_notice_pictures(SDL_Window *window, SDL_Renderer *renderer, c
 	return true;
 }
 
+static bool replay_wheel_artwork_check(SDL_Window *window, SDL_Renderer *renderer)
+{
+	game_menu menu;
+	menu_image wheel{2, 2, std::vector<uint8_t>(16, 255)};
+	if (!menu.init(window, renderer, "assets", std::move(wheel))) return false;
+	assert(menu.set_replay_inputs(0.5f, 0.75f, 0.25f));
+	menu.render();
+	auto *overlay = Rml::GetContext("menu")->GetDocument(1);
+	auto *wheel_element = overlay->GetElementById("replay-wheel");
+	auto *accelerator = overlay->GetElementById("replay-accelerator");
+	auto *brake = overlay->GetElementById("replay-brake");
+	assert(wheel_element && wheel_element->GetFirstChild()->GetTagName() == "img");
+	assert(accelerator && brake && accelerator->GetNumChildren() == 2 && brake->GetNumChildren() == 2);
+	return true;
+}
+
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !std::strcmp(argv[1], "--replay-hud-state")) {
+		SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+		assert(SDL_Init(SDL_INIT_VIDEO));
+		auto *window = SDL_CreateWindow("Replay HUD state", 1280, 720, SDL_WINDOW_HIDDEN);
+		assert(window);
+		auto *renderer = SDL_CreateRenderer(window, "software");
+		assert(renderer);
+		replay_hud_state_checks(window, renderer);
+		SDL_DestroyRenderer(renderer);
+		SDL_DestroyWindow(window);
+		SDL_Quit();
+		puts("Replay HUD state: progress visibility and unrelated notices passed");
+		return 0;
+	}
+	if (argc == 2 && !std::strcmp(argv[1], "--triple-display-layout")) {
+		triple_display_geometry_checks();
+		assert(SDL_Init(SDL_INIT_VIDEO));
+		auto *window = SDL_CreateWindow("Triple display menu", 1280, 720, SDL_WINDOW_HIDDEN);
+		assert(window);
+		triple_display_menu_checks(window);
+		SDL_DestroyWindow(window);
+		SDL_Quit();
+		puts("Triple display: monitor geometry and menu layout passed");
+		return 0;
+	}
 	const bool notice_test = argc == 2 && !std::strcmp(argv[1], "--replay-notice-test");
 	if (argc > 1 && !notice_test && (argc != 3 || std::strcmp(argv[1], "--replay-notice-pictures"))) {
-		fprintf(stderr, "usage: host_graphics_test [--replay-notice-test | --replay-notice-pictures output-directory]\n");
+		fprintf(stderr, "usage: host_graphics_test [--replay-hud-state | --replay-notice-test | --replay-notice-pictures output-directory]\n");
 		return 2;
 	}
 	SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
@@ -533,13 +870,14 @@ int main(int argc, char **argv)
 	if (argc == 3 || notice_test) {
 		auto *window = SDL_CreateWindow("Replay notice manual inspection", 1280, 720, SDL_WINDOW_HIDDEN);
 		auto *renderer = window ? SDL_CreateRenderer(window, "software") : nullptr;
-		const bool saved = renderer && (notice_test ? replay_notice_checks(window, renderer)
+		const bool saved = renderer && (notice_test ? replay_notice_checks(window, renderer) &&
+			replay_wheel_artwork_check(window, renderer)
 			: replay_notice_pictures(window, renderer, argv[2]));
 		if (!renderer) fprintf(stderr, "Replay notice export: %s\n", SDL_GetError());
 		SDL_DestroyRenderer(renderer);
 		SDL_DestroyWindow(window);
 		SDL_Quit();
-		if (saved && notice_test) puts("Replay progress: marker/speed/duration updates, persistence, menu visibility and transient-toast coexistence passed");
+		if (saved && notice_test) puts("Replay progress: updates, persistence, menu visibility, toast coexistence and game-viewport anchoring passed");
 		return saved ? 0 : 1;
 	}
 	split_screen_checks();
@@ -549,6 +887,7 @@ int main(int argc, char **argv)
 	assert(renderer);
 	compose_checks(renderer);
 	menu_checks(window, renderer);
+	triple_display_menu_checks(window);
 	SDL_DestroyRenderer(renderer);
 	renderer = SDL_CreateRenderer(window, "gpu");
 	if (!renderer) fprintf(stderr, "GPU graphics tests: %s\n", SDL_GetError());

@@ -17,6 +17,70 @@
 namespace game::vr {
 namespace {
 
+void remove_wheel_matte(menu_image &image, int background)
+{
+	if (background <= 0) {
+		fprintf(stderr, "VR: invalid wheel artwork background palette entry\n");
+		return;
+	}
+	constexpr std::array<SDL_Point, 4> directions{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
+	std::vector<uint8_t> outside(size_t(image.width) * image.height);
+	std::vector<SDL_Point> pending;
+	const auto visit = [&](int x, int y) {
+		const size_t index = size_t(y) * image.width + x;
+		if (!outside[index] && !image.rgba[index * 4 + 3]) {
+			outside[index] = 1;
+			pending.push_back({x, y});
+		}
+	};
+	for (int x = 0; x < image.width; x++) {
+		visit(x, 0);
+		visit(x, image.height - 1);
+	}
+	for (int y = 0; y < image.height; y++) {
+		visit(0, y);
+		visit(image.width - 1, y);
+	}
+	for (size_t i = 0; i < pending.size(); i++) {
+		const auto point = pending[i];
+		for (const auto direction : directions) {
+			const int x = point.x + direction.x, y = point.y + direction.y;
+			if (x >= 0 && x < image.width && y >= 0 && y < image.height) visit(x, y);
+		}
+	}
+	// Only the outside tire edge was blended against the instruction panel's light background.
+	// Leave the wheel's interior metallic highlights intact.
+	for (int y = 0; y < image.height; y++) {
+		for (int x = 0; x < image.width; x++) {
+			const size_t index = size_t(y) * image.width + x;
+			auto *pixel = image.rgba.data() + index * 4;
+			if (!pixel[3] || pixel[0] != pixel[1] || pixel[1] != pixel[2]) continue;
+			bool edge = false;
+			for (const auto direction : directions) {
+				const int nx = x + direction.x, ny = y + direction.y;
+				edge |= nx >= 0 && nx < image.width && ny >= 0 && ny < image.height &&
+					outside[size_t(ny) * image.width + nx];
+			}
+			if (!edge) continue;
+			pixel[3] = uint8_t(255 * std::max(background - int(pixel[0]), 0) / background);
+			pixel[0] = pixel[1] = pixel[2] = 0;
+		}
+	}
+}
+
+const char *raytrace_quality(const std::optional<bool> &enabled, bool half)
+{
+	return !enabled.value_or(false) ? "Off" : half ? "Half" : "Full";
+}
+
+void change_raytrace_quality(std::optional<bool> &enabled, bool &half, int direction)
+{
+	const int current = !enabled.value_or(false) ? 0 : half ? 1 : 2;
+	const int next = (current + direction + 3) % 3;
+	enabled = next != 0;
+	if (next) half = next == 1;
+}
+
 class local_link final : public local_cabinet_link
 {
 public:
@@ -45,6 +109,62 @@ class host final : public game_host, public replay_support
 {
 public:
 	replay_support *replay() override { return this; }
+	menu_image replay_wheel_image() override
+	{
+		if (!ctx) {
+			fprintf(stderr, "VR: replay input artwork requested before host initialization\n");
+			return {};
+		}
+		const auto &rom = ctx->machine.maincpu_rom();
+		menu_image image;
+		// Course-selection panel drawn by FC2B7E, in the first banked data ROM.
+		constexpr size_t address = 0x10e0d5d;
+		constexpr SDL_Rect crop{46, 26, 72, 72};
+		constexpr size_t graphics = 0x10575c8, palette = 0x104a6e8;
+		constexpr size_t cols = 20, rows = 13;
+		if (address + 12 + cols * rows * 2 > rom.size()) {
+			fprintf(stderr, "VR: replay wheel artwork is missing from the data ROM\n");
+			return {};
+		}
+		const auto word = [&](size_t offset) { return uint16_t(rom[offset] | (uint16_t(rom[offset + 1]) << 8)); };
+		const auto dword = [&](size_t offset) { return uint32_t(word(offset)) | (uint32_t(word(offset + 2)) << 16); };
+		if (word(address + 2) != 1 || dword(address + 4) != rows || dword(address + 8) != cols) {
+			fprintf(stderr, "VR: invalid replay wheel artwork descriptor at %zx\n", address);
+			return {};
+		}
+		std::array<uint16_t, cols * rows> entries;
+		for (size_t i = 0; i < entries.size(); i++)
+			entries[i] = uint16_t(word(address) + word(address + 12 + i * 2));
+		for (const auto entry : entries) {
+			if ((entry & 0x3fff) < 0x3900 || (entry & 0x3fff) > 0x39ff) {
+				fprintf(stderr, "VR: invalid replay wheel artwork tile %04x\n", entry);
+				return {};
+			}
+		}
+		image.width = crop.w;
+		image.height = crop.h;
+		image.rgba.reserve(size_t(crop.w) * crop.h * 4);
+		for (int y = crop.y; y < crop.y + crop.h; y++) {
+			for (int x = crop.x; x < crop.x + crop.w; x++) {
+				const uint16_t entry = entries[size_t(y / 8) * cols + x / 8];
+				const size_t tile = (entry & 0x3fff) - 0x3900;
+				const uint16_t bits = word(graphics + tile * 32 + (y % 8) * 4 + ((x % 8) / 4) * 2);
+				const int pen = (bits >> (12 - (x % 4) * 4)) & 0xf;
+				// Omit the panel background and the wheel's red instruction arrows.
+				const bool opaque = pen != 0 && pen != 8 && pen != 12;
+				const uint16_t color = word(palette + ((entry >> 7) & 1) * 32 + pen * 2);
+				const auto channel = [&](int shift) {
+					if (!opaque) return uint8_t(0);
+					const int value = pal5bit((color >> shift) & 31);
+					return uint8_t(color & 0x8000 ? value : value >> 1);
+				};
+				image.rgba.insert(image.rgba.end(), {
+					channel(0), channel(5), channel(10), uint8_t(opaque ? 255 : 0)});
+			}
+		}
+		remove_wheel_matte(image, pal5bit(word(palette + 8 * 2) & 31));
+		return image;
+	}
 	bool replay_enabled() const override { return ctx && ctx->race_replay_enabled; }
 	bool instant_replay_available() const override { return ctx && ctx->machine.work_ram()[0x1138] == 0x14; }
 	bool in_active_race() const override
@@ -454,7 +574,7 @@ public:
 
 	bool booted() override
 	{
-		clear_recording();
+		if (!recording_complete) clear_recording();
 		race_snapshot.reset();
 		race_gameplay.reset();
 		menu_wheel = {};
