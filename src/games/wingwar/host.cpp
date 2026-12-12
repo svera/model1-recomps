@@ -14,6 +14,12 @@ class host final : public game_host
 public:
 	const romset::definition &romset() const override { return ROMSET; }
 	const control_profile &controls() const override { return CONTROLS; }
+	bool in_attract_mode() const override
+	{
+		if (!ctx || ctx->machine.read8(0x40f004) != 0) return false;
+		const auto phase = ctx->machine.read8(0x40f006);
+		return phase >= 2 && phase <= 7;
+	}
 	const local_multiplayer_info *local_multiplayer() const override
 	{
 		static const local_multiplayer_info info{

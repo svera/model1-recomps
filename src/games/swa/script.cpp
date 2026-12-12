@@ -4,7 +4,7 @@
 // use visual Gunner aiming to complete the opening objective.
 //
 // The battery RAM the checks read was found by watching runs against the screen, not from the
-// program's code: 0x40f008 the sequence (1-2 attract, 11-13 credited and playing, 14 game over and
+// program's code: 0x40f008 the sequence (1-9 attract, 11-13 credited and playing, 14 game over and
 // rankings, then attract again), 0x40f334 the time left in 1/30 s (TIME on screen), 0x40f410 and
 // 0x40f510 the Pilot's and Gunner's scores (BCD), 0x40f100 the PILOT rankings (ten 8-byte entries:
 // BCD score, a name) and 0x40f150 the PILOT & GUNNER ones (ten 12-byte entries: the team's total,

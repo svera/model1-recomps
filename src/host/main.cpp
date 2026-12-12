@@ -4703,6 +4703,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 #endif
 				read_cabinet_inputs(p);
 				c.game->before_frame();
+				if (menu_plays_attract) suppress_game_inputs(c.machine);
 			}
 			if (paused || controller_restart_pending) {
 				frame_clock.reset();
@@ -7658,6 +7659,7 @@ int main(int argc, char **argv)
 	};
 	auto apply_frame_inputs = [&] {
 		game_part.before_frame();
+		if (menu_plays_attract) suppress_game_inputs(m);
 		if (!hud_benchmark && recording) {
 			if (record.frames.size() < input_replay::MAX_FRAMES) record.frames.push_back(input_replay::capture(m));
 			else { save_recording("frame limit reached"); recording = false; }

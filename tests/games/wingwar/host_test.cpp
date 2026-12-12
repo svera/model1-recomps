@@ -14,6 +14,7 @@ int main(int argc, char **argv)
 	regions.title = game::wingwar::ID;
 	model1 machine(std::move(regions));
 	auto host = make_game_host();
+	assert(!host->in_attract_mode());
 	assert(host->local_multiplayer() && !host->local_multiplayer()->live_monitor && host->supports_lan());
 	const auto config = host->local_lan_config();
 	assert(config.mode == LAN_LINK && config.max_devices == 2);
@@ -316,9 +317,24 @@ int main(int argc, char **argv)
 			style->m_inputs[0] = 0xff;
 			for (int f = 0; f < 90; f++) style->run_frame();
 		};
+		assert(style_host->in_attract_mode());
+		style->set_drawing(false);
+		unsigned attract_phases = 0;
+		for (int f = 0; f < 7200; f++) {
+			style->run_frame();
+			assert(style_host->in_attract_mode());
+			attract_phases |= 1u << style->read8(0x40f006);
+		}
+		assert(attract_phases == 0xfc);
+		style->set_drawing(true);
+		press(0x04);
+		assert(!style_host->in_attract_mode());
+		boot();
+		assert(style_host->in_attract_mode());
 		assert(style->read8(0x40f200) == 0);
 		press(0x10);
 		assert(style->read8(0x40f006) == 0x0c && style->read8(0x40f007) == 3);
+		assert(!style_host->in_attract_mode());
 		assert(style_host->can_join_local_cabinet());
 		bool mode_selection = false, gameplay = false;
 		for (int f = 0; f < 5000; f++) {
