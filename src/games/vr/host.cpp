@@ -445,7 +445,7 @@ private:
 		static const std::array<const char *, 4> names{ "Car color", "Race type", "Course select", "Difficulty" };
 		static const std::array<const char *, 4> help{
 			"Your car's color in a race, including standalone play. Demo cars keep their arcade colors. Changing it restarts the game when the menu closes.",
-			"The arcade's Normal or Grand Prix race mode for both players. Applies to linked races; solo races are unchanged. "
+			"The arcade's Normal race or 20-lap Grand Prix for all players, including solo play. "
 			"Changing it restarts the game when the menu closes.",
 			"Majority vote: you choose the course before each race (linked cabinets take the most votes). A course here is raced every time, "
 			"skipping the course choice for the gears only. Changing it restarts the game when the menu closes.",
@@ -459,8 +459,7 @@ private:
 			{ "Easy", "Normal", "Hard", "Hardest" }
 		} };
 		for (size_t i = 0; i < names.size(); i++)
-			if (((i == size_t(machine_setting::course_select) || i == size_t(machine_setting::race_type)) ? shared : cabinet) &&
-				(i != size_t(machine_setting::race_type) || ctx->link_player != 0))
+			if ((i == size_t(machine_setting::course_select) || i == size_t(machine_setting::race_type)) ? shared : cabinet)
 				items.insert(cabinet ? items.end() - 1 : items.end(), { names[i], help[i],
 				[this, i] {
 					const int value = machine_choices[i];
@@ -532,7 +531,7 @@ public:
 		if (phase != 0x12 || race_snapshot) return;
 		auto state = std::dynamic_pointer_cast<gameplay_state>(ctx->machine.game_state());
 		model1::simulation_state snapshot;
-		if (state && ctx->machine.save_simulation_state(snapshot)) {
+		if (state && ctx->machine.save_simulation_state(snapshot, true)) {
 			race_snapshot.emplace(std::move(snapshot));
 			race_gameplay = *state;
 		}
@@ -547,7 +546,7 @@ public:
 		const uint8_t phase = ctx->machine.work_ram()[0x1138];
 		if (phase < 0x12 || phase > 0x14) return false;
 		auto state = std::dynamic_pointer_cast<gameplay_state>(ctx->machine.game_state());
-		if (!state || !ctx->machine.load_simulation_state(*race_snapshot)) return false;
+		if (!state || !ctx->machine.load_simulation_state(*race_snapshot, true)) return false;
 		clear_recording();
 		const bool current_extended = state->extended_draw_distance;
 		const bool current_lod = state->lod;
@@ -572,6 +571,11 @@ public:
 		return game::vr::in_attract_mode(ctx->machine) || in_course_selection(ctx->machine);
 	}
 
+	void before_boot() override
+	{
+		apply_cabinet_role();
+	}
+
 	bool booted() override
 	{
 		if (!recording_complete) clear_recording();
@@ -582,9 +586,7 @@ public:
 		language_before.reset();
 		machine_before.reset();
 		const bool monitor_changed = set_monitor_type(ctx->machine, 0);
-		const bool link_changed = ctx->standalone_cabinet ? set_standalone(ctx->machine) :
-			ctx->link_player == 3 ? set_live_monitor(ctx->machine) :
-			ctx->link_player && set_link_player(ctx->machine, ctx->link_player);
+		const bool link_changed = apply_cabinet_role();
 		bool color_changed = false;
 		if (default_blue_pending && machine_setting_value(ctx->machine, machine_setting::car_color) >= 0) {
 			color_changed = set_machine_setting(ctx->machine, machine_setting::car_color, 1);
@@ -638,7 +640,7 @@ private:
 		return [snapshot, gameplay](model1 &machine) {
 			auto target = std::dynamic_pointer_cast<gameplay_state>(machine.game_state());
 			if (snapshot->link && !machine.link())
-				machine.enable_link({}, snapshot->link_external_clock);
+				machine.enable_link({}, snapshot->link_external_clock, snapshot->link_single_racer);
 			if (!target || !machine.load_simulation_state(*snapshot, true)) return false;
 			*target = *gameplay;
 			return true;
@@ -764,6 +766,25 @@ private:
 
 	menu_steering menu_wheel;
 	std::optional<uint64_t> steering_frame;
+	bool apply_cabinet_role()
+	{
+		auto &machine = ctx->machine;
+		if (ctx->link_player == 0) {
+			const int race = machine_setting_value(machine, machine_setting::race_type);
+			if (race < 0) return false;
+			if (race == 1) {
+				if (!machine.link()) machine.enable_link({}, false, true);
+				return set_link_player(machine, 1);
+			}
+			if (machine.link_single_racer()) machine.disable_link();
+			return set_standalone(machine);
+		}
+		if (machine.link_single_racer()) machine.disable_link();
+		return ctx->standalone_cabinet ? set_standalone(machine) :
+			ctx->link_player == 3 ? set_live_monitor(machine) :
+			set_link_player(machine, ctx->link_player);
+	}
+
 	bool apply_settings()
 	{
 		bool changed = apply_language();
@@ -777,6 +798,7 @@ private:
 			}
 			machine_before.reset();
 		}
+		if (changed) apply_cabinet_role();
 		return changed;
 	}
 
