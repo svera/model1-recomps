@@ -4685,6 +4685,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 #endif
 			for (int p = 0; p < cabinet_count; p++) {
 				auto &c = *cabinets[p];
+				c.machine.set_attract_menu_open(join_overlay.is_open() && menu_plays_attract);
 				c.machine.set_parts_mode(c.compose_enabled);
 #ifdef __ANDROID__
 				const bool arcade_skip = !c.machine.smooth() && !lan_booting;
@@ -8629,6 +8630,7 @@ int main(int argc, char **argv)
 				if (q < frame_bytes * 3 / 2) low = int(std::ceil(QUEUED - double(q) / frame_bytes));
 			}
 			frame_clock += dt * rate;
+			m.set_attract_menu_open(menu.is_open() && menu_plays_attract);
 			m.set_parts_mode(on_gpu());
 #ifdef __ANDROID__
 			const bool arcade_parts = !m.smooth() &&

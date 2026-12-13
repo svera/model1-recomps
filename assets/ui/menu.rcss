@@ -1,4 +1,4 @@
-/* The in-game menu. Sizes are in dp: the host sets 1dp = 1/720 of the window's height.
+/* The in-game menu. Sizes are in dp: the host sets 1dp = 1/720 of the picture's height.
    The rows shrink and scroll to leave room for the help and footer.
    Gradients are the vertex-colour kind (horizontal-gradient): the SDL renderer has no shaders. */
 

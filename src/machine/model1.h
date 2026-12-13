@@ -303,6 +303,7 @@ public:
 	// Frames run without drawing them (the display lists' uploads still happen, as MAME's skip).
 	void set_drawing(bool on) { m_draw = on; }
 	bool drawing() const { return m_draw; }
+	void set_attract_menu_open(bool open) { m_attract_menu_open = open; }
 	// Draws the picture last shown again, at the current settings (a change of scale, shape or
 	// filter while paused or in the menu): the same moment, from what it was drawn from, even when
 	// frames have run since without a new picture shown (a held scene change or camera cut). The
@@ -771,6 +772,7 @@ private:
 	void scale_sky(const sky_art &a);
 	void draw_sky(bitmap_rgb32 &bitmap, float dx, float dy);   // dx, dy: smooth motion's shift
 	bool m_draw = true;
+	bool m_attract_menu_open = false;
 	bool m_scene_recording = false;
 	void capture_arcade_frame();
 	void draw_arcade_frame();

@@ -26,6 +26,71 @@
 
 struct model1_video_test
 {
+	static void ranking_caption_rom(const char *dir)
+	{
+		model1 m(load_regions(dir, game::id{"vr"}));
+		m.reset();
+		for (int f = 0; f < 900; f++) m.run_frame();
+		game::vr::set_language(m, 1);
+		std::set<int> seen;
+		int entries = 0;
+		for (int course : {1, 2, 3}) {
+			game::vr::set_machine_setting(m, game::vr::machine_setting::course_select, course);
+			m.reset();
+			m.set_attract_menu_open(true);
+			for (int f = 1; f <= 1000; f++) {
+				m.run_frame();
+				const auto first = m.tile_word(4 * 64 + 9);
+				int kind = -1;
+				if (m.tile_word(4 * 64 + 8) == 0x8303 && first == 0x8302) kind = 0;
+				else if (first == 0x830a) kind = 1;
+				else if (first == 0x8303) kind = 2;
+				if (kind < 0) continue;
+				seen.insert(kind);
+				const auto hidden = m.m_gameplay.attract_menu_hidden_tiles();
+				auto contains = [&](int entry) {
+					return std::find(hidden.begin(), hidden.end(), entry) != hidden.end();
+				};
+				assert(contains(4 * 64 + (kind == 0 ? 8 : 9)));
+				assert(contains(4 * 64 + (kind == 0 ? 54 : 52)));
+				const int entry = 0x1000 + 12 * 64 + 12;
+				if (m.tile_word(entry) & 0x8000) {
+					assert(contains(entry));
+					entries++;
+				}
+			}
+		}
+		assert(seen.size() == 3 && entries > 0);
+		puts("VR attract-menu rankings: Beginner, Medium and Expert headings and entries hidden");
+	}
+	static void viewing_caption_rom(const char *dir)
+	{
+		model1 m(load_regions(dir, game::id{"vr"}));
+		m.reset();
+		for (int f = 0; f < 900; f++) m.run_frame();
+		for (int language : {0, 1}) {
+			game::vr::set_language(m, language);
+			m.reset();
+			m.set_attract_menu_open(true);
+			int observed = 0;
+			for (int f = 1; f <= 3300; f++) {
+				m.run_frame();
+				const int row = language ? 14 : 15, col = language ? 15 : 22;
+				if (m.tile_word(row * 64 + col) == 0xa99e) {
+					observed++;
+					const auto hidden = m.m_gameplay.attract_menu_hidden_tiles();
+					auto contains = [&](int entry) {
+						return std::find(hidden.begin(), hidden.end(), entry) != hidden.end();
+					};
+					assert(contains(row * 64 + col));
+					assert(contains(2 * 64 + (language ? 9 : 17)));
+					assert(contains((language ? 19 : 20) * 64 + (language ? 15 : 22)));
+				}
+			}
+			assert(observed > 300);
+		}
+		puts("VR attract-menu viewing instructions: both languages and animated labels hidden");
+	}
 	static void road_shadow_rom(const char *dir)
 	{
 		model1 m(load_regions(dir, game::id{"vr"}));
@@ -4531,6 +4596,82 @@ struct model1_video_test
 				}
 		}
 		puts("Free camera GPU commands: backdrops and 3D retained, overlay commands omitted, restored on exit");
+	}
+
+	static void game_2d_layer_visibility()
+	{
+		model1::regions regions;
+		regions.title = game::id{"vr"};
+		model1 m(std::move(regions));
+		auto put = [&](int map, int x, int y, uint16_t value) {
+			m.tile_write(map * 0x1000 + y * 64 + x, value);
+		};
+		auto contains = [&](uint16_t entry) {
+			const auto hidden = m.m_gameplay.attract_menu_hidden_tiles();
+			return std::find(hidden.begin(), hidden.end(), entry) != hidden.end();
+		};
+		int x = 24;
+		for (uint16_t v : {0x8201, 0x8202, 0x8201, 0x8202, 0x8205, 0x8205}) put(0, x++, 4, v);
+		put(1, 12, 12, 0x8245);
+		put(0, 5, 44, 0x84e4); put(0, 6, 44, 0x84e5);
+		put(0, 7, 44, 0x852c); put(0, 8, 44, 0x852d);
+		put(0, 17, 36, 0xa081); put(0, 18, 36, 0xa082);
+		put(0, 19, 36, 0xa0a5); put(0, 20, 36, 0xa0a6);
+		put(0, 59, 45, 0x90a9);
+		put(0, 20, 20, 0x9f00);
+		assert(contains(4 * 64 + 24) && contains(0x1000 + 12 * 64 + 12));
+		assert(contains(36 * 64 + 17) && contains(44 * 64 + 5));
+		assert(!contains(45 * 64 + 59));
+		assert(!contains(20 * 64 + 20));
+		m.set_render_scale(2);
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		const auto before = m.m_tiles.layer_revision(1);
+		m.set_attract_menu_open(true);
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		const auto hidden_revision = m.m_tiles.layer_revision(1);
+		assert(hidden_revision > before && m.tile_word(4 * 64 + 24) == 0x8201);
+		m.set_attract_menu_open(false);
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		assert(m.m_tiles.layer_revision(1) > hidden_revision);
+		model1::gpu_parts parts;
+		m.m_parts = &parts;
+		m.set_attract_menu_open(true);
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		m.m_parts = nullptr;
+		assert(std::any_of(parts.ops.begin(), parts.ops.end(),
+			[](const auto &op) { return op.tex == model1::TEX_TOP; }));
+		assert(std::any_of(parts.ops.begin(), parts.ops.end(),
+			[](const auto &op) { return op.tex == model1::TEX_MID; }));
+		put(0, 24, 4, 0x8020);
+		assert(!contains(0x1000 + 12 * 64 + 12));
+		x = 26;
+		for (uint16_t v : {0x8201, 0x8202, 0x8201, 0x8202, 0x8205, 0x8205}) put(0, x++, 4, v);
+		put(0, 8, 4, 0x8303); put(0, 54, 4, 0x8202);
+		assert(contains(4 * 64 + 8) && contains(4 * 64 + 54));
+		assert(contains(0x1000 + 12 * 64 + 12));
+		put(0, 26, 4, 0x8020);
+		assert(!contains(0x1000 + 12 * 64 + 12));
+		put(0, 14, 36, 0xa06e); put(0, 15, 36, 0xa055);
+		put(0, 16, 36, 0xa09a); put(0, 17, 36, 0xa0af);
+		assert(contains(36 * 64 + 14));
+		put(0, 14, 36, 0x9f00);
+		assert(!contains(36 * 64 + 14));
+		put(0, 9, 2, 0xa9cc); put(0, 10, 2, 0xa9cd);
+		put(0, 11, 2, 0xa9ce); put(0, 12, 2, 0xa9cf);
+		put(0, 15, 19, 0x81cd);
+		put(0, 59, 2, 0xa780);
+		assert(contains(2 * 64 + 9) && contains(19 * 64 + 15));
+		assert(!contains(2 * 64 + 59));
+		put(0, 9, 2, 0x8020);
+		assert(!contains(19 * 64 + 15));
+		put(0, 17, 2, 0xa801); put(0, 18, 2, 0xa802);
+		put(0, 19, 2, 0xa801); put(0, 20, 2, 0xa802);
+		put(0, 16, 3, 0xa80d); put(0, 17, 3, 0xa80e);
+		put(0, 18, 3, 0xa80f); put(0, 19, 3, 0xa810);
+		assert(contains(2 * 64 + 17) && contains(19 * 64 + 15));
+		put(0, 16, 3, 0x8020);
+		assert(!contains(19 * 64 + 15));
+		puts("VR attract-menu caption selection and tile restoration passed");
 	}
 
 	static void cockpit_coverage()
@@ -9590,6 +9731,18 @@ struct model1_video_test
 
 int main(int argc, char **argv)
 {
+	if (argc > 2 && std::string(argv[1]) == "--ranking-caption-rom") {
+		model1_video_test::ranking_caption_rom(argv[2]);
+		return 0;
+	}
+	if (argc > 2 && std::string(argv[1]) == "--viewing-caption-rom") {
+		model1_video_test::viewing_caption_rom(argv[2]);
+		return 0;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--2d-layer-visibility") {
+		model1_video_test::game_2d_layer_visibility();
+		return 0;
+	}
 	if (argc > 2 && std::string(argv[1]) == "--raytrace-podium-rom") {
 		model1_video_test::raytrace_podium_rom(argv[2]);
 		puts("Ray-tracing podium ROM tests passed");
@@ -9829,6 +9982,7 @@ int main(int argc, char **argv)
 	model1_video_test::rear_camera_list_pivot();
 	model1_video_test::free_camera_hides_tile_layers();
 	model1_video_test::free_camera_parts_layers();
+	model1_video_test::game_2d_layer_visibility();
 	model1_video_test::narrow_screen_backdrops();
 	if (argc > 2 && std::string(argv[2]) == "--swa-name-fall") {
 		for (float aspect : { 4.0f / 3, 16.0f / 9 }) model1_video_test::swa_name_fall(argv[1], aspect);

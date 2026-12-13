@@ -1,4 +1,5 @@
 #include "menu.h"
+#include "cabinet_display.h"
 #include <RmlUi/Core.h>
 #include "RmlUi_Platform_SDL.h"
 #include "RmlUi_Renderer_SDL.h"
@@ -71,15 +72,41 @@ bool get_menu_render_area(SDL_Renderer *renderer, float aspect, menu_render_area
 		fprintf(stderr, "menu: render output size: %s\n", SDL_GetError());
 		return false;
 	}
-	area = { width, height, 0, 0, 0, width };
-	if (aspect <= 0 && height > 0) aspect = float(width) / height;
-	if (width > 0 && height > 0 && aspect >= 48.0f / 9.0f) {
-		area.height = std::min(height, int(std::lround(width / (48.0f / 9.0f))));
-		area.width = int(std::lround(area.height * 16.0f / 9.0f));
-		area.left = (width - area.width) / 2;
-		area.top = (height - area.height) / 2;
-		area.picture_width = std::min(width, int(std::lround(area.height * 48.0f / 9.0f)));
-		area.picture_left = (width - area.picture_width) / 2;
+	if (width <= 0 || height <= 0) {
+		fprintf(stderr, "menu: invalid render output size %dx%d\n", width, height);
+		return false;
+	}
+	int logical_width = 0, logical_height = 0;
+	SDL_RendererLogicalPresentation presentation = SDL_LOGICAL_PRESENTATION_DISABLED;
+	if (!SDL_GetRenderLogicalPresentation(renderer, &logical_width, &logical_height, &presentation)) {
+		fprintf(stderr, "menu: get logical presentation: %s\n", SDL_GetError());
+		return false;
+	}
+	const bool logical_picture = presentation == SDL_LOGICAL_PRESENTATION_LETTERBOX &&
+		logical_width > 0 && logical_height > 0 &&
+		(aspect <= 0 || std::fabs(float(logical_width) / logical_height - aspect) < 0.002f);
+	if (aspect <= 0)
+		aspect = logical_picture ? float(logical_width) / logical_height :
+			std::clamp(float(width) / height, 4.0f / 3.0f, 48.0f / 9.0f);
+	SDL_FRect picture;
+	if (logical_picture) {
+		if (!SDL_GetRenderLogicalPresentationRect(renderer, &picture)) {
+			fprintf(stderr, "menu: get picture bounds: %s\n", SDL_GetError());
+			return false;
+		}
+	} else {
+		picture = cabinet_picture_rect({0, 0, width, height}, aspect);
+	}
+	const int left = int(std::lround(picture.x)), top = int(std::lround(picture.y));
+	const int picture_width = int(std::lround(picture.w)), picture_height = int(std::lround(picture.h));
+	if (picture_width <= 0 || picture_height <= 0) {
+		fprintf(stderr, "menu: invalid picture size %dx%d\n", picture_width, picture_height);
+		return false;
+	}
+	area = {picture_width, picture_height, left, top, left, picture_width};
+	if (aspect >= 48.0f / 9.0f) {
+		area.width = std::min(area.width, int(std::lround(area.height * 16.0f / 9.0f)));
+		area.left = left + (area.picture_width - area.width) / 2;
 	}
 	return true;
 }
@@ -665,7 +692,7 @@ void game_menu::render(const SDL_FRect *game_viewport)
 		(m_notice_style != notice_style::progress || m_replay_inputs_enabled);
 	if (!m_open && m_fps.empty() && !visible_notice && !m_toast_until &&
 		!(m_replay_inputs_visible && m_replay_inputs_enabled)) return;
-	// The menu uses the window, except on triple displays where it is bound to the center panel.
+	// The menu uses the picture, with triple displays bound to their center panel.
 	int lw = 0, lh = 0;
 	SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
 	if (!SDL_GetRenderLogicalPresentation(m->ren, &lw, &lh, &mode)) {
@@ -676,13 +703,12 @@ void game_menu::render(const SDL_FRect *game_viewport)
 		if (!SDL_SetRenderLogicalPresentation(m->ren, lw, lh, mode))
 			fprintf(stderr, "menu: restore logical presentation: %s\n", SDL_GetError());
 	};
-	if (!SDL_SetRenderLogicalPresentation(m->ren, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED)) {
-		fprintf(stderr, "menu: disable logical presentation: %s\n", SDL_GetError());
-		return;
-	}
 	menu_render_area area;
 	if (!get_menu_render_area(m->ren, m_picture_aspect, area)) {
-		restore_presentation();
+		return;
+	}
+	if (!SDL_SetRenderLogicalPresentation(m->ren, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED)) {
+		fprintf(stderr, "menu: disable logical presentation: %s\n", SDL_GetError());
 		return;
 	}
 	SDL_Rect previous_viewport;

@@ -849,6 +849,39 @@ gameplay_callbacks create_gameplay(model1 &machine)
 			(!camera->owner || camera->owner == machine.read32(0x501320));
 	};
 	callbacks.replay_overlay = [&machine] { return replay_caption_tiles(machine); };
+	callbacks.attract_menu_hidden_tiles = [&machine] {
+		std::vector<uint16_t> hidden;
+		auto matches = [&](int row, int col, std::initializer_list<uint16_t> values) {
+			for (uint16_t value : values)
+				if (machine.tile_word(row * 64 + col++) != value) return false;
+			return true;
+		};
+		auto hide = [&](int map, int left, int top, int right, int bottom) {
+			for (int y = top; y < bottom; y++)
+				for (int x = left; x < right; x++) {
+					const uint16_t at = uint16_t(map * 0x1000 + y * 64 + x);
+					if (machine.tile_word(at) & 0x8000) hidden.push_back(at);
+				}
+		};
+		// The course ranking's heading is on map 0; its entries and car pictures are on map 1.
+		if (matches(4, 24, {0x8201, 0x8202, 0x8201, 0x8202, 0x8205, 0x8205}) ||
+			matches(4, 26, {0x8201, 0x8202, 0x8201, 0x8202, 0x8205, 0x8205})) {
+			hide(0, 8, 4, 55, 11);
+			hide(1, 9, 11, 53, 34);
+		}
+		// The viewing-mode instructions, including the animated buttons and their labels.
+		if ((matches(2, 17, {0xa801, 0xa802, 0xa801, 0xa802}) &&
+			matches(3, 16, {0xa80d, 0xa80e, 0xa80f, 0xa810})) ||
+			matches(2, 9, {0xa9cc, 0xa9cd, 0xa9ce, 0xa9cf}))
+			hide(0, 4, 2, 59, 21);
+		// Blinking coin/start prompts use the same three rows of the first map.
+		if (matches(36, 17, {0xa081, 0xa082, 0xa0a5, 0xa0a6}) ||
+			matches(36, 14, {0xa06e, 0xa055, 0xa09a, 0xa0af}))
+			hide(0, 14, 36, 48, 39);
+		if (matches(44, 5, {0x84e4, 0x84e5, 0x852c, 0x852d}))
+			hide(0, 5, 44, 21, 47);
+		return hidden;
+	};
 	callbacks.replay_camera_anchor_model = [&machine](uint32_t owner, uint32_t polygon) {
 		if (owner < 0x400d00 || owner > 0x403280 || (owner - 0x400d00) % 0x280 ||
 			!(machine.read32(owner) & 0x80000000)) return false;

@@ -77,7 +77,7 @@ public:
 
 	// Takes the event if the menu is open; true when it was used.
 	bool handle_event(const SDL_Event &e);
-	// The menu uses window pixels; an optional game-picture rectangle anchors and scales the HUD.
+	// The menu uses picture pixels; an optional game-picture rectangle anchors and scales the HUD.
 	void render(const SDL_FRect *game_viewport = nullptr);
 
 	struct impl;

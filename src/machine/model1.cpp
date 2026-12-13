@@ -1930,7 +1930,9 @@ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
 	view->ayys = sin(view->ayy);
 	if (m_regions.replay_presentation) update_replay_camera();
 
-	if (m_tiles_updated != m_frame) {                // (once per game frame)
+	const bool hidden_changed = m_tiles.set_hidden_entries(m_attract_menu_open && m_gameplay.attract_menu_hidden_tiles
+		? m_gameplay.attract_menu_hidden_tiles() : std::vector<uint16_t>{});
+	if (m_tiles_updated != m_frame || hidden_changed) {
 		android_frame_trace decode("M1 tile decode");
 		const uint64_t t0 = trace_ns();
 		m_work.tiles_full += m_tiles.all_to_decode();
