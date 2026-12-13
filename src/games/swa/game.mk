@@ -9,7 +9,13 @@ swa_LOCK_SCENARIOS = default gunner training continue progression recording comp
 swa_LOCK_FRAMES ?= 38400
 swa_LOCK_FRAMES_complete ?= 57600
 
-$(OBJ)/tests/games/swa/profile_test.o $(OBJ)/tests/games/swa/controls_test.o $(OBJ)/tests/games/swa/dsb_test.o: CXXFLAGS += $(SDL_CFLAGS)
+$(OBJ)/tests/games/swa/profile_test.o $(OBJ)/tests/games/swa/controls_test.o $(OBJ)/tests/games/swa/dsb_test.o $(OBJ)/tests/games/swa/host_test.o: CXXFLAGS += $(SDL_CFLAGS)
+$(BIN)/swa_host_test: $(OBJ)/tests/games/swa/host_test.o $(OBJ)/src/games/swa/host.o $(OBJ)/src/games/swa/romset.o $(call objs,$(ROMSET)) $(GAMES_LINK)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
+test-swa-host: $(BIN)/swa_host_test swa-regions
+	$(BIN)/swa_host_test build/swa
+.PHONY: test-swa-host
 $(BIN)/swa_profile_test: $(OBJ)/tests/games/swa/profile_test.o $(GAMES_LINK)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)

@@ -15,6 +15,12 @@ class host final : public game_host
 public:
 	const romset::definition &romset() const override { return ROMSET; }
 	const control_profile &controls() const override { return CONTROLS; }
+	bool in_attract_mode() const override
+	{
+		if (!ctx || ctx->machine.in_test_menu_mode()) return false;
+		const auto sequence = ctx->machine.read8(0x40f008);
+		return sequence >= 1 && sequence <= 9;
+	}
 
 	uint8_t analog_key_input(model1 &machine, int channel, bool low, bool high, uint8_t value,
 		bool exponential_steering = false) override

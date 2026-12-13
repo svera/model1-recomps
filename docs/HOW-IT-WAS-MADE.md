@@ -1365,7 +1365,8 @@ play segment. The linked paths revealed missing native entries, now retained in
 `src/games/wingwar/native_entries.txt` and the shipped map. These phase values are observations,
 not a complete description of gameplay or a verified match result. The test does not establish
 that players can see or damage each other, cover other match outcomes, or validate the visual
-layout.
+layout. The standalone attract cycle spans phases `2` through `7`; the service menu retains
+the current phase while setting the busy byte at `0x40f004`.
 
 The host sets standalone or linked roles before boot using the checksum-protected settings record,
 waits for the ROM's busy-to-ready transition, and permits a queued join in phase `2` (the
@@ -2734,7 +2735,8 @@ playback remains muted.
 Completed and multiplayer replay menus offer Back to replay, Exit replay and Quit.
 Live Monitor remains hidden during replay, and race-disrupting choices remain
 unavailable during a race.
-Opening the menu during an unpaused, non-LAN Virtua Racing attract sequence
+Opening the menu during an unpaused, non-LAN attract sequence in Virtua Racing,
+Star Wars Arcade or Wing War
 instead leaves the simulation running with game inputs suppressed and audio
 silenced until the menu closes. In this mode there is no dedicated close-menu
 item; dismiss controls close it. This applies only when all local cabinets are in attract
@@ -5679,7 +5681,7 @@ state the screen helped identify.
 
 | Battery RAM address | Observation used by the checks |
 |---|---|
-| `0x40f008` | Sequence: 1-2 attract, 11-13 credited/playing, 14 game over and rankings |
+| `0x40f008` | Sequence: 1-9 attract, 11-13 credited/playing, 14 game over and rankings |
 | `0x40f334` | Time remaining, little-endian 16-bit, in 1/30 second units |
 | `0x40f410`, `0x40f510` | Pilot and Gunner scores, 32-bit BCD |
 | `0x40f100` | Ten Pilot ranking entries, eight bytes each |
@@ -7256,7 +7258,7 @@ screen, not from the program's code:
 
 | Address | Observed meaning |
 |---|---|
-| `0x40f008` | sequence: 1–2 attract, 11–13 credited and playing, 14 game over and rankings |
+| `0x40f008` | sequence: 1–9 attract, 11–13 credited and playing, 14 game over and rankings |
 | `0x40f009` | observed subsequence with sequence 13: 1 mode/intro, 3 opening flight, 4 next-objective briefing, 5 next stage, 12 continue offer (unset clock) |
 | `0x40f0e0` | credit counter |
 | `0x40f334` | time left, 16-bit, in 1/30 s (the HUD's TIME) |
