@@ -16,6 +16,8 @@ struct gpu3d_rt_receiver;
 
 namespace model1_raytrace {
 
+constexpr uint32_t receiver_only_source = UINT32_MAX - 1;
+
 struct triangle
 {
 	glm::vec3 a, b, c;

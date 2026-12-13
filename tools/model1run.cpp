@@ -81,8 +81,8 @@ int main(int argc, char **argv)
 			fprintf(stderr, "M1_RT_GPU requires M1_RT_SHADOWS=1 or M1_RT_REFLECTIONS=1\n");
 			return 1;
 		}
-		if (title != game::id{"vr"}) {
-			fprintf(stderr, "M1_RT_GPU requires --game vr\n");
+		if (!game::get_video(title).raytrace) {
+			fprintf(stderr, "M1_RT_GPU requires a game with ray tracing support\n");
 			return 1;
 		}
 #if M1_RUN_METAL

@@ -99,6 +99,7 @@ struct surface_effects
 {
 	uint16_t material;
 	bool raytrace = true;
+	bool raytrace_occluder = true; // false keeps receivers but omits this face from the BVH
 	bool hidden = false;
 	reflection_surface reflection = reflection_surface::none;
 	float emissive = 0; // relative local-light intensity
@@ -117,6 +118,7 @@ struct object_effects
 {
 	bool hidden = false;
 	bool raytrace = true;
+	bool raytrace_occluder = true; // false keeps receivers but omits this object from the BVH
 	int lightmode = -1;
 	std::function<void(float &, float &, float &)> point;
 	std::function<void(float &, float &, float &)> normal;

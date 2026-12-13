@@ -3197,7 +3197,8 @@ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double
 			}
 		}
 		pair_extras(a, b, extra_match);
-		// The old copy may be relative to a different scenery anchor.
+		// Copies may move to another scenery anchor between lists. Express the older local
+		// transform in the blended carrier's older coordinates before interpolating it.
 		for (size_t i = 0; i < nb; i++) {
 			if (!m_blend_ok[i] || extra_match[i] < 0 || m_extra_pair[i].empty()) continue;
 			const glm::mat4 rebase = glm::affineInverse(from[i]) * to_mat(a.slots[extra_match[i]].mat);
