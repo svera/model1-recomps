@@ -57,10 +57,35 @@ def paused_steps():
     assert samples[7][:2] == (0, 1), log
 
 
+def boundary_directions():
+    samples, _, log = run_session(
+        "3500:p,3520:down,3540:return,3600:home,3700:up,3800:up,"
+        "13000:status,13100:down,13200:down,14000:status,"
+        "14100:left,14400:status,14500:up,14600:up,22000:status,22500:status,"
+        "22600:down,22650:down,22700:dpadright,23000:status,23200:close",
+        bootstrap="10:resize,15:testpads,20:1,30:tab,300:1,600:up-tab")
+    assert len(samples) == 6, log
+    end = samples[0][2]
+    assert end > 20 and samples[0][:2] == samples[1][:2] == (end, 1), log
+    assert 0 < samples[2][0] < end - 1 and samples[2][1] == 0, log
+    assert samples[3][:2] == samples[4][:2] == (0, 1), log
+    assert 1 < samples[5][0] < end and samples[5][1] == 0, log
+    audio = [int(value) for value in re.findall(
+        r"two cabinets: audio paused=-?\d+ queued=-?\d+ speed=[\d.]+ replay=(\d+)", log)]
+    assert audio == [0, 0, 1, 0, 0, 1], log
+
+
+if sys.argv[3:] == ["--boundary-controls"]:
+    boundary_directions()
+    print("Replay: keyboard and controller resume continuous playback after boundary holds")
+    sys.exit(0)
+
 paused_steps()
 if sys.argv[3:] == ["--paused-steps"]:
     print("Replay: paused keyboard and controller steps stay paused; reverse playback still works")
     sys.exit(0)
+
+boundary_directions()
 
 samples, live, log = run_session(
     "3500:p,3520:down,3540:return,3600:home,3700:status,"

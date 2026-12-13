@@ -50,6 +50,7 @@ public:
 			viewer = std::move(next_viewer);
 			playback = std::move(next_player);
 			is_paused = paused_view;
+			boundary_hold = false;
 			is_instant = instant;
 			if (instant) source.freeze_race_recording();
 			return {};
@@ -64,7 +65,7 @@ public:
 		recording.reset();
 		viewer.reset();
 		if (is_instant) source.resume_race_recording();
-		is_paused = is_instant = false;
+		is_paused = is_instant = boundary_hold = false;
 	}
 	model1 *machine() const override { return viewer.get(); }
 	const race_replay::race_player *player() const override { return playback.get(); }
@@ -160,12 +161,15 @@ public:
 		};
 	}
 	bool paused() const override { return is_paused; }
+	bool frame_stepping() const override { return is_paused && !boundary_hold; }
 	bool instant() const override { return is_instant; }
-	void pause(uint64_t now) override { is_paused = true; playback_clock.hold(now); }
+	void pause(uint64_t now) override { is_paused = true; boundary_hold = false; playback_clock.hold(now); }
 	std::string toggle_pause(uint64_t now) override
 	{
 		if (!playback) return "replay has not started";
-		return race_replay::toggle_pause(*playback, playback_clock, is_paused, now);
+		auto error = race_replay::toggle_pause(*playback, playback_clock, is_paused, now);
+		if (error.empty()) boundary_hold = false;
+		return error;
 	}
 	void change_speed(int delta, uint64_t now) override
 	{
@@ -177,7 +181,9 @@ public:
 		if (!playback) return "replay has not started";
 		if (!is_paused && playback_clock.direction() == direction) return {};
 		viewer->sync_replay_render_settings(live);
+		const bool automatic = boundary_hold || !is_paused;
 		auto error = race_replay::set_direction(*playback, playback_clock, is_paused, direction, now);
+		if (error.empty()) boundary_hold = is_paused && automatic;
 		if (error.empty() && !playback->seeking() && playback->position() == 0) viewer->redraw();
 		return error;
 	}
@@ -186,6 +192,7 @@ public:
 		if (!playback) return "replay has not started";
 		viewer->sync_replay_render_settings(live);
 		auto error = race_replay::restart(*playback, playback_clock, is_paused, now);
+		if (error.empty()) boundary_hold = false;
 		if (error.empty() && !playback->seeking()) viewer->redraw();
 		return error;
 	}
@@ -225,6 +232,7 @@ public:
 			return {};
 		}
 		std::string error;
+		const bool was_paused = is_paused;
 		if (playback_clock.direction() < 0 && !is_paused) {
 			if (picture_due) {
 				playback_clock.update(now, false, refresh_hz);
@@ -244,6 +252,9 @@ public:
 		if (error.empty() && !is_paused && playback_clock.direction() > 0 &&
 			playback->position() >= playback->length()) {
 			is_paused = true;
+		}
+		if (!was_paused && is_paused) {
+			boundary_hold = true;
 			playback_clock.reset(now);
 		}
 		return error;
@@ -256,7 +267,7 @@ private:
 	std::unique_ptr<race_replay::race_player> playback;
 	std::shared_ptr<const race_replay::race_recording> recording;
 	race_replay::playback_clock playback_clock{FRAME_HZ};
-	bool is_paused = false, is_instant = false;
+	bool is_paused = false, is_instant = false, boundary_hold = false;
 };
 }
 
