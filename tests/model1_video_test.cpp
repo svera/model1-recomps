@@ -4,6 +4,7 @@
 #include "../src/machine/linked_pair.h"
 #include "../src/games/vr/gameplay.h"
 #include "../src/games/swa/gameplay.h"
+#include "../src/games/wingwar/assignments.h"
 #include "../src/games/script.h"
 #include "../src/host/regions.h"
 #include "../src/host/free_cam_path.h"
@@ -26,6 +27,101 @@
 
 struct model1_video_test
 {
+	static void wingwar_attract_menu_tiles()
+	{
+		model1::regions regions;
+		regions.title = game::id{"wingwar"};
+		model1 m(std::move(regions));
+		auto put = [&](int map, int x, int y, uint16_t value) {
+			m.tile_write(map * 0x1000 + y * 64 + x, value);
+		};
+		auto contains = [&](int map, int x, int y) {
+			const auto hidden = m.m_gameplay.attract_menu_hidden_tiles();
+			return std::find(hidden.begin(), hidden.end(), map * 0x1000 + y * 64 + x) != hidden.end();
+		};
+		for (int start : {13, 19, 21}) {
+			const std::array<uint16_t, 4> prompt = start == 21
+				? std::array<uint16_t, 4>{0x85a3, 0x85ba, 0x85bb, 0x85bc}
+				: std::array<uint16_t, 4>{0x8514, 0x8515, 0x8516, 0x8517};
+			for (int i = 0; i < 4; i++) put(0, start + i, 41, prompt[i]);
+			put(0, start, 42, 0x852d);
+			assert(contains(0, start, 41) && contains(0, start, 42));
+			put(0, start, 41, 0);
+			assert(!contains(0, start, 42));
+		}
+		for (int i = 0; i < 4; i++) put(0, 19 + i, 41, 0x8500 + i);
+		put(0, 17, 41, 0x80c4);
+		assert(contains(0, 17, 41));
+		put(0, 19, 41, 0);
+		for (const auto &caption : {std::array<uint16_t, 4>{0x8500, 0x8501, 0x8502, 0x8503},
+			std::array<uint16_t, 4>{0x810c, 0x810d, 0x8144, 0x8145}}) {
+			for (int i = 0; i < 4; i++) put(0, 22 + i, 44, caption[i]);
+			put(0, 37, 45, 0x80d1);
+			assert(contains(0, 22, 44) && contains(0, 37, 45));
+			put(0, 22, 44, 0);
+			assert(!contains(0, 37, 45));
+		}
+		for (int i = 0; i < 3; i++) {
+			put(2, 30 + i, 3, 0xae80);
+			put(2, 30 + i, 11, 0xaed6);
+		}
+		put(2, 52, 8, 0xae80);
+		put(2, 53, 8, 0xa780);
+		put(0, 51, 41, 0x848a);
+		assert(contains(2, 52, 8) && !contains(2, 53, 8) && !contains(0, 51, 41));
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		const auto before = m.m_tiles.layer_revision(5);
+		m.set_attract_menu_open(true);
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		const auto hidden = m.m_tiles.layer_revision(5);
+		assert(hidden > before && m.tile_word(0x2000 + 8 * 64 + 52) == 0xae80);
+		m.set_attract_menu_open(false);
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		assert(m.m_tiles.layer_revision(5) > hidden);
+		put(2, 30, 11, 0);
+		assert(!contains(2, 52, 8));
+		puts("Wing War attract-menu captions: selective tile hiding and restoration passed");
+	}
+
+	static void wingwar_attract_menu_rom(const char *dir)
+	{
+		model1 m(load_regions(dir, game::id{"wingwar"}));
+		m.reset();
+		m.set_drawing(false);
+		for (int f = 0; f < 900; f++) m.run_frame();
+		for (bool free_play : {false, true}) {
+			if (free_play)
+				assert(game::wingwar::set_coin_setting(m, game::wingwar::free_play_coin_setting(game::wingwar::coin_setting(m))));
+			m.reset();
+			int prompts = 0, credits = 0, views = 0;
+			for (int f = 0; f < 6500; f++) {
+				m.run_frame();
+				if (f % 10 || m.read8(0x40f006) < 2 || m.read8(0x40f006) > 7) continue;
+				const auto hidden = m.m_gameplay.attract_menu_hidden_tiles();
+				auto contains = [&](int at) {
+					return std::find(hidden.begin(), hidden.end(), at) != hidden.end();
+				};
+				const auto prompt = m.tile_word(41 * 64 + (free_play ? 21 : 19));
+				if (prompt == (free_play ? 0x85a3 : 0x8514) || (!free_play && prompt == 0x8500)) {
+					assert(contains(41 * 64 + (free_play ? 21 : 19)));
+					prompts++;
+				}
+				const auto credit = m.tile_word(44 * 64 + 22);
+				if (credit == (free_play ? 0x810c : 0x8500)) {
+					assert(contains(44 * 64 + 22));
+					credits++;
+				}
+				if (m.tile_word(0x2000 + 3 * 64 + 30) == 0xae80 &&
+					m.tile_word(0x2000 + 11 * 64 + 30) == 0xaed6) {
+					assert(contains(0x2000 + 3 * 64 + 30));
+					views++;
+				}
+				assert(!contains(41 * 64 + 51));
+			}
+			assert(prompts && credits && views);
+		}
+		puts("Wing War attract-menu captions: arcade and free-play ROM cycles passed");
+	}
 	static void ranking_caption_rom(const char *dir)
 	{
 		model1 m(load_regions(dir, game::id{"vr"}));
@@ -9731,6 +9827,11 @@ struct model1_video_test
 
 int main(int argc, char **argv)
 {
+	if (argc > 1 && std::string(argv[1]) == "--wingwar-attract-menu") {
+		model1_video_test::wingwar_attract_menu_tiles();
+		if (argc > 2) model1_video_test::wingwar_attract_menu_rom(argv[2]);
+		return 0;
+	}
 	if (argc > 2 && std::string(argv[1]) == "--ranking-caption-rom") {
 		model1_video_test::ranking_caption_rom(argv[2]);
 		return 0;
@@ -9983,6 +10084,7 @@ int main(int argc, char **argv)
 	model1_video_test::free_camera_hides_tile_layers();
 	model1_video_test::free_camera_parts_layers();
 	model1_video_test::game_2d_layer_visibility();
+	model1_video_test::wingwar_attract_menu_tiles();
 	model1_video_test::narrow_screen_backdrops();
 	if (argc > 2 && std::string(argv[2]) == "--swa-name-fall") {
 		for (float aspect : { 4.0f / 3, 16.0f / 9 }) model1_video_test::swa_name_fall(argv[1], aspect);

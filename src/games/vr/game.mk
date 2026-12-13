@@ -69,6 +69,7 @@ $(BIN)/vr_lan_test: $(OBJ)/tests/games/vr/lan_test.o $(GAMES_LINK) $(call objs,$
 test-vr-lan: $(BIN)/vr_lan_test
 	$(BIN)/vr_lan_test
 test-vr-lan-desktop: $(BIN)/vr-native vr-regions
+	python3 tests/lan_menu_attract_test.py $(BIN)/vr-native build/vr 4
 	python3 tests/games/vr/lan_desktop_test.py $(BIN)/vr-native build/vr
 test-vr-lan-quit-race: $(BIN)/vr-native vr-regions
 	M1_TEST_QUIT_RACE=guest python3 tests/games/vr/lan_desktop_test.py $(BIN)/vr-native build/vr

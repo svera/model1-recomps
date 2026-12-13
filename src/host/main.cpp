@@ -1236,6 +1236,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	std::vector<uint8_t> lan_saved_eeprom;
 	std::vector<uint8_t> lan_saved_nvram_settings;
 	bool lan_leave_requested = false, lan_start_requested = false, lan_open_requested = false;
+	bool lan_open_plays_attract = false;
 	const bool on_demand = layout != cabinet_layout::windows;
 	int cabinet_count = on_demand ? 1 : 2;
 	const int max_players = local_info->max_players;
@@ -2913,7 +2914,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		}
 		if (cabinet_count == 1 && cabinets[0]->game->supports_lan())
 			page.items.push_back({"LAN", "Create or find a local-network room. No IP addresses required.", {}, {},
-				[&] { lan_open_requested = true; join_overlay.close(); }});
+				[&] { lan_open_requested = true; lan_open_plays_attract = menu_plays_attract; join_overlay.close(); }});
 		if (on_demand && cabinet_count > 1)
 			page.items.push_back({cabinet_count == 2 ? "Remove Player 2" : "Return to solo play",
 				"Save all players' settings and restart in single-player mode. Other players can join again with Start.",
@@ -2927,7 +2928,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				!network_cabinet.active() && !cabinets[0]->machine.free_cam() &&
 				race_replay_available(*cabinets[0]->game);
 			if (prepare_pause_replay && !cabinets[0]->replay_active) return;
-			menu_plays_attract = !paused && !network_cabinet.active() && lan.role() == LAN_OFF;
+			menu_plays_attract = !paused && !network_cabinet.active();
 			for (int p = 0; p < cabinet_count; ++p)
 				menu_plays_attract &= !cabinets[p]->replay_active && cabinets[p]->game->in_attract_mode();
 			join_overlay.open(main_page(), !menu_plays_attract);
@@ -3297,9 +3298,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		paused = false;
 		fast_forward = false;
 		menu_was_open = false;
-		menu_plays_attract = false;
+		menu_plays_attract = show_menu && (was_active || menu_plays_attract) &&
+			!cabinets[0]->replay_active && cabinets[0]->game->in_attract_mode();
 		if (show_menu) {
-			join_overlay.open(main_page());
+			join_overlay.open(main_page(), !menu_plays_attract);
 			join_overlay.push(lan_page());
 		}
 		return true;
@@ -4562,8 +4564,9 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		if (lan_open_requested) {
 			lan_open_requested = false;
 			ensure_lan_name();
-			menu_plays_attract = false;
-			join_overlay.open(main_page());
+			menu_plays_attract = lan_open_plays_attract && !paused && !network_cabinet.active() &&
+				!cabinets[0]->replay_active;
+			join_overlay.open(main_page(), !menu_plays_attract);
 			join_overlay.push(lan_page());
 		}
 		if (((join_overlay.is_open() && !menu_plays_attract) || replay_pauses_live) && !network_cabinet.active()) paused = true;

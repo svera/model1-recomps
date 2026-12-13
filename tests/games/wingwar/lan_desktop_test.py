@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory(prefix="wingwar-lan-desktop-") as directory:
                 set_difficulty(record, 7)
                 saved[offset:offset + 0x80] = record
                 path.write_bytes(saved)
-        events = ["1000:escape"] + [f"{1080 + i * 80}:down" for i in range(6)] + ["1640:return"]
+        events = ["1000:escape"] + [f"{1080 + i * 80}:down" for i in range(5)] + ["1640:return"]
         if player == 0:
             events += ["2200:return", "12000:return", "19500:status", "30000:1", "32000:1",
                        "50000:status", "65000:status", "70000:close"]

@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix="vr-lan-name-") as directory:
     settings.write_text("renderer_3d = 0\nscale = 1\nantialiasing = 1\nfps = 30\n")
 
     def run(extra):
-        events = ["1000:escape"] + [f"{1100 + i * 100}:down" for i in range(5)]
+        events = ["1000:escape"] + [f"{1100 + i * 100}:down" for i in range(4)]
         events += ["1700:return"] + extra
         env = dict(os.environ, M1_HIDDEN="1", M1_QUIT_AFTER="-1", M1_SAVE="1",
                    M1_EVENTS_MS=",".join(events),
