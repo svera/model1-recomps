@@ -186,7 +186,10 @@ or returns to live play in other replays.
   live play and replay at render scales above 1x; Off keeps their original pixels.
 - **Controls > Player 1 > Analog axes > Steering curve:** Standard smooths steering
   for sticks and keyboards; Arcade keeps the original response.
-- **Game:** choose your car color, language, course, and difficulty.
+- **Game:** choose your car color, language, race type, course, and difficulty.
+  **Race type > Grand Prix** enables the arcade's 20-lap race, including solo play;
+  **Normal** keeps the original course-specific race length. Changing race type
+  restarts the game when the menu closes, and your choice is saved.
   With two players, Language is directly under Game and applies to both players
   and the Live Monitor. Player submenus keep car color, difficulty and service settings.
 

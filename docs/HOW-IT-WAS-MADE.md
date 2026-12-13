@@ -3952,6 +3952,11 @@ checks that the removed `--two-cabinets` option is rejected.
 The local session also exposes VR's existing Game settings through per-player pages:
 language, car color, difficulty and the arcade service menu. Race type
 (Normal or Grand Prix) and course selection are shared options directly on the Game page.
+Race type is also available in solo play. Solo Grand Prix sets the EEPROM link role to
+Master and enables a single-racer communication board using `m1comm::tick(true)` at
+vblank; Normal restores standalone play. The clock mode is retained in simulation
+snapshots and replay checkpoints. Linked racers and Live Monitor keep their existing
+boards and roles, and no Special cabinet type or ROM lap-count patch is needed.
 Closing the menu applies each game's pending
 EEPROM changes through `menu_closed()`, then synchronizes the primary cabinet's course
 selection and race type to the other cabinets. A cabinet joining later inherits both before boot. A
