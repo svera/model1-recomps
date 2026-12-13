@@ -609,7 +609,7 @@ static void menu_viewport_checks(SDL_Window *window, SDL_Renderer *renderer)
 		const float density = SDL_GetWindowPixelDensity(window);
 		SDL_Event motion{};
 		motion.type = SDL_EVENT_MOUSE_MOTION;
-		motion.motion.x = (left + second->GetAbsoluteLeft() + second->GetOffsetWidth() / 2) / density;
+		motion.motion.x = (left + 2) / density;
 		motion.motion.y = (top + second->GetAbsoluteTop() + second->GetOffsetHeight() / 2) / density;
 		assert(menu.handle_event(motion));
 		assert(second->IsClassSet("selected"));
@@ -621,6 +621,33 @@ static void menu_viewport_checks(SDL_Window *window, SDL_Renderer *renderer)
 		button.type = SDL_EVENT_MOUSE_BUTTON_UP;
 		assert(menu.handle_event(button));
 		assert(activated == previous_activations + 1);
+	}
+	assert(SDL_SetWindowSize(window, 1280, 720));
+	assert(SDL_SyncWindow(window));
+	menu.set_picture_aspect(16.0f / 9.0f);
+	int changes = 0;
+	std::string value = "Short";
+	menu.open({"Choices", "", {{"Option & more", "", [&] { return value; }, [&](int direction) {
+		assert(direction == -1);
+		value = std::string(40 + ++changes, 'W');
+	}}}});
+	for (int i = 0; i < 2; ++i) {
+		menu.render();
+		auto *arrow = doc->QuerySelector(".arrow.back");
+		assert(arrow);
+		const float density = SDL_GetWindowPixelDensity(window);
+		SDL_Event motion{};
+		motion.type = SDL_EVENT_MOUSE_MOTION;
+		motion.motion.x = (arrow->GetAbsoluteLeft() + arrow->GetOffsetWidth() / 2) / density;
+		motion.motion.y = (arrow->GetAbsoluteTop() + arrow->GetOffsetHeight() / 2) / density;
+		assert(menu.handle_event(motion));
+		SDL_Event button{};
+		button.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+		button.button.button = SDL_BUTTON_LEFT;
+		assert(menu.handle_event(button));
+		button.type = SDL_EVENT_MOUSE_BUTTON_UP;
+		assert(menu.handle_event(button));
+		assert(changes == i + 1);
 	}
 }
 

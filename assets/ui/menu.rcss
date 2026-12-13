@@ -9,6 +9,7 @@ body {
 	font-weight: 600;
 	font-size: 32dp;
 	color: #dfe7fb;
+	text-align: left;
 }
 
 div { display: block; }
@@ -70,17 +71,21 @@ scrollbarvertical sliderbar { width: 100%; min-height: 28dp; background-color: #
 	display: flex;
 	box-sizing: border-box;
 	width: 100%;
+	max-width: 100%;
 	height: 40dp;
 	line-height: 40dp;
 	padding: 0 16dp;
 	margin-bottom: 2dp;
 	color: #c3cff0;
 	white-space: nowrap;
-	transition: padding-left 0.12s cubic-out;
 }
 
 .row .label {
 	flex: 1 1 auto;
+	text-align: left;
+}
+
+.row.with-value .label {
 	margin-right: 18dp;
 }
 
@@ -99,7 +104,6 @@ scrollbarvertical sliderbar { width: 100%; min-height: 28dp; background-color: #
 .row.selected {
 	decorator: horizontal-gradient(#ffd23f #ff8f1f);
 	color: #0b1430;
-	padding-left: 28dp;
 }
 
 .row.selected .value { color: #0b1430; }
@@ -120,16 +124,14 @@ scrollbarvertical sliderbar { width: 100%; min-height: 28dp; background-color: #
 .row.info .value { color: #dfe7fb; }
 
 /* a row belonging to the one above it (a player's seed, their secret character) */
-.row.sub { padding-left: 40dp; font-size: 29dp; }
+.row.sub { font-size: 29dp; }
 .row.sub .label { color: #9fb0dc; }
-.row.sub.selected { padding-left: 52dp; }
 .row.sub.selected .label { color: #0b1430; }
 
 /* a mistake under its row (a character seed no fighter has) */
 .row.error {
 	height: 30dp;
 	line-height: 30dp;
-	padding-left: 52dp;
 	font-size: 24dp;
 	color: #ff6b5a;
 }
@@ -158,6 +160,8 @@ scrollbarvertical sliderbar { width: 100%; min-height: 28dp; background-color: #
 	font-weight: 500;
 	color: #8fa3d6;
 }
+
+#panel > #footer-spacer { flex: 1 1 0; }
 
 #hint {
 	margin-top: 6dp;

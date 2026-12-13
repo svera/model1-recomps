@@ -19,7 +19,7 @@ struct menu_item
 	bool info = false;                    // a line of text: not selectable
 	std::function<void()> clear;          // Delete / Y: back to none (a key or button binding)
 	bool heading = false;                 // a section's title (with info: not selectable)
-	bool sub = false;                     // a row belonging to the one above it (indented)
+	bool sub = false;                     // a row belonging to the one above it
 	std::function<std::string()> below;   // a line under the row when not empty (a mistake to put right)
 	bool separated = false;               // extra space before this row
 };

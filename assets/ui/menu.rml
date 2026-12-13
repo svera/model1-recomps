@@ -11,6 +11,7 @@
 		<div id="crumb"></div>
 		<div id="rows"></div>
 		<div id="note"></div>
+		<div id="footer-spacer"></div>
 		<div id="hint">
 			<span class="binding"><span class="key">Arrows</span> / <span class="key">D-pad</span> choose</span>
 			<span class="binding"><span class="key">Left Right</span> change</span>

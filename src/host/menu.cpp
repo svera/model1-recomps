@@ -1,5 +1,6 @@
 #include "menu.h"
 #include "cabinet_display.h"
+#include <limits>
 #include <RmlUi/Core.h>
 #include "RmlUi_Platform_SDL.h"
 #include "RmlUi_Renderer_SDL.h"
@@ -147,6 +148,7 @@ struct game_menu::impl
 	Rml::ElementDocument *overlay = nullptr;   // drawn over the game, menu or not (the FPS)
 	SDL_FRect overlay_viewport{};
 	float overlay_scale = 0;
+	bool rows_dirty = true;
 	menu_listener listener;
 };
 
@@ -444,6 +446,7 @@ void game_menu::build()
 			if (const std::string b = it.below(); !b.empty()) rml += "<div class=\"row info error\"><span class=\"label\">" + escape(b) + "</span></div>";
 	}
 	m->doc->GetElementById("rows")->SetInnerRML(rml);
+	m->rows_dirty = true;
 	m_pointer_moved = false;   // (new rows under a pointer at rest)
 	scroll_to_selected();
 	show_help();
@@ -780,6 +783,60 @@ void game_menu::render(const SDL_FRect *game_viewport)
 	m->ctx->SetDimensions(size);
 	m->ctx->SetDensityIndependentPixelRatio(dp_ratio);
 	m->ctx->Update();
+	if (m_open) {
+		auto *panel = m->doc->GetElementById("panel");
+		auto *rows = m->doc->GetElementById("rows");
+		auto *title = m->doc->GetElementById("title");
+		if (!panel || !rows || !title) {
+			fprintf(stderr, "menu: could not position menu rows\n");
+			restore_presentation();
+			return;
+		}
+		if (m->rows_dirty || resized) {
+			auto text_width = [](auto &&self, Rml::Element *element) -> float {
+				if (element->GetTagName() == "#text") {
+					auto *text = static_cast<Rml::ElementText *>(element);
+					Rml::String line;
+					int length = 0;
+					float width = 0;
+					text->GenerateLine(line, length, width, 0, std::numeric_limits<float>::max(), 0, false, true, false);
+					return width;
+				}
+				float width = 0;
+				for (int i = 0; i < element->GetNumChildren(); ++i)
+					width += self(self, element->GetChild(i));
+				return width;
+			};
+			const float left = panel->GetAbsoluteLeft();
+			const float width = left + panel->GetOffsetWidth();
+			if (!rows->SetProperty(Rml::PropertyId::MarginLeft, Rml::Property(-left, Rml::Unit::PX)) ||
+				!rows->SetProperty(Rml::PropertyId::Width, Rml::Property(width, Rml::Unit::PX)) ||
+				!title->SetProperty(Rml::PropertyId::MarginLeft, Rml::Property(-left, Rml::Unit::PX)) ||
+				!title->SetProperty(Rml::PropertyId::PaddingLeft, Rml::Property(left, Rml::Unit::PX)) ||
+				!title->SetProperty(Rml::PropertyId::Width,
+					Rml::Property(std::max(0.0f, area.width / 3.0f - left), Rml::Unit::PX))) {
+				fprintf(stderr, "menu: could not position menu rows\n");
+				restore_presentation();
+				return;
+			}
+			for (int i = 0; i < rows->GetNumChildren(); ++i) {
+				auto *row = rows->GetChild(i);
+				if (!row->IsClassSet("row")) continue;
+				const float indent = row->IsClassSet("error") ? 36 : row->IsClassSet("sub") ? 24 : 0;
+				const float padding = left + (16 + indent) * dp_ratio;
+				const bool short_row = !row->IsClassSet("with-value") && !row->IsClassSet("info");
+				if (!row->SetProperty(Rml::PropertyId::PaddingLeft, Rml::Property(padding, Rml::Unit::PX)) ||
+					(short_row && !row->SetProperty(Rml::PropertyId::Width,
+						Rml::Property(std::min(width, padding + text_width(text_width, row) + 20 * dp_ratio), Rml::Unit::PX)))) {
+					fprintf(stderr, "menu: could not position menu row\n");
+					restore_presentation();
+					return;
+				}
+			}
+			m->rows_dirty = false;
+			m->ctx->Update();
+		}
+	}
 	if (!m_open && m_toast_until)
 		if (auto *toast = m->overlay->GetElementById("toast")) {
 			auto *notice = m->overlay->GetElementById("notice");
