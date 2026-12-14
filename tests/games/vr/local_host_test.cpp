@@ -3704,6 +3704,52 @@ static void solo_race_type()
 	context.settings_changed = [&] { ++changes; };
 	auto host = make_game_host();
 	host->start(context);
+	menu_page cheats;
+	context.push_page = [&](menu_page page) { cheats = std::move(page); };
+	context.back_item = [] { return menu_item{"Back"}; };
+	auto menu = host->menu_items_after_controls();
+	const auto cheat_menu = std::find_if(menu.begin(), menu.end(),
+		[](const menu_item &item) { return item.label == "Cheats"; });
+	assert(cheat_menu != menu.end());
+	cheat_menu->activate();
+	auto &pass_through = cheats.items.front();
+	auto &extend_time = cheats.items[1];
+	assert(pass_through.value() == "Off");
+	assert(extend_time.value() == "Off");
+	pass_through.change(1);
+	assert(pass_through.value() == "On");
+	extend_time.change(1);
+	assert(extend_time.value() == "On");
+	{
+		model1::regions second_regions;
+		second_regions.title = game::vr::ID;
+		model1 second(std::move(second_regions));
+		auto split_screen = host->make_local_link(machine, &second, nullptr);
+		assert(split_screen);
+		assert(!game::vr::single_player_cheats_available(machine));
+		assert(!game::vr::single_player_cheats_available(second));
+		for (model1 *player : {&machine, &second}) {
+			auto callbacks = game::vr::create_gameplay(*player);
+			callbacks.state->cheats = game::vr::PASS_THROUGH_RIVALS;
+			player->write32(0x501320, 0x400d00);
+			player->write32(0x400d00, 0x80000000);
+			player->write32(0x400f80, 0x80000000);
+			player->cpu().set_reg(19, 0x400d00);
+			player->cpu().set_reg(22, 0x400f80);
+			assert(callbacks.copro_result(0xfeb5db, 0x80000000) == 0x80000000);
+		}
+		assert(pass_through.value() == "Unavailable in multiplayer");
+		assert(extend_time.value() == "Unavailable in multiplayer");
+		pass_through.change(1);
+		extend_time.change(1);
+		assert(machine.cheats() == (game::vr::PASS_THROUGH_RIVALS | game::vr::EXTEND_TIME));
+	}
+	assert(pass_through.value() == "On");
+	assert(extend_time.value() == "On");
+	pass_through.change(1);
+	extend_time.change(1);
+	assert(pass_through.value() == "Off");
+	assert(extend_time.value() == "Off");
 	const auto select = [&](int direction) {
 		auto items = host->game_menu_items();
 		const auto race = std::find_if(items.begin(), items.end(),
@@ -3717,6 +3763,13 @@ static void solo_race_type()
 	assert(!machine.link());
 	select(-1);
 	assert(changes == 1 && machine.eeprom()[12] == 1 && machine.link_single_racer());
+	assert(pass_through.value() == "Off");
+	pass_through.change(1);
+	assert(pass_through.value() == "On");
+	pass_through.change(1);
+	extend_time.change(1);
+	assert(extend_time.value() == "On");
+	extend_time.change(1);
 	auto *board = machine.link();
 	board->write(1, 1);
 	board->write(4, 1);
@@ -3809,6 +3862,7 @@ static void solo_race_type_with_roms(const char *dir, bool native)
 		boot();
 		assert(game::vr::machine_setting_value(machine, game::vr::machine_setting::race_type) == type);
 		assert((machine.eeprom_words()[6] >> 8) == type && machine.link_single_racer() == bool(type));
+		assert(machine.set_cheats(game::vr::EXTEND_TIME));
 		for (int f = 0; f < 5000 && machine.work_ram()[0x1138] != 0x14; ++f) {
 			machine.m_inputs[0] = uint8_t(~(f % 120 < 6 ? 0x10 : 0));
 			machine.set_analog_input(0, 0x80);
@@ -3819,6 +3873,9 @@ static void solo_race_type_with_roms(const char *dir, bool native)
 			host->after_frame();
 		}
 		assert(machine.work_ram()[0x1138] == 0x14);
+		const uint32_t starting_time = machine.read32(machine.read32(0x501968));
+		assert(machine.read32(0x50116c) >= starting_time + 900 &&
+			machine.read32(0x50116c) <= starting_time + 960);
 		const int laps = machine.read8(0x5011a4);
 		printf("VR solo %s Beginner: %d laps (%s)\n",
 			type ? "Grand Prix" : "Normal", laps, native ? "native" : "interpreter");
