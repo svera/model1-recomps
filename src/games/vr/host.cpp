@@ -339,6 +339,47 @@ public:
 		apply_raytrace(context.machine);
 	}
 
+	std::vector<menu_item> menu_items_after_controls() override
+	{
+		return { { "Cheats", "Optional single-player cheats.", {}, {},
+			[this] {
+				menu_page page{"Cheats", "", {}};
+				page.items.push_back({ "Pass through rivals",
+					"On lets your car pass through rival cars in single-player Normal and Grand Prix races. "
+					"Unavailable in split-screen and linked multiplayer; the previous setting returns when playing alone. "
+					"Walls, scenery and track collision are unchanged. "
+					"Off by default; resets when the game restarts.",
+					[this] {
+						if (!single_player_cheats_available(ctx->machine)) return "Unavailable in multiplayer";
+						return ctx->machine.cheats() & PASS_THROUGH_RIVALS ? "On" : "Off";
+					},
+					[this](int) {
+						if (!single_player_cheats_available(ctx->machine)) return;
+						if (!ctx->machine.set_cheats(ctx->machine.cheats() ^ PASS_THROUGH_RIVALS)) {
+							fprintf(stderr, "VR: rival pass-through is unavailable\n");
+							std::abort();
+						}
+					} });
+				page.items.push_back({ "Extend time limit",
+					"Adds 30 seconds at the start of a race and at each checkpoint while enabled. "
+					"Already awarded time remains if switched off. Unavailable in split-screen and linked multiplayer. "
+					"Off by default; resets when the game restarts.",
+					[this] {
+						if (!single_player_cheats_available(ctx->machine)) return "Unavailable in multiplayer";
+						return ctx->machine.cheats() & EXTEND_TIME ? "On" : "Off";
+					},
+					[this](int) {
+						if (!single_player_cheats_available(ctx->machine)) return;
+						if (!ctx->machine.set_cheats(ctx->machine.cheats() ^ EXTEND_TIME)) {
+							fprintf(stderr, "VR: time extension is unavailable\n");
+							std::abort();
+						}
+					} });
+				page.items.push_back(ctx->back_item());
+				ctx->push_page(std::move(page));
+			} } };
+	}
+
 	std::vector<menu_item> display_quality_menu_items() override
 	{
 		return { { "Draw distance", "Full shows distant scenery and cars in player and Live Monitor views. Arcade keeps the original visibility limits. Full can substantially lower performance. Applies to the next display list.",

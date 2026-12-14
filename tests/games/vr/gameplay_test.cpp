@@ -8,7 +8,9 @@
 #include "../../../src/rt/native.h"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,6 +36,95 @@ static void local_join_screens()
 	assert(!game::vr::in_course_selection(machine));
 	machine.forget_camera();
 	assert(!game::vr::in_course_selection(machine));
+}
+
+static void rival_pass_through()
+{
+	model1::regions regions;
+	regions.title = game::id{"vr"};
+	model1 machine(std::move(regions));
+	const auto callbacks = game::vr::create_gameplay(machine);
+	const auto state = std::static_pointer_cast<game::vr::gameplay_state>(callbacks.state);
+	assert(callbacks.supported_cheats == (game::vr::PASS_THROUGH_RIVALS | game::vr::EXTEND_TIME));
+	assert(machine.cheats() == 0 && machine.set_cheats(game::vr::PASS_THROUGH_RIVALS));
+	assert(machine.cheats() == game::vr::PASS_THROUGH_RIVALS);
+	assert(machine.set_cheats(0));
+	assert(state->cheats == 0);
+
+	constexpr uint32_t player = 0x400d00, rival = 0x400f80, other = 0x401200;
+	machine.write32(0x501320, player);
+	machine.write32(player, 0x80000000);
+	machine.write32(rival, 0x80000000);
+	machine.write32(other, 0x80000000);
+	machine.cpu().set_reg(19, player);
+	machine.cpu().set_reg(22, rival);
+	constexpr uint32_t hit = 0x81234567, no_hit = 0x01234567;
+	assert(callbacks.copro_result(0xfeb5db, hit) == hit);
+	state->cheats = game::vr::PASS_THROUGH_RIVALS;
+	assert(callbacks.copro_result(0xfeb5db, hit) == no_hit);
+	assert(callbacks.copro_result(0xfeb5db, no_hit) == no_hit);
+	machine.enable_link({}, true);
+	assert(!game::vr::single_player_cheats_available(machine));
+	assert(callbacks.copro_result(0xfeb5db, hit) == hit);
+	machine.enable_link({}, false, true);
+	assert(game::vr::single_player_cheats_available(machine));
+	assert(callbacks.copro_result(0xfeb5db, hit) == no_hit);
+	machine.disable_link();
+	assert(callbacks.copro_result(0xfeb5db, hit) == no_hit);
+	machine.cpu().set_reg(19, other);
+	assert(callbacks.copro_result(0xfeb5db, hit) == hit);
+	machine.cpu().set_reg(19, player);
+	machine.cpu().set_reg(22, player);
+	assert(callbacks.copro_result(0xfeb5db, hit) == hit);
+	machine.cpu().set_reg(22, rival + 1);
+	assert(callbacks.copro_result(0xfeb5db, hit) == hit);
+	machine.cpu().set_reg(22, rival);
+	machine.write32(rival, 0);
+	assert(callbacks.copro_result(0xfeb5db, hit) == hit);
+	machine.write32(rival, 0x80000000);
+	machine.write32(player, 0);
+	assert(callbacks.copro_result(0xfeb5db, hit) == hit);
+	machine.write32(player, 0x80000000);
+	assert(callbacks.copro_result(0xfec152, hit) == hit);
+	assert(callbacks.copro_result(0xfec7e6, hit) == hit);
+	callbacks.reset();
+	assert(state->cheats == 0);
+	puts("VR cheats: rival contacts bypassed only for active cars; track collision and default remain unchanged");
+}
+
+static void extended_time()
+{
+	model1::regions regions;
+	regions.title = game::vr::ID;
+	model1 machine(std::move(regions));
+	machine.write32(0x501320, 0x400d00);
+	machine.cpu().set_reg(25, 0x400d00);
+	const auto write_time = [&](uint32_t pc, uint8_t phase, uint32_t time) {
+		machine.cpu().pc_ref() = pc;
+		machine.work_ram()[0x1138] = phase;
+		machine.write32(0x50116c, time);
+		return machine.read32(0x50116c);
+	};
+	assert(write_time(0xfe401a, 0x11, 2080) == 2080);
+	assert(machine.set_cheats(game::vr::EXTEND_TIME | game::vr::PASS_THROUGH_RIVALS));
+	assert(write_time(0xfe401a, 0x11, 2080) == 3040);
+	assert(write_time(0xfea426, 0x14, 1000) == 1960);
+	machine.cpu().set_reg(25, 0x400f80);
+	assert(write_time(0xfea426, 0x14, 1000) == 1000);
+	machine.cpu().set_reg(25, 0x400d00);
+	assert(write_time(0xfe401a, 0x03, 2080) == 2080);
+	assert(write_time(0xfea426, 0x03, 1000) == 1000);
+	assert(write_time(0xfe47c1, 0x14, 1000) == 1000);
+	assert(write_time(0xfea426, 0x14, 31900) == 31999);
+	assert(write_time(0xfea426, 0x14, 0xffffffff) == 0xffffffff);
+	machine.enable_link({}, true);
+	assert(write_time(0xfe401a, 0x11, 2080) == 2080);
+	assert(write_time(0xfea426, 0x14, 1000) == 1000);
+	machine.enable_link({}, false, true);
+	assert(write_time(0xfea426, 0x14, 1000) == 1960);
+	machine.reset();
+	assert(machine.cheats() == 0);
+	puts("VR time cheat: race start and checkpoint bonuses, limits, and multiplayer gating passed");
 }
 
 static void rear_sky_heading()
@@ -1218,6 +1309,121 @@ static void rom_lod(const char *dir, bool native)
 	if (native) assert(rec::fallback_count() == 0);
 }
 
+static void rom_rival_pass_through(const char *dir)
+{
+	model1 machine(load_regions(dir, game::id{"vr"}));
+	model1 baseline(load_regions(dir, game::id{"vr"}));
+	model1 native(load_regions(dir, game::id{"vr"}));
+	for (model1 *target : {&baseline, &machine, &native}) {
+		target->set_smooth(false);
+		target->set_drawing(false);
+		target->reset();
+	}
+	assert(machine.set_cheats(game::vr::PASS_THROUGH_RIVALS));
+	assert(native.set_cheats(game::vr::PASS_THROUGH_RIVALS));
+	rec::hints map;
+	assert(map.read("assets/games/vr/vr_map.txt"));
+	rec::attach(native.cpu(), "vr");
+	assert(rec::build_native(native.program_rom(), map));
+	native.run_cpu = [](int cycles) { rec::run(cycles); };
+	const auto player_drive = game::make_auto_play(game::id{"vr"}, "qualifying", 12345, false);
+	assert(player_drive);
+	struct observations {
+		int candidates = 0, overlaps = 0, contacts = 0;
+	};
+	observations normal, bypassed;
+	const auto observe = [](model1 &target, observations &seen, uint32_t pc) {
+		if ((pc != 0xfeb5de && pc != 0xfeb800 && pc != 0xfeb8c1) ||
+			target.work_ram()[0x1138] != 0x14) return;
+		const uint32_t player = target.read32(0x501320);
+		const uint32_t rival = target.cpu().reg(22);
+		const auto active_car = [&](uint32_t address) {
+			return address >= 0x400d00 && address <= 0x403280 &&
+				(address - 0x400d00) % 0x280 == 0 &&
+				(target.read32(address) & 0x80000000);
+		};
+		if (target.cpu().reg(19) != player || rival == player ||
+			!active_car(player) || !active_car(rival)) return;
+		if (pc == 0xfeb5de) {
+			seen.candidates++;
+			seen.overlaps += (target.cpu().reg(0) & 0x80000000) != 0;
+		} else {
+			seen.contacts++;
+		}
+	};
+	baseline.on_instruction = [&](uint32_t pc) { observe(baseline, normal, pc); };
+	machine.on_instruction = [&](uint32_t pc) { observe(machine, bypassed, pc); };
+	int race_frames = 0;
+	for (int frame = 1; frame <= 8000; frame++) {
+		const auto inputs = player_drive->frame(frame, machine);
+		for (size_t c = 0; c < inputs.analog.size(); c++)
+			if (inputs.analog[c] >= 0) {
+				assert(machine.set_analog_input(c, uint8_t(inputs.analog[c])));
+				assert(baseline.set_analog_input(c, uint8_t(inputs.analog[c])));
+				assert(native.set_analog_input(c, uint8_t(inputs.analog[c])));
+			}
+		for (size_t c = 0; c < inputs.pressed.size(); c++)
+			machine.m_inputs[c] = baseline.m_inputs[c] = native.m_inputs[c] = uint8_t(~inputs.pressed[c]);
+		baseline.run_frame();
+		machine.run_frame();
+		native.run_frame();
+		assert(native.work_ram() == machine.work_ram() && native.nvram() == machine.nvram());
+		race_frames += machine.work_ram()[0x1138] == 0x14;
+	}
+	assert(race_frames > 500 && normal.candidates > 0 && bypassed.candidates > 0);
+	assert(normal.overlaps > 0 && normal.contacts > 0);
+	assert(bypassed.overlaps == 0 && bypassed.contacts == 0);
+	printf("VR rival pass-through: %d player race frames; baseline %d overlaps and %d contacts, cheat %d overlaps and %d contacts\n",
+		race_frames, normal.overlaps, normal.contacts, bypassed.overlaps, bypassed.contacts);
+}
+
+static void rom_extended_time(const char *dir)
+{
+	model1 baseline(load_regions(dir, game::vr::ID));
+	model1 machine(load_regions(dir, game::vr::ID));
+	model1 native(load_regions(dir, game::vr::ID));
+	for (model1 *target : {&baseline, &machine, &native}) {
+		target->set_smooth(false);
+		target->set_drawing(false);
+		target->reset();
+	}
+	assert(machine.set_cheats(game::vr::EXTEND_TIME));
+	assert(native.set_cheats(game::vr::EXTEND_TIME));
+	rec::hints map;
+	assert(map.read("assets/games/vr/vr_map.txt"));
+	rec::attach(native.cpu(), "vr");
+	assert(rec::build_native(native.program_rom(), map));
+	native.run_cpu = [](int cycles) { rec::run(cycles); };
+	const auto player_drive = game::make_auto_play(game::vr::ID, "qualifying", 12345, false);
+	assert(player_drive);
+	std::vector<uint32_t> normal, extended;
+	const auto observe = [](model1 &target, std::vector<uint32_t> &values, uint32_t pc) {
+		if ((pc == 0xfe4022 && target.work_ram()[0x1138] == 0x11) ||
+			(pc == 0xfea42e && target.work_ram()[0x1138] == 0x14))
+			values.push_back(target.read32(0x50116c));
+	};
+	baseline.on_instruction = [&](uint32_t pc) { observe(baseline, normal, pc); };
+	machine.on_instruction = [&](uint32_t pc) { observe(machine, extended, pc); };
+	for (int frame = 1; frame <= 8000; frame++) {
+		const auto inputs = player_drive->frame(frame, baseline);
+		for (size_t c = 0; c < inputs.analog.size(); c++)
+			if (inputs.analog[c] >= 0)
+				for (model1 *target : {&baseline, &machine, &native})
+					assert(target->set_analog_input(c, uint8_t(inputs.analog[c])));
+		for (size_t c = 0; c < inputs.pressed.size(); c++)
+			baseline.m_inputs[c] = machine.m_inputs[c] = native.m_inputs[c] = uint8_t(~inputs.pressed[c]);
+		baseline.run_frame();
+		machine.run_frame();
+		native.run_frame();
+		assert(native.work_ram() == machine.work_ram() && native.nvram() == machine.nvram());
+	}
+	assert(normal.size() >= 2 && normal.size() == extended.size());
+	for (size_t i = 0; i < normal.size(); i++)
+		assert(extended[i] == normal[i] + 960 * (i + 1));
+	printf("VR time cheat: initial clock and %zu checkpoints received 30 seconds each; native/interpreter RAM matched\n",
+		normal.size() - 1);
+}
+
 static void rom_language(const char *dir, bool native)
 {
 	model1 machine(load_regions(dir, game::id{ "vr" }));
@@ -1835,6 +2041,8 @@ int main(int argc, char **argv)
 	machine_settings(false);
 	machine_settings(true);
 	local_join_screens();
+	rival_pass_through();
+	extended_time();
 	rear_sky_heading();
 	rear_camera_pivot();
 	replay_standings();
@@ -1849,6 +2057,10 @@ int main(int argc, char **argv)
 	model1_video_test::replay_camera_transform();
 	if (argc > 2 && (std::string(argv[2]) == "--car-distance" || std::string(argv[2]) == "--car-distance-native"))
 		rom_car_distance(argv[1], std::string(argv[2]) == "--car-distance-native");
+	else if (argc > 2 && std::string(argv[2]) == "--rival-pass-through")
+		rom_rival_pass_through(argv[1]);
+	else if (argc > 2 && std::string(argv[2]) == "--extend-time")
+		rom_extended_time(argv[1]);
 	else if (argc > 2 && (std::string(argv[2]) == "--lod" || std::string(argv[2]) == "--lod-native"))
 		rom_lod(argv[1], std::string(argv[2]) == "--lod-native");
 	else if (argc > 2 && (std::string(argv[2]) == "--language" || std::string(argv[2]) == "--language-native"))

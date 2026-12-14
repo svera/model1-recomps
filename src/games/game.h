@@ -197,9 +197,9 @@ struct gameplay_callbacks
 	std::function<void()> frame_end;
 	// Receive-only local cabinets may take a race snapshot before any cabinet advances.
 	std::function<void(model1 *)> observe;
-	// An optional aligned work-RAM word to observe after the CPU writes it (mask: bytes written).
-	uint32_t work_ram_watch = 0;
-	std::function<void(uint16_t)> work_ram_written;
+	// Optional aligned work-RAM words to observe after the CPU writes them (mask: bytes written).
+	uint32_t work_ram_watch = 0, work_ram_watch_extra = 0;
+	std::function<void(uint16_t)> work_ram_written, work_ram_written_extra;
 	// Optional adjustment of a completed TGP result as the V60 reads it.
 	std::function<uint32_t(uint32_t, uint32_t)> copro_result;
 	// Optional adjustment of a word the V60 writes to the TGP's input FIFO (PC, value).

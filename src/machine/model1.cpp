@@ -705,6 +705,7 @@ void model1::bus_write16(uint32_t a, uint16_t v, uint16_t mask)
 	if (a >= 0x500000 && a < 0x540000) {
 		wr(&m_ram_b[a - 0x500000]);
 		if (a == m_gameplay.work_ram_watch && m_gameplay.work_ram_written) m_gameplay.work_ram_written(mask);
+		if (a == m_gameplay.work_ram_watch_extra && m_gameplay.work_ram_written_extra) m_gameplay.work_ram_written_extra(mask);
 		return;
 	}
 	if (a >= 0x600000 && a < 0x610000) { combine(m_display_list0[(a - 0x600000) >> 1]); m_list_written[0] = m_frame; list_written(0, (a - 0x600000) >> 1); return; }

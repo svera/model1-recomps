@@ -2462,6 +2462,32 @@ and scenery coverage under both budget policies. With local ROMs,
 checking car positions, speed, track progress and collision state against arcade LOD on every
 frame, then verifies that switching LOD back on restores matching polygon counts.
 
+### Rival pass-through cheat
+
+The Cheats menu's Pass through rivals option is off by default and resets when the game restarts.
+It is available in standalone Normal races and solo Grand Prix, and unavailable in split-screen and
+other linked multiplayer, including before a connection is established; its previous setting resumes
+in single-player. Solo Grand Prix uses a single-racer link and remains eligible.
+The player's car collision routine checks a TGP proximity result at `FEB5DB`; a set sign bit
+marks a candidate for further geometry and impact tests. When the option is on, the host clears
+that bit only for active player/rival car records. AI steering, track, scenery and wall collision
+queries are unchanged. With local ROMs, `build/bin/vr_gameplay_test build/vr --rival-pass-through`
+compares a playable qualifying race with and without the cheat: it requires actual rival contacts
+in the baseline and none in the cheated run, and checks native/interpreter RAM parity every frame.
+
+### Extended time cheat
+
+Extend time limit adds 30 seconds to the race clock when a player race starts and at each checkpoint
+while enabled, capped at 999 displayed seconds. Turning it off leaves already awarded time intact.
+It is off by default, resets with the game, and is unavailable in split-screen and linked
+multiplayer. Like rival pass-through, it remains available in standalone Normal and solo Grand Prix.
+The option is recorded per frame for deterministic input replay.
+
+The clock at `50116C` uses 32 ticks per displayed second. The host observes completed writes at
+`FE401A` (race initialization) and `FEA426` (the player's checkpoint bonus), only in the respective
+player-race phases. With local ROMs, `build/bin/vr_gameplay_test build/vr --extend-time` compares a playable
+race's initial and checkpoint clocks against the baseline and checks native/interpreter RAM parity.
+
 ## VR's crash livery
 
 Standalone car-colour selection replaces the player's normal model pointers, but the arcade's
