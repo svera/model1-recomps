@@ -122,11 +122,7 @@ public:
 			[this](int) {
 				invert_y = !invert_y;
 				ctx->settings_changed();
-			} },
-			{ "Service menu",
-				"The arcade's own test menu: memory, input, output, sound and screen tests, game and coin settings "
-				"and bookkeeping. Use 9 to move and F2 to select. Choose EXIT to return.",
-				{}, {}, [this] { ctx->service_menu(); } } };
+			} } };
 		if (!assignments_before) {
 			std::array<int, 4> values;
 			for (size_t i = 0; i < values.size(); i++) values[i] = game_assignment_value(ctx->machine, game_assignment(i));
@@ -151,7 +147,7 @@ public:
 			{ "Off", "On" },
 		} };
 		for (size_t i = 0; i < names.size(); i++)
-			items.insert(items.end() - 1, { names[i], help[i],
+			items.push_back({ names[i], help[i],
 				[this, i] {
 					const int value = assignment_choices[i];
 					return std::string(value < 0 ? "-" : choices[i][value]);
@@ -169,6 +165,7 @@ public:
 	}
 
 	bool has_play_style() const override { return true; }
+	bool has_reset_game_menu() const override { return false; }
 
 	// Arcade mode's coin setting as it is now (the service menu may have changed it), kept for when
 	// PC mode's free play replaces it

@@ -3706,6 +3706,8 @@ static void solo_race_type()
 	host->start(context);
 	const auto select = [&](int direction) {
 		auto items = host->game_menu_items();
+		assert(items.size() == 5 && items.front().label == "Language" &&
+			items.back().label == "Difficulty");
 		const auto race = std::find_if(items.begin(), items.end(),
 			[](const menu_item &item) { return item.label == "Race type"; });
 		assert(race != items.end());
@@ -3740,9 +3742,13 @@ static void solo_race_type()
 		host->booted();
 		assert(machine.link() == board && !machine.link_single_racer() && machine.eeprom()[12] == role);
 		auto items = host->shared_game_menu_items();
+		assert(items.size() == 3 && items.front().label == "Language" &&
+			items.back().label == "Course select");
 		assert(std::count_if(items.begin(), items.end(),
 			[](const menu_item &item) { return item.label == "Race type"; }) == 1);
 		items = host->cabinet_game_menu_items();
+		assert(items.size() == 2 && items.front().label == "Car color" &&
+			items.back().label == "Difficulty");
 		assert(std::none_of(items.begin(), items.end(),
 			[](const menu_item &item) { return item.label == "Race type"; }));
 	}

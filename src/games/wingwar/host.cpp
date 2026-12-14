@@ -24,8 +24,8 @@ public:
 	const local_multiplayer_info *local_multiplayer() const override
 	{
 		static const local_multiplayer_info info{
-			false, "Game and service settings.", "Game settings shared by both cabinets.",
-			"Cabinet game and service settings.", "waiting for the demonstration or game selection",
+			false, "Game settings.", "Game settings shared by both cabinets.",
+			"", "waiting for the demonstration or game selection",
 			"Change this player's flight controls.", false
 		};
 		return &info;
@@ -188,6 +188,7 @@ public:
 	}
 
 	bool has_play_style() const override { return true; }
+	bool has_reset_game_menu() const override { return false; }
 
 	void skip_boot() override
 	{
@@ -277,21 +278,15 @@ public:
 		std::vector<menu_item> items;
 		load_choices();
 		for (size_t i = 0; i < ASSIGNMENTS.size() - 1; i++) items.push_back(assignment_item(i));
-		items.push_back({ "Service menu",
-			"The arcade's own test menu: cabinet settings and diagnostics. Use 9 to move and F2 to select. Choose EXIT to return.",
-			{}, {}, [this] { ctx->service_menu(); } });
 		return items;
 	}
 	std::vector<menu_item> shared_game_menu_items() override
 	{
-		auto items = game_menu_items();
-		items.pop_back();
-		return items;
+		return game_menu_items();
 	}
 	std::vector<menu_item> cabinet_game_menu_items() override
 	{
-		auto items = game_menu_items();
-		return {std::move(items.back())};
+		return {};
 	}
 
 	std::vector<menu_item> sound_menu_items() override

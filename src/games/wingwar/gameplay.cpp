@@ -234,6 +234,38 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		// The repeating starfield reads another map whose revisions are not tracked here.
 		return wide && layer != 4 && layer != 5 ? tile_cache_policy::revision : tile_cache_policy::frame;
 	};
+	callbacks.attract_menu_hidden_tiles = [&machine] {
+		std::vector<uint16_t> hidden;
+		auto matches = [&](int map, int row, int col, std::initializer_list<uint16_t> values) {
+			for (uint16_t value : values)
+				if (machine.tile_word(map * 0x1000 + row * 64 + col++) != value) return false;
+			return true;
+		};
+		auto hide = [&](int map, int left, int top, int right, int bottom) {
+			for (int y = top; y < bottom; y++)
+				for (int x = left; x < right; x++) {
+					const uint16_t at = uint16_t(map * 0x1000 + y * 64 + x);
+					if (machine.tile_word(at) & 0x8000) hidden.push_back(at);
+				}
+		};
+		// Coin and start prompts blink independently of the credit/free-play line.
+		if (matches(0, 41, 13, {0x8514, 0x8515, 0x8516, 0x8517}))
+			hide(0, 13, 41, 49, 43);
+		else if (matches(0, 41, 19, {0x8514, 0x8515, 0x8516, 0x8517}))
+			hide(0, 19, 41, 44, 43);
+		else if (matches(0, 41, 19, {0x8500, 0x8501, 0x8502, 0x8503}))
+			hide(0, 17, 41, 47, 43);
+		else if (matches(0, 41, 21, {0x85a3, 0x85ba, 0x85bb, 0x85bc}))
+			hide(0, 21, 41, 42, 43);
+		if (matches(0, 44, 22, {0x8500, 0x8501, 0x8502, 0x8503}) ||
+			matches(0, 44, 22, {0x810c, 0x810d, 0x8144, 0x8145}))
+			hide(0, 22, 44, 40, 46);
+		// The view-selection descriptions have their own tile map over the flight demo.
+		if (matches(2, 3, 30, {0xae80, 0xae80, 0xae80}) &&
+			matches(2, 11, 30, {0xaed6, 0xaed6, 0xaed6}))
+			hide(2, 30, 3, 53, 12);
+		return hidden;
+	};
 	callbacks.supported_cheats = INVINCIBILITY | INFINITE_MISSILES;
 	callbacks.read_pc_first = HIT_EVENT_READ;
 	callbacks.read_pc_last = MISSILE_STOCK_READ;

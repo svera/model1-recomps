@@ -100,6 +100,7 @@ test-wingwar-lan: $(BIN)/wingwar_lan_test wingwar-regions
 test-wingwar-local-host-desktop: $(BIN)/wingwar-native wingwar-regions
 	python3 tests/games/wingwar/local_host_desktop_test.py $(BIN)/wingwar-native build/wingwar
 test-wingwar-lan-desktop: $(BIN)/wingwar-native wingwar-regions
+	python3 tests/lan_menu_attract_test.py $(BIN)/wingwar-native build/wingwar 5
 	python3 tests/games/wingwar/lan_desktop_test.py $(BIN)/wingwar-native build/wingwar
 test-wingwar-boot: $(BIN)/wingwar_boot_test wingwar-regions
 	$(BIN)/wingwar_boot_test build/wingwar

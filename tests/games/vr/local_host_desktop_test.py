@@ -29,6 +29,22 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         assert result.returncode == 0, result.stderr
         return result.stderr
 
+    if sys.argv[5:] == ["--game-settings"]:
+        env["SDL_AUDIO_DRIVER"] = "dummy"
+        env["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x1209/0x0001"
+        for players in (1, 2):
+            events = (
+                "10:escape,12:down,14:down,16:down,18:return,"
+                "20:up,22:up,24:right,26:escape,28:escape,30:status,40:close"
+                if players == 1 else
+                "10:2,100:escape,102:down,104:down,106:down,108:down,110:return,"
+                "112:up,114:up,116:right,118:escape,120:escape,122:status,140:close")
+            output = run(events)
+            assert f"reset complete, {players} cabinet(s) running" in output, output
+            assert re.search(rf"cabinets={players} .*menu=0", output), output
+        print("VR Game pages: settings directly precede Back; changes restart and preserve local players")
+        sys.exit(0)
+
     if sys.argv[5:] in (["--single-quit-race"], ["--single-restart-race"]):
         restart = sys.argv[5] == "--single-restart-race"
         env["SDL_AUDIO_DRIVER"] = "dummy"
@@ -271,25 +287,31 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         sys.exit(0)
 
     if sys.argv[5:] == ["--race-menu"]:
+        env["SDL_AUDIO_DRIVER"] = "dummy"
+        env["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x1209/0x0001"
         for players in (1, 2):
             bootstrap = "10:fourpads,20:tap1,100:tab" if players == 1 else "10:fourpads,20:tap1,100:tap2,300:tab"
+            # Back must follow Controls in Settings and Free camera in Picture.
             race = run(
                 bootstrap + ",1500:escape,1502:status,"
-                "1504:down,1506:down,1508:down,1510:down,1512:down," +
-                ("1513:down,1513:down," if players == 1 else "") +
-                "1514:return,1516:status,1518:escape,1520:down," +
-                ("1521:down," if players == 1 else "") + "1522:return,1524:return,"
-                "1526:down,1528:down,1530:down,1532:down,1534:down,1536:return,"
-                "1538:escape,1540:escape,1542:status,1544:escape,1546:down,1548:down," +
-                ("1549:down," if players == 1 else "") + "1550:return,1552:left,"
-                "1554:escape,1556:escape,1558:status,1560:close",
+                "1504:return,1506:status,1508:escape,1510:down," +
+                ("1512:down," if players == 1 else "") +
+                "1514:return,1516:down,1518:return,1520:left,1522:escape,"
+                "1524:down,1526:down,1528:return,1530:escape,1532:status,"
+                "1540:escape,1542:down," +
+                ("1544:down," if players == 1 else "") +
+                "1546:return,1548:return,1550:return,"
+                "1552:down,1554:down,1556:down,1558:down,1560:down,"
+                "1564:left,1566:return,1568:escape,1570:escape,1572:escape,"
+                "1574:status,1576:close",
                 frames=20000)
-            states = re.findall(r"two cabinets: status frame=(\d+) .*phase=([0-9a-f]+).*menu=(\d+)", race)
+            states = re.findall(r"two cabinets: status frame=(\d+) cabinets=(\d+) .*phase=([0-9a-f]+).*menu=(\d+)", race)
             assert len(states) == 4, race
-            assert [menu for _, _, menu in states] == ["1", "0", "0", "0"], race
-            assert all(phase == "14" for _, phase, _ in states), race
+            assert [menu for _, _, _, menu in states] == ["1", "0", "0", "0"], race
+            assert all(count == str(players) and phase == "14" for _, count, phase, _ in states), race
             assert int(states[-1][0]) > int(states[0][0]), race
-            assert "restarted the solo race" not in race, race
+            assert "restarted the solo race" not in race and "reset complete" not in race, race
+            assert "Live Monitor: status" not in race, race
             assert re.search(rf"^volume\s*=\s*{100 - 10 * players}\s*$",
                              (data / "settings.ini").read_text(encoding="utf-8"), re.MULTILINE), race
         print("VR race menu: race-safe actions, sound accessible, no Live Monitor restart")
