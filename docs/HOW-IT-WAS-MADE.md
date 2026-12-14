@@ -184,8 +184,8 @@ Rebuilding the BVH and tracing at render resolution can be expensive. It only se
 geometry submitted in the same viewport batch: objects
 the game never submits, direct screen-space geometry, and other batches cannot cast
 or receive these shadows. Its hard edges and self-shadowing artifacts are experimental.
-Other original stippled shadows remain. AO, soft shadows and Wing War support are
-not implemented. With the option off, the normal renderer is unchanged.
+Other original stippled shadows remain. AO and soft shadows are not implemented.
+With the option off, the normal renderer is unchanged.
 
 The ROM-free BVH and raster checks are `build/bin/model1_video_test --raytrace-bvh`
 and `M1_RT_SHADOWS=1 build/bin/model1_video_test --raytrace-render` after
@@ -288,6 +288,12 @@ of 9.991/12.449 and 10.025/12.835 ms before this change, versus 8.242/10.140
 and 8.138/10.361 ms after. These short runs include CPU work and exclude desktop
 presentation; the result is scene- and hardware-dependent.
 
+The alternate Metal shader also checks the shadow ray's box slabs together and
+visits nearer BVH children first. In a 6x Wing War attract-mode readback sample
+on an Apple M5 Max, with both effects at Half, mean GPU time fell from about
+45 ms to 38 ms. This short sample excludes desktop presentation; the scene can
+still be slow at this scale.
+
 In the desktop game, **Display > Quality > Ray-traced shadows** and **Ray-traced
 reflections** independently select Off, Half or Full. Both are needed for tunnel
 lighting. Settings are saved and shared between local cabinets. They use the GPU
@@ -335,6 +341,54 @@ MoltenVK with the Khronos validation layer and synchronization validation enable
 a 2x racing frame was manually inspected. This does not validate native Vulkan
 drivers or Vulkan's direct-texture path. Direct3D shaders were compiled but not
 run here; appearance and performance are not established for every scene or platform.
+
+## Wing War ray tracing
+
+Wing War uses the same viewport-batch ray tracer, with separate Off, Half and Full
+settings for shadows and reflections. Both default to Off. Its gameplay object
+callback excludes the background skies, including the credits' large sky mesh
+(`483e5`), and the attract-mode 3D title logo from ray tracing
+and suppresses aircraft shadow models in the traced world pass only when shadows
+are enabled; reflections alone retain the original shadows. Mode and aircraft
+selection, the stage-intro bracket/versus screen and their camera transitions
+retain the original lighting, bypassing RT
+without changing the player's shadow or reflection settings. Water receivers are
+identified by their scenery model, palette entry and upward-facing normal. The
+canyon river and desert lakes (both distant and detailed scenery), forest lake
+and countryside stream (including its distant strip model), city-park lakes and
+harbor/coast water use the shared
+water reflection material. The desert tunnel's stepped pools use a separate
+dark-blue material, restricted to its five pool models (two in desert scenery,
+three continuing in the high scenery bank) and upward-facing surfaces.
+Harbor water is recognised between y = -2 and its
+gently sloped shorelines at about y = -1, including the separate palette entry
+used under bridges; roofs sharing the water palette entry sit higher and are
+excluded. In widescreen, the artificially extended ground
+remains a receiver but is excluded from the BVH: its huge coplanar triangles
+otherwise produce spurious water shadows and reflections. City, harbor and industrial ground plates at y = 0 or y = 0.15, plus raised road
+paint, are non-casting decals, so overlapping ground layers cannot produce broad
+false shadows. The desert's overlapping base terrain, flat
+ground tiles and raised road paint use the same policy; rocks, trees, cliffs,
+buildings and other elevated geometry still
+cast shadows. Desert water faces are receiver-only: they remain visible, reflect
+scenery and receive shadows, but are omitted from the BVH so overlapping water
+layers cannot cast false shadows or reflect one another's dark undersides.
+The coarse flat river backdrop intersects the detailed water and is likewise
+receiver-only, preventing its underside from forming a dark band in reflections.
+The continue screen's translucent searchlight beams are omitted from the BVH, so
+they neither cast shadows nor appear as solid reflection hits.
+The game-over hangar paints its diagonal light strips 1–3 cm above the floor;
+these are decals too, so they no longer cast striped shadows across the floor
+and the GAME OVER lettering.
+Coplanar window strips and glazed facade artwork are also reflection decals when
+reflections are enabled: only their traced geometry is lifted, so window and wall
+hits no longer alternate colours. The waterfront building at ROM polygon `0x11b9cf`
+also uses pens `0x22c` and `0x22f` for this artwork; those pens are restricted to
+that model. Structural walls and roofs
+remain shadow casters, and the original raster geometry is unchanged.
+The renderer still only traces geometry in the
+same viewport batch, and reflections and hard shadows are experimental; CPU
+rendering can be very slow.
 
 ## Virtua Racing ray-traced reflections
 
@@ -1311,7 +1365,8 @@ play segment. The linked paths revealed missing native entries, now retained in
 `src/games/wingwar/native_entries.txt` and the shipped map. These phase values are observations,
 not a complete description of gameplay or a verified match result. The test does not establish
 that players can see or damage each other, cover other match outcomes, or validate the visual
-layout.
+layout. The standalone attract cycle spans phases `2` through `7`; the service menu retains
+the current phase while setting the busy byte at `0x40f004`.
 
 The host sets standalone or linked roles before boot using the checksum-protected settings record,
 waits for the ROM's busy-to-ready transition, and permits a queued join in phase `2` (the
@@ -2006,6 +2061,20 @@ units or more. Static scenery, including renderer-only Full-distance copies, fol
 extra copies keep their current anchor-relative offsets instead of blending unrelated anchors.
 The arcade simulation, original display-list bytes, and 30 FPS default are unchanged.
 
+The animated `YOU LOST` and `YOU WON` messages use scratch matrices outside the moving-record
+range, but their glyphs move in view space, not with the scenery. Their eight distinct glyph
+models use the existing foreground-overlay metadata, like VR's rotating `GAME OVER`. Each letter
+blends from its own older on-screen pose, including the two occurrences of `O`, without inheriting
+flight-camera movement. Newly appearing letters retain their current pose until a matching older
+letter exists; the arcade animation and timing remain unchanged.
+
+The forest waterfall's falling sheets swap ROM models every game frame. They're drawn through the shared
+routine at `0x279a`, called from `0x38314`, with R24 holding a moving-object record. Without a known
+writer, they had no owner: the new model couldn't pair with the old one, so they were drawn at the
+newer camera's pose while the scenery followed the interpolated camera, and they wobbled against the
+cliff. That writer and caller are registered as a non-camera-follow record writer. Each sheet now
+pairs by its record and blends in world space with the scenery.
+
 `make test-wingwar-interpolation` runs 3,200 attract frames with Arcade and Full distance,
 checking recovered camera poses against completed matrices, stable moving-record pairing,
 static-copy positions under the older camera, finite interpolated matrices, and camera/reset
@@ -2393,6 +2462,32 @@ and scenery coverage under both budget policies. With local ROMs,
 checking car positions, speed, track progress and collision state against arcade LOD on every
 frame, then verifies that switching LOD back on restores matching polygon counts.
 
+### Rival pass-through cheat
+
+The Cheats menu's Pass through rivals option is off by default and resets when the game restarts.
+It is available in standalone Normal races and solo Grand Prix, and unavailable in split-screen and
+other linked multiplayer, including before a connection is established; its previous setting resumes
+in single-player. Solo Grand Prix uses a single-racer link and remains eligible.
+The player's car collision routine checks a TGP proximity result at `FEB5DB`; a set sign bit
+marks a candidate for further geometry and impact tests. When the option is on, the host clears
+that bit only for active player/rival car records. AI steering, track, scenery and wall collision
+queries are unchanged. With local ROMs, `build/bin/vr_gameplay_test build/vr --rival-pass-through`
+compares a playable qualifying race with and without the cheat: it requires actual rival contacts
+in the baseline and none in the cheated run, and checks native/interpreter RAM parity every frame.
+
+### Extended time cheat
+
+Extend time limit adds 30 seconds to the race clock when a player race starts and at each checkpoint
+while enabled, capped at 999 displayed seconds. Turning it off leaves already awarded time intact.
+It is off by default, resets with the game, and is unavailable in split-screen and linked
+multiplayer. Like rival pass-through, it remains available in standalone Normal and solo Grand Prix.
+The option is recorded per frame for deterministic input replay.
+
+The clock at `50116C` uses 32 ticks per displayed second. The host observes completed writes at
+`FE401A` (race initialization) and `FEA426` (the player's checkpoint bonus), only in the respective
+player-race phases. With local ROMs, `build/bin/vr_gameplay_test build/vr --extend-time` compares a playable
+race's initial and checkpoint clocks against the baseline and checks native/interpreter RAM parity.
+
 ## VR's crash livery
 
 Standalone car-colour selection replaces the player's normal model pointers, but the arcade's
@@ -2666,7 +2761,8 @@ playback remains muted.
 Completed and multiplayer replay menus offer Back to replay, Exit replay and Quit.
 Live Monitor remains hidden during replay, and race-disrupting choices remain
 unavailable during a race.
-Opening the menu during an unpaused, non-LAN Virtua Racing attract sequence
+Opening the menu during an unpaused, non-LAN attract sequence in Virtua Racing,
+Star Wars Arcade or Wing War
 instead leaves the simulation running with game inputs suppressed and audio
 silenced until the menu closes. In this mode there is no dedicated close-menu
 item; dismiss controls close it. This applies only when all local cabinets are in attract
@@ -3880,17 +3976,34 @@ is loaded on the next launch. It also
 checks that the removed `--two-cabinets` option is rejected.
 
 The local session also exposes VR's existing Game settings through per-player pages:
-language, car color, difficulty and the arcade service menu. Race type
+language, car color and difficulty. Race type
 (Normal or Grand Prix) and course selection are shared options directly on the Game page.
+Race type is also available in solo play. Solo Grand Prix sets the EEPROM link role to
+Master and enables a single-racer communication board using `m1comm::tick(true)` at
+vblank; Normal restores standalone play. The clock mode is retained in simulation
+snapshots and replay checkpoints. Linked racers and Live Monitor keep their existing
+boards and roles, and no Special cabinet type or ROM lap-count patch is needed.
+VR's attract-menu tile selection also recognizes the linked recruitment screen's
+LINK SYSTEM heading, recruitment text and animated racer count in both languages,
+so solo Grand Prix hides those captions while the menu is open without changing tile RAM.
+The recruitment text is recognized independently, keeping it and the racer count hidden
+while the LINK SYSTEM heading blinks off.
+The hidden region includes the extra bottom row of the Japanese caption.
 Closing the menu applies each game's pending
 EEPROM changes through `menu_closed()`, then synchronizes the primary cabinet's course
 selection and race type to the other cabinets. A cabinet joining later inherits both before boot. A
-settings restart, the Game page's reset, and leaving the service menu reboot the active linked
+settings restart and leaving the service menu reboot the active linked
 session without dropping players; F3 retains its explicit return-to-solo behavior. The ROM-backed
 regression changes Player 2's language and color, checks the EEPROM is saved and verifies both
 cabinets remain linked after the settings restart. It also checks all four shared course choices,
 saving during menu edits, both race types, the per-player menu layout and shared-setting
 synchronization on a later join.
+VR, Wing War and Star Wars Arcade omit Reset game and Service menu from their Game pages.
+Wing War's linked Game page exposes only shared settings, without empty per-player pages.
+F3 still resets to solo, and F2 still opens the arcade test menu outside a LAN room.
+The desktop race-menu regression follows Settings > Sound and Settings > Display > Picture
+in solo and linked races. It checks that Game and Live Monitor are absent, sound changes
+persist, and menu navigation preserves the active players and race without a reset.
 Player 1 reads and writes the original single-player save files in the game's data folder, so
 enabling on-demand local multiplayer does not reset language, rankings or other saved settings.
 If an original save file is absent, its interim `two-cabinets/1` counterpart is loaded and
@@ -5611,7 +5724,7 @@ state the screen helped identify.
 
 | Battery RAM address | Observation used by the checks |
 |---|---|
-| `0x40f008` | Sequence: 1-2 attract, 11-13 credited/playing, 14 game over and rankings |
+| `0x40f008` | Sequence: 1-9 attract, 11-13 credited/playing, 14 game over and rankings |
 | `0x40f334` | Time remaining, little-endian 16-bit, in 1/30 second units |
 | `0x40f410`, `0x40f510` | Pilot and Gunner scores, 32-bit BCD |
 | `0x40f100` | Ten Pilot ranking entries, eight bytes each |
@@ -7078,7 +7191,7 @@ dives, as on the cabinet (Game > Invert flight Y swaps that). MAME's throttle ra
 test show INVALID VALUE. The test menu's own calibration (page 2, Start) has not been exercised;
 the host's ranges assume the factory values.
 
-Game > Service menu opens the test menu as VR's does: the host presses Test, then follows the
+F2 opens the test menu: the host presses Test, then follows the
 game's mode to know when the test menu is up and when it closes. SWA keeps its variables in
 battery-backed RAM at R25 = `408000`, so the profile's `mode_ram` (an absolute address since then)
 is `40F003` (`7003[R25]`): 1 from the Test press until EXIT, through every test, else 0. The scene
@@ -7188,7 +7301,7 @@ screen, not from the program's code:
 
 | Address | Observed meaning |
 |---|---|
-| `0x40f008` | sequence: 1–2 attract, 11–13 credited and playing, 14 game over and rankings |
+| `0x40f008` | sequence: 1–9 attract, 11–13 credited and playing, 14 game over and rankings |
 | `0x40f009` | observed subsequence with sequence 13: 1 mode/intro, 3 opening flight, 4 next-objective briefing, 5 next stage, 12 continue offer (unset clock) |
 | `0x40f0e0` | credit counter |
 | `0x40f334` | time left, 16-bit, in 1/30 s (the HUD's TIME) |

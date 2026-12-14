@@ -33,6 +33,10 @@ test-vr-local-host: $(BIN)/vr_local_host_test
 test-vr-local-host-rom: $(BIN)/vr_local_host_test vr-regions
 	$(BIN)/vr_local_host_test build/vr
 	$(BIN)/vr_local_host_test build/vr --native
+test-vr-solo-race-type: $(BIN)/vr_local_host_test vr-regions
+	$(BIN)/vr_local_host_test build/vr --solo-race-type
+	$(BIN)/vr_local_host_test build/vr --solo-race-type --native
+.PHONY: test-vr-solo-race-type
 test-vr-rival-wheels: $(BIN)/vr_local_host_test vr-regions
 	$(BIN)/vr_local_host_test build/vr --rival-wheels
 .PHONY: test-vr-rival-wheels
@@ -45,6 +49,8 @@ $(BIN)/vr_local_menu_host: $(OBJ)/src/host/main_native.o $(OBJ)/tests/games/vr/l
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS) $(SDL_LIBS) $(FT_LIBS) $(GPU3D_LIBS) $(LAN_LIBS)
 test-vr-local-host-desktop: $(BIN)/vr-native $(BIN)/wingwar-native $(BIN)/vr_local_menu_host vr-regions
 	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host
+	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host --game-settings
+	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host --race-menu
 	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host --quit-race
 	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host --single-quit-race
 	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host --restart-race
@@ -69,6 +75,7 @@ $(BIN)/vr_lan_test: $(OBJ)/tests/games/vr/lan_test.o $(GAMES_LINK) $(call objs,$
 test-vr-lan: $(BIN)/vr_lan_test
 	$(BIN)/vr_lan_test
 test-vr-lan-desktop: $(BIN)/vr-native vr-regions
+	python3 tests/lan_menu_attract_test.py $(BIN)/vr-native build/vr 4
 	python3 tests/games/vr/lan_desktop_test.py $(BIN)/vr-native build/vr
 test-vr-lan-quit-race: $(BIN)/vr-native vr-regions
 	M1_TEST_QUIT_RACE=guest python3 tests/games/vr/lan_desktop_test.py $(BIN)/vr-native build/vr

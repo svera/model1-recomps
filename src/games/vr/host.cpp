@@ -1,6 +1,7 @@
 // Virtua Racing in the desktop host (src/host/game_host.h): its set and controls; the rest is the
 // shared host's.
 #include "../../host/game_host.h"
+#include "../../host/raytrace_quality.h"
 #include "../../host/race_replay.h"
 #include "controls.h"
 #include "gameplay.h"
@@ -187,9 +188,9 @@ public:
 	const local_multiplayer_info *local_multiplayer() const override
 	{
 		static const local_multiplayer_info info{
-			true, "Race type, course, language, car color, difficulty and service settings.",
+			true, "Race type, course, language, car color and difficulty.",
 			"Language, race type and course selection are shared; player settings are kept separately.",
-			"Car color, difficulty and the arcade service menu.", "waiting for attract mode or course selection",
+			"Car color and difficulty.", "waiting for attract mode or course selection",
 			"Change this player's steering and pedal axes.", true, 4
 		};
 		return &info;
@@ -338,6 +339,47 @@ public:
 		apply_raytrace(context.machine);
 	}
 
+	std::vector<menu_item> menu_items_after_controls() override
+	{
+		return { { "Cheats", "Optional single-player cheats.", {}, {},
+			[this] {
+				menu_page page{"Cheats", "", {}};
+				page.items.push_back({ "Pass through rivals",
+					"On lets your car pass through rival cars in single-player Normal and Grand Prix races. "
+					"Unavailable in split-screen and linked multiplayer; the previous setting returns when playing alone. "
+					"Walls, scenery and track collision are unchanged. "
+					"Off by default; resets when the game restarts.",
+					[this] {
+						if (!single_player_cheats_available(ctx->machine)) return "Unavailable in multiplayer";
+						return ctx->machine.cheats() & PASS_THROUGH_RIVALS ? "On" : "Off";
+					},
+					[this](int) {
+						if (!single_player_cheats_available(ctx->machine)) return;
+						if (!ctx->machine.set_cheats(ctx->machine.cheats() ^ PASS_THROUGH_RIVALS)) {
+							fprintf(stderr, "VR: rival pass-through is unavailable\n");
+							std::abort();
+						}
+					} });
+				page.items.push_back({ "Extend time limit",
+					"Adds 30 seconds at the start of a race and at each checkpoint while enabled. "
+					"Already awarded time remains if switched off. Unavailable in split-screen and linked multiplayer. "
+					"Off by default; resets when the game restarts.",
+					[this] {
+						if (!single_player_cheats_available(ctx->machine)) return "Unavailable in multiplayer";
+						return ctx->machine.cheats() & EXTEND_TIME ? "On" : "Off";
+					},
+					[this](int) {
+						if (!single_player_cheats_available(ctx->machine)) return;
+						if (!ctx->machine.set_cheats(ctx->machine.cheats() ^ EXTEND_TIME)) {
+							fprintf(stderr, "VR: time extension is unavailable\n");
+							std::abort();
+						}
+					} });
+				page.items.push_back(ctx->back_item());
+				ctx->push_page(std::move(page));
+			} } };
+	}
+
 	std::vector<menu_item> display_quality_menu_items() override
 	{
 		return { { "Draw distance", "Full shows distant scenery and cars in player and Live Monitor views. Arcade keeps the original visibility limits. Full can substantially lower performance. Applies to the next display list.",
@@ -431,9 +473,6 @@ private:
 				}
 				language_choice = ((language_choice + d) % 2 + 2) % 2;
 			} });
-		if (cabinet) items.push_back({ "Service menu",
-				"The arcade's own test menu: machine settings, input and sound tests, coin settings and bookkeeping. Use 9 to move and F2 to select. Choose EXIT to return.",
-				{}, {}, [this] { ctx->service_menu(); } });
 		if (!machine_before) {
 			std::array<int, 4> values;
 			for (size_t i = 0; i < values.size(); i++)
@@ -444,7 +483,7 @@ private:
 		static const std::array<const char *, 4> names{ "Car color", "Race type", "Course select", "Difficulty" };
 		static const std::array<const char *, 4> help{
 			"Your car's color in a race, including standalone play. Demo cars keep their arcade colors. Changing it restarts the game when the menu closes.",
-			"The arcade's Normal or Grand Prix race mode for both players. Applies to linked races; solo races are unchanged. "
+			"The arcade's Normal race or 20-lap Grand Prix for all players, including solo play. "
 			"Changing it restarts the game when the menu closes.",
 			"Majority vote: you choose the course before each race (linked cabinets take the most votes). A course here is raced every time, "
 			"skipping the course choice for the gears only. Changing it restarts the game when the menu closes.",
@@ -458,9 +497,8 @@ private:
 			{ "Easy", "Normal", "Hard", "Hardest" }
 		} };
 		for (size_t i = 0; i < names.size(); i++)
-			if (((i == size_t(machine_setting::course_select) || i == size_t(machine_setting::race_type)) ? shared : cabinet) &&
-				(i != size_t(machine_setting::race_type) || ctx->link_player != 0))
-				items.insert(cabinet ? items.end() - 1 : items.end(), { names[i], help[i],
+			if ((i == size_t(machine_setting::course_select) || i == size_t(machine_setting::race_type)) ? shared : cabinet)
+				items.push_back({ names[i], help[i],
 				[this, i] {
 					const int value = machine_choices[i];
 					return std::string(value < 0 ? "-" : choices[i][value]);
@@ -489,6 +527,7 @@ public:
 	}
 
 	bool has_play_style() const override { return true; }
+	bool has_reset_game_menu() const override { return false; }
 
 	const char *picture_shape_help() const override
 	{
@@ -531,7 +570,7 @@ public:
 		if (phase != 0x12 || race_snapshot) return;
 		auto state = std::dynamic_pointer_cast<gameplay_state>(ctx->machine.game_state());
 		model1::simulation_state snapshot;
-		if (state && ctx->machine.save_simulation_state(snapshot)) {
+		if (state && ctx->machine.save_simulation_state(snapshot, true)) {
 			race_snapshot.emplace(std::move(snapshot));
 			race_gameplay = *state;
 		}
@@ -546,7 +585,7 @@ public:
 		const uint8_t phase = ctx->machine.work_ram()[0x1138];
 		if (phase < 0x12 || phase > 0x14) return false;
 		auto state = std::dynamic_pointer_cast<gameplay_state>(ctx->machine.game_state());
-		if (!state || !ctx->machine.load_simulation_state(*race_snapshot)) return false;
+		if (!state || !ctx->machine.load_simulation_state(*race_snapshot, true)) return false;
 		clear_recording();
 		const bool current_extended = state->extended_draw_distance;
 		const bool current_lod = state->lod;
@@ -571,6 +610,11 @@ public:
 		return game::vr::in_attract_mode(ctx->machine) || in_course_selection(ctx->machine);
 	}
 
+	void before_boot() override
+	{
+		apply_cabinet_role();
+	}
+
 	bool booted() override
 	{
 		if (!recording_complete) clear_recording();
@@ -581,9 +625,7 @@ public:
 		language_before.reset();
 		machine_before.reset();
 		const bool monitor_changed = set_monitor_type(ctx->machine, 0);
-		const bool link_changed = ctx->standalone_cabinet ? set_standalone(ctx->machine) :
-			ctx->link_player == 3 ? set_live_monitor(ctx->machine) :
-			ctx->link_player && set_link_player(ctx->machine, ctx->link_player);
+		const bool link_changed = apply_cabinet_role();
 		bool color_changed = false;
 		if (default_blue_pending && machine_setting_value(ctx->machine, machine_setting::car_color) >= 0) {
 			color_changed = set_machine_setting(ctx->machine, machine_setting::car_color, 1);
@@ -637,7 +679,7 @@ private:
 		return [snapshot, gameplay](model1 &machine) {
 			auto target = std::dynamic_pointer_cast<gameplay_state>(machine.game_state());
 			if (snapshot->link && !machine.link())
-				machine.enable_link({}, snapshot->link_external_clock);
+				machine.enable_link({}, snapshot->link_external_clock, snapshot->link_single_racer);
 			if (!target || !machine.load_simulation_state(*snapshot, true)) return false;
 			*target = *gameplay;
 			return true;
@@ -763,6 +805,25 @@ private:
 
 	menu_steering menu_wheel;
 	std::optional<uint64_t> steering_frame;
+	bool apply_cabinet_role()
+	{
+		auto &machine = ctx->machine;
+		if (ctx->link_player == 0) {
+			const int race = machine_setting_value(machine, machine_setting::race_type);
+			if (race < 0) return false;
+			if (race == 1) {
+				if (!machine.link()) machine.enable_link({}, false, true);
+				return set_link_player(machine, 1);
+			}
+			if (machine.link_single_racer()) machine.disable_link();
+			return set_standalone(machine);
+		}
+		if (machine.link_single_racer()) machine.disable_link();
+		return ctx->standalone_cabinet ? set_standalone(machine) :
+			ctx->link_player == 3 ? set_live_monitor(machine) :
+			set_link_player(machine, ctx->link_player);
+	}
+
 	bool apply_settings()
 	{
 		bool changed = apply_language();
@@ -776,6 +837,7 @@ private:
 			}
 			machine_before.reset();
 		}
+		if (changed) apply_cabinet_role();
 		return changed;
 	}
 

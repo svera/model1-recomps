@@ -14,6 +14,7 @@ int main(int argc, char **argv)
 	regions.title = game::wingwar::ID;
 	model1 machine(std::move(regions));
 	auto host = make_game_host();
+	assert(!host->in_attract_mode());
 	assert(host->local_multiplayer() && !host->local_multiplayer()->live_monitor && host->supports_lan());
 	const auto config = host->local_lan_config();
 	assert(config.mode == LAN_LINK && config.max_devices == 2);
@@ -32,10 +33,47 @@ int main(int argc, char **argv)
 		assert(!machine.link() && !other.link());
 	}
 	bool pc_mode = false;
-	int service_calls = 0, settings_calls = 0;
-	host_context context{machine, "", "", pc_mode, [&] { settings_calls++; }, {}, {},
-		[&] { service_calls++; }};
+	int settings_calls = 0;
+	host_context context{machine, "", "", pc_mode, [&] { settings_calls++; }, {}, {}, {}};
 	host->start(context);
+	{
+		auto quality = host->display_quality_menu_items();
+		auto find = [&](const char *name) -> menu_item & {
+			for (auto &item : quality) if (item.label == name) return item;
+			std::abort();
+		};
+		auto &shadows = find("Ray-traced shadows");
+		auto &reflections = find("Ray-traced reflections");
+		assert(shadows.value() == "Off" && reflections.value() == "Off");
+		shadows.change(1);
+		assert(shadows.value() == "Half" && machine.rt_shadows_enabled() && machine.rt_shadows_half());
+		reflections.change(-1);
+		assert(reflections.value() == "Full" && machine.rt_reflections_enabled() && !machine.rt_reflections_half());
+		const auto shared = host->shared_display_settings();
+		model1::regions other_regions;
+		other_regions.title = game::wingwar::ID;
+		model1 other(std::move(other_regions));
+		auto other_host = make_game_host();
+		other_host->load_settings(shared);
+		host_context other_context{other, "", "", pc_mode, [] {}, {}, {}, [] {}};
+		other_host->start(other_context);
+		assert(other.rt_shadows_enabled() && other.rt_shadows_half());
+		assert(other.rt_reflections_enabled() && !other.rt_reflections_half());
+		FILE *saved = tmpfile();
+		assert(saved);
+		host->save_settings(saved);
+		rewind(saved);
+		char text[1024] = {};
+		const auto count = fread(text, 1, sizeof(text) - 1, saved);
+		assert(count > 0 && !ferror(saved));
+		fclose(saved);
+		assert(strstr(text, "raytrace_shadows = on\n") && strstr(text, "shadow_resolution = half\n"));
+		assert(strstr(text, "raytrace_reflections = on\n") && strstr(text, "reflection_resolution = full\n"));
+		shadows.change(-1);
+		reflections.change(1);
+		assert(!machine.rt_shadows_enabled() && !machine.rt_reflections_enabled());
+		settings_calls = 0;
+	}
 	host->begin_local_boot();
 	machine.write8(0x40f004, 0);
 	machine.write8(0x40f006, 2);
@@ -114,21 +152,19 @@ int main(int argc, char **argv)
 	}
 	assert(host->has_play_style());
 	const auto items = host->game_menu_items();
-	assert(items.size() == 7 && items.back().label == "Service menu");
+	assert(items.size() == 6 && items.back().label != "Service menu");
 	assert(items[0].label == "Game difficulty (1 easy - 8 hard)");
+	assert(host->shared_game_menu_items().size() == items.size());
+	assert(host->cabinet_game_menu_items().empty());
 	const auto sound = host->sound_menu_items();
 	assert(sound.size() == 1 && sound[0].label == "Advertise sound");
 	for (const auto &item : items) assert(item.label != "Advertise sound");
 	auto assignment_menu = [&] {
 		auto game = host->game_menu_items();
-		game.pop_back();
 		const auto sound = host->sound_menu_items();
 		game.insert(game.end(), sound.begin(), sound.end());
 		return game;
 	};
-	assert(items.back().activate && !items.back().change && !items.back().value);
-	items.back().activate();
-	assert(service_calls == 1 && settings_calls == 0);
 	assert(host->menu_closed() == game_host::restart::none);
 	if (argc == 2) {
 		model1 actual(load_regions(argv[1], game::wingwar::ID));
@@ -316,9 +352,24 @@ int main(int argc, char **argv)
 			style->m_inputs[0] = 0xff;
 			for (int f = 0; f < 90; f++) style->run_frame();
 		};
+		assert(style_host->in_attract_mode());
+		style->set_drawing(false);
+		unsigned attract_phases = 0;
+		for (int f = 0; f < 7200; f++) {
+			style->run_frame();
+			assert(style_host->in_attract_mode());
+			attract_phases |= 1u << style->read8(0x40f006);
+		}
+		assert(attract_phases == 0xfc);
+		style->set_drawing(true);
+		press(0x04);
+		assert(!style_host->in_attract_mode());
+		boot();
+		assert(style_host->in_attract_mode());
 		assert(style->read8(0x40f200) == 0);
 		press(0x10);
 		assert(style->read8(0x40f006) == 0x0c && style->read8(0x40f007) == 3);
+		assert(!style_host->in_attract_mode());
 		assert(style_host->can_join_local_cabinet());
 		bool mode_selection = false, gameplay = false;
 		for (int f = 0; f < 5000; f++) {
@@ -410,5 +461,5 @@ int main(int argc, char **argv)
 		assert(style->nvram() == replay_ram);
 		puts("Wing War play style: hidden cold/warm boot, PC free play, Arcade coin restoration, settings persistence and replay isolation passed");
 	}
-	puts("Wing War Game > Service menu dispatch passed");
+	puts("Wing War player settings menus passed");
 }

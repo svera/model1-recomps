@@ -3,6 +3,7 @@
 // Ported from MAME's segaic24.cpp (BSD-3-Clause, copyright-holders: Olivier Galibert).
 #pragma once
 #include "mame_lite.h"
+#include <cstdio>
 #include <cstring>
 
 class segas24_tile
@@ -58,6 +59,28 @@ public:
 	uint16_t tile_r(offs_t o) const { return tile_ram[o & 0x7fff]; }
 	uint16_t char_r(offs_t o) const { return char_ram[o & 0x3ffff]; }
 	uint32_t tile_code(uint16_t entry) const { return entry & tile_mask; }
+	bool set_hidden_entries(const std::vector<uint16_t> &entries)
+	{
+		if (entries.empty() && !m_has_hidden_entries) return false;
+		std::array<bool, 0x4000> hidden{};
+		for (uint16_t entry : entries) {
+			if (entry >= hidden.size()) {
+				fprintf(stderr, "Tile filter: invalid map entry %04x\n", unsigned(entry));
+				continue;
+			}
+			hidden[entry] = true;
+		}
+		bool changed = false;
+		for (size_t i = 0; i < hidden.size(); i++)
+			if (hidden[i] != m_hidden_entries[i]) {
+				m_hidden_entries[i] = hidden[i];
+				m_entry_dirty[i] |= 1;
+				changed = true;
+			}
+		m_entries_dirty |= changed;
+		m_has_hidden_entries = !entries.empty();
+		return changed;
+	}
 	// Writes note the map entries and tiles they change, so update() decodes only those again.
 	void tile_w(offs_t o, uint16_t d, uint16_t m)
 	{
@@ -422,6 +445,8 @@ public:
 	bool all_to_decode() const { return m_dirty || pix[0].empty(); }
 private:
 	std::vector<uint8_t> m_entry_dirty = std::vector<uint8_t>(0x4000), m_char_dirty = std::vector<uint8_t>(0x4000);
+	std::array<bool, 0x4000> m_hidden_entries{};
+	bool m_has_hidden_entries = false;
 	bool m_entries_dirty = false, m_chars_dirty = false;
 
 	// one map entry (map e >> 12, its 64x64 place e & 0xfff) into the planes
@@ -440,7 +465,7 @@ private:
 			for (int x = 0; x < 8; x++) {
 				const uint8_t p = (row >> (28 - 4 * x)) & 0xf;
 				pm[base + x] = uint16_t(color * 16 + p);
-				fm[base + x] = p ? uint8_t(0x10 | cat) : 0;
+				fm[base + x] = p && !m_hidden_entries[e] ? uint8_t(0x10 | cat) : 0;
 			}
 		}
 	}

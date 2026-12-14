@@ -35,13 +35,17 @@ const io_profile IO_PROFILE{
 // Scenery nodes carry ROM record pointers; moving model writers carry their RAM record in R24.
 // Attract fly-bys move the camera up to 12 units a game frame; its shot changes jump 275 or more.
 // The continue hangar anchors its camera-less scene; its moving aircraft aren't scenery.
-const video_traits VIDEO{ .smooth_frames = true, .separate_parts = true, .camera_cut_distance = 64, .camera_swings = true, .default_fps = 30,
+const video_traits VIDEO{ .smooth_frames = true, .separate_parts = true, .raytrace = true, .camera_cut_distance = 64, .camera_swings = true, .default_fps = 30,
 	.stretch_backdrops = false, .centered_scroll_layers = 0x33,
 	.centered_scroll_y0 = 80, .centered_scroll_y1 = 304, .repeat_curtains = true,
+	// The result messages' 3D glyphs animate in view space, independently of the flight camera.
+	.foreground_objects = { 0xdd9cf, 0xdc921, 0xdd5f3, 0xdc6f0, 0xdd257, 0xdd574, 0xdd7e1, 0xdc866 },
 	.camera_anchors = { 0xd05a6 },
 	.records = draw_records{ {
 		{ 0x02ff79, 21, 0, -6, true }, { 0x02fe99, 21, 0, -6, true },
-		{ 0x00394e, 24 }, { 0x003890, 24 }, { 0x002682, 24 }, { 0x002a0c, 24 }
+		{ 0x00394e, 24 }, { 0x003890, 24 }, { 0x002682, 24 }, { 0x002a0c, 24 },
+		// The forest waterfall's falling sheets: records moving in the world, swapping models each frame.
+		{ 0x00279a, 24, 0x038314, 0, false, false }
 	}, 0x400000, 0x410000, 0 } };
 
 }

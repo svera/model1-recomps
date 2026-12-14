@@ -125,6 +125,11 @@ the on-screen **Start** button or press **Start** on a controller.
 | Open menu | Esc | View / Select |
 | Restart current solo race | Shift+F3 | Hold View / Select for 1 second |
 
+VR's Game menu contains player settings only. Maintenance shortcuts remain available:
+**F3** resets the game and returns local multiplayer to solo; **F2** opens the arcade
+service menu with the game running. In that menu, **9** moves and **F2** selects; choose
+EXIT to return. Reset and service access are disabled while in a LAN room.
+
 To see or change your actual controller bindings, open **Esc > Controls > Player 1 >
 Pad buttons**.
 The triggers provide proportional accelerator and brake input across their full
@@ -186,7 +191,10 @@ or returns to live play in other replays.
   live play and replay at render scales above 1x; Off keeps their original pixels.
 - **Controls > Player 1 > Analog axes > Steering curve:** Standard smooths steering
   for sticks and keyboards; Arcade keeps the original response.
-- **Game:** choose your car color, language, course, and difficulty.
+- **Game:** choose your car color, language, race type, course, and difficulty.
+  **Race type > Grand Prix** enables the arcade's 20-lap race, including solo play;
+  **Normal** keeps the original course-specific race length. Changing race type
+  restarts the game when the menu closes, and your choice is saved.
   With two players, Language is directly under Game and applies to both players
   and the Live Monitor. Player submenus keep car color, difficulty and service settings.
 
@@ -335,7 +343,8 @@ fast-forward, including through attract mode;
   widescreen displays. Turn it off to leave the sides open.
 - **Game:** invert flight Y, and the arcade's difficulty (player, enemy, timer) and attract
   sound settings. Changing one of these restarts the game when the menu closes.
-- **Game > Service menu:** opens the arcade's own test menu. **9** moves and **F2** selects;
+- **Maintenance shortcuts:** **F3** resets the game; **F2** opens the arcade's own test
+  menu with the game running. **9** moves and **F2** selects;
   choose EXIT to return.
 - **Cheats > Gunner assist:** in PILOT & GUNNER mode, the Gunner's laser aims at the nearest
   enemy by itself.
@@ -441,9 +450,14 @@ either connection ends the session. LAN cannot be combined with local split-scre
 
 ### Game-specific settings
 
+- **Display > Quality > Ray-traced shadows / Ray-traced reflections:** independently
+  enable experimental scene shadows and water reflections. Both are off by default;
+  Half trades detail for speed and Full traces at full resolution. CPU fallback can
+  be very slow.
 - **Game:** the arcade's Game Assignments: difficulty (1 easy - 8 hard, default 1), expert-mode
   time and aircraft life. Changing one restarts the game when the menu closes.
-- **Game > Service menu:** opens the arcade's own test menu. **9** moves and **F2** selects;
+- **Maintenance shortcuts:** **F3** resets the game and returns local multiplayer to
+  solo; **F2** opens the arcade's own test menu with the game running. **9** moves and **F2** selects;
   choose EXIT to return.
 - **Cheats:** invincibility (your aircraft takes no damage and doesn't spin when hit) and infinite
   missiles. CPU opponents are unchanged. Both are off by default and reset when the game restarts.

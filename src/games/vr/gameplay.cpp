@@ -19,6 +19,10 @@ namespace {
 constexpr uint32_t TRACK_SELECT_CAMERA = 0x00502150;
 constexpr uint32_t SCENERY_COUNT = 0x1cc0;
 constexpr uint32_t SCENERY_READY_PC = 0xff7dc5;
+constexpr uint32_t PLAYER_RIVAL_PROXIMITY_RESULT = 0xfeb5db;
+constexpr uint32_t RACE_TIME = 0x50116c;
+constexpr uint32_t TIME_BONUS = 30 * 32;
+constexpr uint32_t MAX_RACE_TIME = 1000 * 32 - 1;
 // Car 0's rank index (record 0x400d00 + 0x123). The boot code clears battery RAM and the first
 // attract race (the medium course) leaves it alone; the next attract race sets it to 15 and every
 // later medium-course race starts from that. SEGA AGES Virtua Racing shows that race from the start.
@@ -726,6 +730,11 @@ std::vector<render_object> scenery_objects(model1 &machine, gameplay_state &stat
 }
 }
 
+bool single_player_cheats_available(model1 &machine)
+{
+	return !machine.link() || machine.link_single_racer();
+}
+
 gameplay_callbacks create_gameplay(model1 &machine)
 {
 	gameplay_callbacks callbacks;
@@ -733,9 +742,11 @@ gameplay_callbacks create_gameplay(model1 &machine)
 	// object_model and object run consecutively for each submitted model.
 	auto rival_paint = std::make_shared<rival_paint_mapping>();
 	callbacks.state = state;
+	callbacks.supported_cheats = PASS_THROUGH_RIVALS | EXTEND_TIME;
 	callbacks.tile_cache = [](int, bool) { return tile_cache_policy::revision; };
 	callbacks.reset = [&machine, state] {
 		machine.set_rear_view(false);
+		state->cheats = 0;
 		state->scenery_pending = false;
 		state->nearby_scenery.fill(0);
 		state->prop_gates.clear();
@@ -822,6 +833,21 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		if ((mask & 0xff) && machine.cpu().pc() == SCENERY_READY_PC)
 			prepare_scenery(machine, *state);
 	};
+	callbacks.work_ram_watch_extra = RACE_TIME + 2;
+	callbacks.work_ram_written_extra = [&machine, state](uint16_t mask) {
+		const uint32_t pc = machine.cpu().pc();
+		const uint8_t phase = machine.work_ram()[0x1138];
+		if (mask != 0xffff || !(state->cheats & EXTEND_TIME) ||
+			!single_player_cheats_available(machine) ||
+			!((pc == 0xfe401a && phase == 0x11) || (pc == 0xfea426 && phase == 0x14))) return;
+		if (pc == 0xfea426 &&
+			(machine.read32(0x501320) == 0 || machine.cpu().reg(25) != machine.read32(0x501320))) return;
+		const uint32_t time = machine.read32(RACE_TIME);
+		if (time > MAX_RACE_TIME) return;
+		const uint32_t extended = std::min(time, MAX_RACE_TIME - TIME_BONUS) + TIME_BONUS;
+		auto &ram = machine.work_ram();
+		for (unsigned i = 0; i < 4; i++) ram[RACE_TIME - 0x500000 + i] = uint8_t(extended >> (i * 8));
+	};
 	callbacks.matrix_objects = [&machine, state](uint32_t &word) {
 		if (word == 0) {
 			state->listed_cars.fill(false);
@@ -849,6 +875,45 @@ gameplay_callbacks create_gameplay(model1 &machine)
 			(!camera->owner || camera->owner == machine.read32(0x501320));
 	};
 	callbacks.replay_overlay = [&machine] { return replay_caption_tiles(machine); };
+	callbacks.attract_menu_hidden_tiles = [&machine] {
+		std::vector<uint16_t> hidden;
+		auto matches = [&](int row, int col, std::initializer_list<uint16_t> values) {
+			for (uint16_t value : values)
+				if (machine.tile_word(row * 64 + col++) != value) return false;
+			return true;
+		};
+		auto hide = [&](int map, int left, int top, int right, int bottom) {
+			for (int y = top; y < bottom; y++)
+				for (int x = left; x < right; x++) {
+					const uint16_t at = uint16_t(map * 0x1000 + y * 64 + x);
+					if (machine.tile_word(at) & 0x8000) hidden.push_back(at);
+				}
+		};
+		// The course ranking's heading is on map 0; its entries and car pictures are on map 1.
+		if (matches(4, 24, {0x8201, 0x8202, 0x8201, 0x8202, 0x8205, 0x8205}) ||
+			matches(4, 26, {0x8201, 0x8202, 0x8201, 0x8202, 0x8205, 0x8205})) {
+			hide(0, 8, 4, 55, 11);
+			hide(1, 9, 11, 53, 34);
+		}
+		// The viewing-mode instructions, including the animated buttons and their labels.
+		if ((matches(2, 17, {0xa801, 0xa802, 0xa801, 0xa802}) &&
+			matches(3, 16, {0xa80d, 0xa80e, 0xa80f, 0xa810})) ||
+			matches(2, 9, {0xa9cc, 0xa9cd, 0xa9ce, 0xa9cf}))
+			hide(0, 4, 2, 59, 21);
+		// The recruitment text stays visible while LINK SYSTEM!! blinks off.
+		if (matches(2, 15, {0x9d00, 0x9d01, 0x9d01, 0x9d00, 0x9d02, 0x9d03}) ||
+			matches(2, 15, {0x9a00, 0x9a00, 0x9a01, 0x9a02, 0x9a03, 0x9a04}) ||
+			matches(9, 3, {0xae80, 0xae81, 0xae82, 0xae83}) ||
+			matches(9, 6, {0x9a00, 0x9c46, 0x9c45, 0x9a00}))
+			hide(0, 3, 2, 59, 23);
+		// Blinking coin/start prompts use the same three rows of the first map.
+		if (matches(36, 17, {0xa081, 0xa082, 0xa0a5, 0xa0a6}) ||
+			matches(36, 14, {0xa06e, 0xa055, 0xa09a, 0xa0af}))
+			hide(0, 14, 36, 48, 39);
+		if (matches(44, 5, {0x84e4, 0x84e5, 0x852c, 0x852d}))
+			hide(0, 5, 44, 21, 47);
+		return hidden;
+	};
 	callbacks.replay_camera_anchor_model = [&machine](uint32_t owner, uint32_t polygon) {
 		if (owner < 0x400d00 || owner > 0x403280 || (owner - 0x400d00) % 0x280 ||
 			!(machine.read32(owner) & 0x80000000)) return false;
@@ -1022,7 +1087,21 @@ gameplay_callbacks create_gameplay(model1 &machine)
 				return;
 			}
 	};
-	callbacks.copro_result = [state](uint32_t pc, uint32_t value) {
+	callbacks.copro_result = [&machine, state](uint32_t pc, uint32_t value) {
+		if ((state->cheats & PASS_THROUGH_RIVALS) && single_player_cheats_available(machine) &&
+			pc == PLAYER_RIVAL_PROXIMITY_RESULT) {
+			const auto active_car = [&machine](uint32_t address) {
+				return address >= 0x400d00 && address <= 0x403280 &&
+					(address - 0x400d00) % 0x280 == 0 &&
+					(machine.read32(address) & 0x80000000);
+			};
+			const uint32_t player = machine.read32(0x501320);
+			const uint32_t rival = machine.cpu().reg(22);
+			if (machine.cpu().reg(19) == player && rival != player &&
+				active_car(player) && active_car(rival))
+				// The following ROM test treats the result's sign bit as a collision candidate.
+				value &= 0x7fffffff;
+		}
 		return std::bit_cast<uint32_t>(lod_distance(state->lod, pc, std::bit_cast<float>(value)));
 	};
 	callbacks.read32_watch = 0x5011b0;

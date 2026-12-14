@@ -1236,6 +1236,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	std::vector<uint8_t> lan_saved_eeprom;
 	std::vector<uint8_t> lan_saved_nvram_settings;
 	bool lan_leave_requested = false, lan_start_requested = false, lan_open_requested = false;
+	bool lan_open_plays_attract = false;
 	const bool on_demand = layout != cabinet_layout::windows;
 	int cabinet_count = on_demand ? 1 : 2;
 	const int max_players = local_info->max_players;
@@ -2641,7 +2642,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	auto game_page = [&] {
 		menu_page page{"Game", cabinet_count == 1 ? "" : local_info->shared_game_help, {}};
 		if (lan.in_room()) {
-			page.note = "Leave the LAN room before changing game or service settings.";
+			page.note = "Leave the LAN room before changing game settings.";
 			page.items.push_back(back_item());
 			return page;
 		}
@@ -2664,15 +2665,18 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			for (auto &item : cabinets[0]->game->game_menu_items())
 				page.items.push_back(std::move(item));
 		} else {
-			for (int player = 0; player < cabinet_count; player++)
+			for (int player = 0; player < cabinet_count; player++) {
+				if (cabinets[player]->game->cabinet_game_menu_items().empty()) continue;
 				page.items.push_back({player_name(player),
 					local_info->cabinet_game_help, {}, {},
 					[&, player] { join_overlay.push(cabinet_game_page(player)); }});
+			}
 			for (auto &item : cabinets[0]->game->shared_game_menu_items())
 				page.items.push_back(std::move(item));
 		}
-		page.items.push_back({"Reset game", "Restart the active cabinets, keeping all players and their settings.",
-			{}, {}, [&] { game_reset_requested = true; join_overlay.close(); }});
+		if (cabinets[0]->game->has_reset_game_menu())
+			page.items.push_back({"Reset game", "Restart the active cabinets, keeping all players and their settings.",
+				{}, {}, [&] { game_reset_requested = true; join_overlay.close(); }});
 		page.items.push_back(back_item());
 		return page;
 	};
@@ -2913,7 +2917,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		}
 		if (cabinet_count == 1 && cabinets[0]->game->supports_lan())
 			page.items.push_back({"LAN", "Create or find a local-network room. No IP addresses required.", {}, {},
-				[&] { lan_open_requested = true; join_overlay.close(); }});
+				[&] { lan_open_requested = true; lan_open_plays_attract = menu_plays_attract; join_overlay.close(); }});
 		if (on_demand && cabinet_count > 1)
 			page.items.push_back({cabinet_count == 2 ? "Remove Player 2" : "Return to solo play",
 				"Save all players' settings and restart in single-player mode. Other players can join again with Start.",
@@ -2927,7 +2931,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				!network_cabinet.active() && !cabinets[0]->machine.free_cam() &&
 				race_replay_available(*cabinets[0]->game);
 			if (prepare_pause_replay && !cabinets[0]->replay_active) return;
-			menu_plays_attract = !paused && !network_cabinet.active() && lan.role() == LAN_OFF;
+			menu_plays_attract = !paused && !network_cabinet.active();
 			for (int p = 0; p < cabinet_count; ++p)
 				menu_plays_attract &= !cabinets[p]->replay_active && cabinets[p]->game->in_attract_mode();
 			join_overlay.open(main_page(), !menu_plays_attract);
@@ -3297,9 +3301,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		paused = false;
 		fast_forward = false;
 		menu_was_open = false;
-		menu_plays_attract = false;
+		menu_plays_attract = show_menu && (was_active || menu_plays_attract) &&
+			!cabinets[0]->replay_active && cabinets[0]->game->in_attract_mode();
 		if (show_menu) {
-			join_overlay.open(main_page());
+			join_overlay.open(main_page(), !menu_plays_attract);
 			join_overlay.push(lan_page());
 		}
 		return true;
@@ -4564,8 +4569,9 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		if (lan_open_requested) {
 			lan_open_requested = false;
 			ensure_lan_name();
-			menu_plays_attract = false;
-			join_overlay.open(main_page());
+			menu_plays_attract = lan_open_plays_attract && !paused && !network_cabinet.active() &&
+				!cabinets[0]->replay_active;
+			join_overlay.open(main_page(), !menu_plays_attract);
 			join_overlay.push(lan_page());
 		}
 		if (((join_overlay.is_open() && !menu_plays_attract) || replay_pauses_live) && !network_cabinet.active()) paused = true;
@@ -4687,6 +4693,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 #endif
 			for (int p = 0; p < cabinet_count; p++) {
 				auto &c = *cabinets[p];
+				c.machine.set_attract_menu_open(join_overlay.is_open() && menu_plays_attract);
 				c.machine.set_parts_mode(c.compose_enabled);
 #ifdef __ANDROID__
 				const bool arcade_skip = !c.machine.smooth() && !lan_booting;
@@ -4705,6 +4712,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 #endif
 				read_cabinet_inputs(p);
 				c.game->before_frame();
+				if (menu_plays_attract) suppress_game_inputs(c.machine);
 			}
 			if (paused || controller_restart_pending) {
 				frame_clock.reset();
@@ -6987,9 +6995,10 @@ int main(int argc, char **argv)
 				reset_game(false);   // (kept above, in the style it was)
 			} });
 		for (menu_item &i : game_part.game_menu_items()) p.items.push_back(std::move(i));
-		p.items.push_back({ "Reset game",
-			"Restarts the game, like switching the arcade off and on. Rankings and settings are kept. (F3)",
-			{}, {}, [&] { reset_game(); } });
+		if (game_part.has_reset_game_menu())
+			p.items.push_back({ "Reset game",
+				"Restarts the game, like switching the arcade off and on. Rankings and settings are kept. (F3)",
+				{}, {}, [&] { reset_game(); } });
 		p.items.push_back(back_item());
 		return p;
 	};
@@ -7256,7 +7265,8 @@ int main(int argc, char **argv)
 		p.items.push_back({ "Display", "Picture, quality, screen filter and colours.",
 							{}, {}, [&] { menu.push(display_page()); } });
 		p.items.push_back({ "Sound", "The overall, music and effects volumes.", {}, {}, [&] { menu.push(sound_page()); } });
-		p.items.push_back({ "Game", game_part.has_play_style() ? "Play style and reset." : "Reset the game.",
+		p.items.push_back({ "Game", !game_part.has_reset_game_menu() ? "Game settings." :
+							game_part.has_play_style() ? "Play style and reset." : "Reset the game.",
 							{}, {}, [&] { menu.push(game_page()); } });
 		for (menu_item &i : game_part.menu_items()) p.items.push_back(std::move(i));   // (the game's own pages)
 		p.items.push_back({ "Controls", "Each player's controller, keys and buttons.", {}, {}, [&] { menu.push(controls_page()); } });
@@ -7660,6 +7670,7 @@ int main(int argc, char **argv)
 	};
 	auto apply_frame_inputs = [&] {
 		game_part.before_frame();
+		if (menu_plays_attract) suppress_game_inputs(m);
 		if (!hud_benchmark && recording) {
 			if (record.frames.size() < input_replay::MAX_FRAMES) record.frames.push_back(input_replay::capture(m));
 			else { save_recording("frame limit reached"); recording = false; }
@@ -8629,6 +8640,7 @@ int main(int argc, char **argv)
 				if (q < frame_bytes * 3 / 2) low = int(std::ceil(QUEUED - double(q) / frame_bytes));
 			}
 			frame_clock += dt * rate;
+			m.set_attract_menu_open(menu.is_open() && menu_plays_attract);
 			m.set_parts_mode(on_gpu());
 #ifdef __ANDROID__
 			const bool arcade_parts = !m.smooth() &&

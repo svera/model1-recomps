@@ -4,6 +4,7 @@
 #include "../src/machine/linked_pair.h"
 #include "../src/games/vr/gameplay.h"
 #include "../src/games/swa/gameplay.h"
+#include "../src/games/wingwar/assignments.h"
 #include "../src/games/script.h"
 #include "../src/host/regions.h"
 #include "../src/host/free_cam_path.h"
@@ -26,6 +27,205 @@
 
 struct model1_video_test
 {
+	static void wingwar_attract_menu_tiles()
+	{
+		model1::regions regions;
+		regions.title = game::id{"wingwar"};
+		model1 m(std::move(regions));
+		auto put = [&](int map, int x, int y, uint16_t value) {
+			m.tile_write(map * 0x1000 + y * 64 + x, value);
+		};
+		auto contains = [&](int map, int x, int y) {
+			const auto hidden = m.m_gameplay.attract_menu_hidden_tiles();
+			return std::find(hidden.begin(), hidden.end(), map * 0x1000 + y * 64 + x) != hidden.end();
+		};
+		for (int start : {13, 19, 21}) {
+			const std::array<uint16_t, 4> prompt = start == 21
+				? std::array<uint16_t, 4>{0x85a3, 0x85ba, 0x85bb, 0x85bc}
+				: std::array<uint16_t, 4>{0x8514, 0x8515, 0x8516, 0x8517};
+			for (int i = 0; i < 4; i++) put(0, start + i, 41, prompt[i]);
+			put(0, start, 42, 0x852d);
+			assert(contains(0, start, 41) && contains(0, start, 42));
+			put(0, start, 41, 0);
+			assert(!contains(0, start, 42));
+		}
+		for (int i = 0; i < 4; i++) put(0, 19 + i, 41, 0x8500 + i);
+		put(0, 17, 41, 0x80c4);
+		assert(contains(0, 17, 41));
+		put(0, 19, 41, 0);
+		for (const auto &caption : {std::array<uint16_t, 4>{0x8500, 0x8501, 0x8502, 0x8503},
+			std::array<uint16_t, 4>{0x810c, 0x810d, 0x8144, 0x8145}}) {
+			for (int i = 0; i < 4; i++) put(0, 22 + i, 44, caption[i]);
+			put(0, 37, 45, 0x80d1);
+			assert(contains(0, 22, 44) && contains(0, 37, 45));
+			put(0, 22, 44, 0);
+			assert(!contains(0, 37, 45));
+		}
+		for (int i = 0; i < 3; i++) {
+			put(2, 30 + i, 3, 0xae80);
+			put(2, 30 + i, 11, 0xaed6);
+		}
+		put(2, 52, 8, 0xae80);
+		put(2, 53, 8, 0xa780);
+		put(0, 51, 41, 0x848a);
+		assert(contains(2, 52, 8) && !contains(2, 53, 8) && !contains(0, 51, 41));
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		const auto before = m.m_tiles.layer_revision(5);
+		m.set_attract_menu_open(true);
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		const auto hidden = m.m_tiles.layer_revision(5);
+		assert(hidden > before && m.tile_word(0x2000 + 8 * 64 + 52) == 0xae80);
+		m.set_attract_menu_open(false);
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		assert(m.m_tiles.layer_revision(5) > hidden);
+		put(2, 30, 11, 0);
+		assert(!contains(2, 52, 8));
+		puts("Wing War attract-menu captions: selective tile hiding and restoration passed");
+	}
+
+	static void wingwar_attract_menu_rom(const char *dir)
+	{
+		model1 m(load_regions(dir, game::id{"wingwar"}));
+		m.reset();
+		m.set_drawing(false);
+		for (int f = 0; f < 900; f++) m.run_frame();
+		for (bool free_play : {false, true}) {
+			if (free_play)
+				assert(game::wingwar::set_coin_setting(m, game::wingwar::free_play_coin_setting(game::wingwar::coin_setting(m))));
+			m.reset();
+			int prompts = 0, credits = 0, views = 0;
+			for (int f = 0; f < 6500; f++) {
+				m.run_frame();
+				if (f % 10 || m.read8(0x40f006) < 2 || m.read8(0x40f006) > 7) continue;
+				const auto hidden = m.m_gameplay.attract_menu_hidden_tiles();
+				auto contains = [&](int at) {
+					return std::find(hidden.begin(), hidden.end(), at) != hidden.end();
+				};
+				const auto prompt = m.tile_word(41 * 64 + (free_play ? 21 : 19));
+				if (prompt == (free_play ? 0x85a3 : 0x8514) || (!free_play && prompt == 0x8500)) {
+					assert(contains(41 * 64 + (free_play ? 21 : 19)));
+					prompts++;
+				}
+				const auto credit = m.tile_word(44 * 64 + 22);
+				if (credit == (free_play ? 0x810c : 0x8500)) {
+					assert(contains(44 * 64 + 22));
+					credits++;
+				}
+				if (m.tile_word(0x2000 + 3 * 64 + 30) == 0xae80 &&
+					m.tile_word(0x2000 + 11 * 64 + 30) == 0xaed6) {
+					assert(contains(0x2000 + 3 * 64 + 30));
+					views++;
+				}
+				assert(!contains(41 * 64 + 51));
+			}
+			assert(prompts && credits && views);
+		}
+		puts("Wing War attract-menu captions: arcade and free-play ROM cycles passed");
+	}
+	static void ranking_caption_rom(const char *dir)
+	{
+		model1 m(load_regions(dir, game::id{"vr"}));
+		m.reset();
+		for (int f = 0; f < 900; f++) m.run_frame();
+		game::vr::set_language(m, 1);
+		std::set<int> seen;
+		int entries = 0;
+		for (int course : {1, 2, 3}) {
+			game::vr::set_machine_setting(m, game::vr::machine_setting::course_select, course);
+			m.reset();
+			m.set_attract_menu_open(true);
+			for (int f = 1; f <= 1000; f++) {
+				m.run_frame();
+				const auto first = m.tile_word(4 * 64 + 9);
+				int kind = -1;
+				if (m.tile_word(4 * 64 + 8) == 0x8303 && first == 0x8302) kind = 0;
+				else if (first == 0x830a) kind = 1;
+				else if (first == 0x8303) kind = 2;
+				if (kind < 0) continue;
+				seen.insert(kind);
+				const auto hidden = m.m_gameplay.attract_menu_hidden_tiles();
+				auto contains = [&](int entry) {
+					return std::find(hidden.begin(), hidden.end(), entry) != hidden.end();
+				};
+				assert(contains(4 * 64 + (kind == 0 ? 8 : 9)));
+				assert(contains(4 * 64 + (kind == 0 ? 54 : 52)));
+				const int entry = 0x1000 + 12 * 64 + 12;
+				if (m.tile_word(entry) & 0x8000) {
+					assert(contains(entry));
+					entries++;
+				}
+			}
+		}
+		assert(seen.size() == 3 && entries > 0);
+		puts("VR attract-menu rankings: Beginner, Medium and Expert headings and entries hidden");
+	}
+	static void viewing_caption_rom(const char *dir)
+	{
+		model1 m(load_regions(dir, game::id{"vr"}));
+		m.reset();
+		for (int f = 0; f < 900; f++) m.run_frame();
+		for (int language : {0, 1}) {
+			game::vr::set_language(m, language);
+			m.reset();
+			m.set_attract_menu_open(true);
+			int observed = 0;
+			for (int f = 1; f <= 3300; f++) {
+				m.run_frame();
+				const int row = language ? 14 : 15, col = language ? 15 : 22;
+				if (m.tile_word(row * 64 + col) == 0xa99e) {
+					observed++;
+					const auto hidden = m.m_gameplay.attract_menu_hidden_tiles();
+					auto contains = [&](int entry) {
+						return std::find(hidden.begin(), hidden.end(), entry) != hidden.end();
+					};
+					assert(contains(row * 64 + col));
+					assert(contains(2 * 64 + (language ? 9 : 17)));
+					assert(contains((language ? 19 : 20) * 64 + (language ? 15 : 22)));
+				}
+			}
+			assert(observed > 300);
+		}
+		puts("VR attract-menu viewing instructions: both languages and animated labels hidden");
+	}
+	static void linked_caption_rom(const char *dir)
+	{
+		model1 m(load_regions(dir, game::id{"vr"}));
+		m.set_drawing(false);
+		m.reset();
+		for (int f = 0; f < 900; f++) m.run_frame();
+		game::vr::set_machine_setting(m, game::vr::machine_setting::race_type, 1);
+		game::vr::set_link_player(m, 1);
+		m.enable_link({}, false, true);
+		for (int language : {0, 1}) {
+			game::vr::set_language(m, language);
+			game::vr::set_coin_setting(m, language ? game::vr::FREE_PLAY : 0);
+			m.reset();
+			m.set_attract_menu_open(true);
+			int observed = 0;
+			int heading_hidden = 0;
+			for (int f = 1; f <= 3000; f++) {
+				m.run_frame();
+				const uint16_t heading = language ? 0x9d00 : 0x9a00;
+				const int message = 9 * 64 + (language ? 3 : 6);
+				const uint16_t message_tile = language ? 0xae80 : 0x9a00;
+				if (m.tile_word(message) != message_tile) continue;
+				observed++;
+				if (m.tile_word(2 * 64 + 15) != heading) heading_hidden++;
+				const auto hidden = m.m_gameplay.attract_menu_hidden_tiles();
+				auto contains = [&](int entry) {
+					return std::find(hidden.begin(), hidden.end(), entry) != hidden.end();
+				};
+				for (int y = 2; y < 23; ++y)
+					for (int x = 3; x < 59; ++x)
+						if (m.tile_word(y * 64 + x) & 0x8000) assert(contains(y * 64 + x));
+				assert(!contains(2 * 64 + 59) && !contains(23 * 64 + 3) && !contains(45 * 64 + 59));
+				assert(m.tile_word(message) == message_tile);
+				assert(m.link()->read(3) == 1);
+			}
+			assert(observed > 100 && heading_hidden > 100);
+		}
+		puts("VR solo Grand Prix attract captions: both languages, racer count and unchanged tile RAM passed");
+	}
 	static void road_shadow_rom(const char *dir)
 	{
 		model1 m(load_regions(dir, game::id{"vr"}));
@@ -2559,6 +2759,113 @@ struct model1_video_test
 		assert(local_light_color(0x102030, 1) == 0x747238);
 	}
 
+	static void raytrace_receiver_only()
+	{
+		using namespace model1_raytrace;
+		model1::regions regions{};
+		regions.title = game::id{"vr"};
+		model1 m(std::move(regions));
+		m.set_raytrace_shadows(true);
+		m.set_raytrace_reflections(true);
+		m.m_view->scale = 1;
+		m.m_view->ayyc = 1;
+		m.m_view->translation[0] = m.m_view->translation[4] = m.m_view->translation[8] = 1;
+		m.m_view->set_viewport(248, 192, 0, 495, 0, 383);
+		m.m_view->set_zoom(128, 128);
+		m.m_gameplay.object = [](uint32_t, uint32_t, uint32_t, uint32_t, const float *) {
+			game::object_effects effect;
+			effect.raytrace_occluder = false;
+			effect.surface = [](int, uint32_t, const std::array<float, 3> &, bool, game::surface_effects &surface) {
+				surface.reflection = game::reflection_surface::water;
+			};
+			return effect;
+		};
+		const float object[] = {-2, -2, 8, 2, -2, 8, 0, 0, -1, 0, -2, 2, 8, 2, 2, 8};
+		float *poly = reinterpret_cast<float *>(m.m_poly_ram.get());
+		std::copy(std::begin(object), std::end(object), poly);
+		const uint32_t flags = 0x4901;
+		std::memcpy(poly + 6, &flags, sizeof flags);
+		m.m_pointpt = m.m_pointdb.get();
+		m.m_quadpt = m.m_quaddb.get();
+		m.m_rt_collect = true;
+		float depth = 0;
+		m.push_object(0x40000, 0x800000, 1, depth, 1);
+		assert(m.m_quadpt - m.m_quaddb.get() == 1);
+		assert(m.m_rt_triangles.empty());
+		assert(m.m_quaddb[0].rt_source == receiver_only_source);
+		assert(m.m_quaddb[0].rt_reflection == RT_WATER);
+
+		const std::array<glm::vec3, 4> points{{{-2, -2, 8}, {2, -2, 8}, {2, 2, 8}, {-2, 2, 8}}};
+		const std::array<glm::vec2, 4> screen{{{40, 40}, {60, 40}, {60, 60}, {40, 60}}};
+		const std::array<triangle, 1> occluders{{{{-10, -10, 5}, {10, -10, 5}, {0, 10, 5}, 42}}};
+		const bvh scene(occluders);
+		const receiver r(points, screen, {0, 0, -1}, receiver_only_source);
+		assert(r.shadowed(scene, 50, 50));
+		const auto reflected = r.reflected(scene, 50, 50);
+		assert(reflected && reflected->source == 42);
+
+		struct mock_gpu : gpu3d {
+			const char *name() const override { return "receiver test"; }
+			bool supports_raytrace_shadows() const override { return true; }
+			bool draw(const gpu3d_poly *, size_t, const gpu3d_span *, size_t, size_t,
+				uint32_t *, size_t, int, int, int, int, double *) override { return false; }
+		} gpu;
+		m.set_gpu3d(&gpu);
+		m.set_gpu3d_on(true);
+		bitmap_rgb32 bitmap;
+		bitmap.allocate(496, 384);
+		m.gpu3d_begin(bitmap);
+		m.m_rt_triangles.assign(occluders.begin(), occluders.end());
+		m.m_quadind[0] = &m.m_quaddb[0];
+		m.record_quads(m.m_view.get(), 1);
+		assert(m.m_rec_rt_indices.size() == 1 && m.m_rec_rt_indices[0] == 0);
+		assert(m.m_rec_rt_receivers[0].source == receiver_only_source);
+		assert(m.m_rec_rt_receivers[0].flags == (RT_WATER | RT_SHADOW));
+
+		const float next_face[] = {0, 0, -1, 0, -2, 4, 8, 2, 4, 8};
+		std::copy(std::begin(next_face), std::end(next_face), poly + 16);
+		std::memcpy(poly + 16, &flags, sizeof flags);
+		m.m_gameplay.object = [](uint32_t, uint32_t, uint32_t, uint32_t, const float *) {
+			game::object_effects effect;
+			effect.surface = [](int face, uint32_t, const std::array<float, 3> &, bool, game::surface_effects &surface) {
+				if (face == 0) {
+					surface.raytrace_occluder = false;
+					surface.reflection = game::reflection_surface::water;
+				}
+			};
+			return effect;
+		};
+		m.m_pointpt = m.m_pointdb.get();
+		m.m_quadpt = m.m_quaddb.get();
+		m.m_rt_triangles.clear();
+		m.push_object(0x40000, 0x800000, 2, depth, 1);
+		assert(m.m_quadpt - m.m_quaddb.get() == 2);
+		assert(m.m_rt_triangles.size() == 2);
+		assert(m.m_quaddb[0].rt_source == receiver_only_source);
+		assert(m.m_quaddb[0].rt_reflection == RT_WATER);
+		assert(m.m_quaddb[1].rt_source == 0);
+		assert(m.m_quaddb[1].rt_reflection == 0);
+
+		model1::regions wingwar_regions{};
+		wingwar_regions.title = game::id{"wingwar"};
+		model1 wingwar(std::move(wingwar_regions));
+		wingwar.m_view->translation[0] = wingwar.m_view->translation[4] = wingwar.m_view->translation[8] = 1;
+		const auto *rom = wingwar.polygon_data(false);
+		auto object_effect = [&](uint32_t texture, uint32_t polygon, uint32_t size) {
+			return wingwar.m_gameplay.object(0, texture, polygon, size, rom);
+		};
+		assert(object_effect(0x46a75, 0xc6e0f, 8).raytrace_occluder);
+		wingwar.set_aspect(16.0f / 9.0f);
+		wingwar.m_wide_frame = true;
+		for (const auto &[texture, polygon, size] : {
+				std::tuple{0x46a75u, 0xc6e0fu, 8u}, std::tuple{0x46a68u, 0xc6d4du, 5u},
+				std::tuple{0x46aabu, 0xc7ca2u, 20u}}) {
+			const auto effect = object_effect(texture, polygon, size);
+			assert(effect.point && effect.raytrace && !effect.raytrace_occluder);
+		}
+		assert(object_effect(0x46a75, 0xc6e0e, 8).raytrace_occluder);
+	}
+
 	static void raytrace_vr_surfaces()
 	{
 		const float object[] = {
@@ -4424,6 +4731,103 @@ struct model1_video_test
 				}
 		}
 		puts("Free camera GPU commands: backdrops and 3D retained, overlay commands omitted, restored on exit");
+	}
+
+	static void game_2d_layer_visibility()
+	{
+		model1::regions regions;
+		regions.title = game::id{"vr"};
+		model1 m(std::move(regions));
+		auto put = [&](int map, int x, int y, uint16_t value) {
+			m.tile_write(map * 0x1000 + y * 64 + x, value);
+		};
+		auto contains = [&](uint16_t entry) {
+			const auto hidden = m.m_gameplay.attract_menu_hidden_tiles();
+			return std::find(hidden.begin(), hidden.end(), entry) != hidden.end();
+		};
+		int x = 24;
+		for (uint16_t v : {0x8201, 0x8202, 0x8201, 0x8202, 0x8205, 0x8205}) put(0, x++, 4, v);
+		put(1, 12, 12, 0x8245);
+		put(0, 5, 44, 0x84e4); put(0, 6, 44, 0x84e5);
+		put(0, 7, 44, 0x852c); put(0, 8, 44, 0x852d);
+		put(0, 17, 36, 0xa081); put(0, 18, 36, 0xa082);
+		put(0, 19, 36, 0xa0a5); put(0, 20, 36, 0xa0a6);
+		put(0, 59, 45, 0x90a9);
+		put(0, 20, 20, 0x9f00);
+		assert(contains(4 * 64 + 24) && contains(0x1000 + 12 * 64 + 12));
+		assert(contains(36 * 64 + 17) && contains(44 * 64 + 5));
+		assert(!contains(45 * 64 + 59));
+		assert(!contains(20 * 64 + 20));
+		m.set_render_scale(2);
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		const auto before = m.m_tiles.layer_revision(1);
+		m.set_attract_menu_open(true);
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		const auto hidden_revision = m.m_tiles.layer_revision(1);
+		assert(hidden_revision > before && m.tile_word(4 * 64 + 24) == 0x8201);
+		m.set_attract_menu_open(false);
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		assert(m.m_tiles.layer_revision(1) > hidden_revision);
+		model1::gpu_parts parts;
+		m.m_parts = &parts;
+		m.set_attract_menu_open(true);
+		m.screen_update(m.m_bitmap, m.m_bitmap.cliprect());
+		m.m_parts = nullptr;
+		assert(std::any_of(parts.ops.begin(), parts.ops.end(),
+			[](const auto &op) { return op.tex == model1::TEX_TOP; }));
+		assert(std::any_of(parts.ops.begin(), parts.ops.end(),
+			[](const auto &op) { return op.tex == model1::TEX_MID; }));
+		put(0, 24, 4, 0x8020);
+		assert(!contains(0x1000 + 12 * 64 + 12));
+		x = 26;
+		for (uint16_t v : {0x8201, 0x8202, 0x8201, 0x8202, 0x8205, 0x8205}) put(0, x++, 4, v);
+		put(0, 8, 4, 0x8303); put(0, 54, 4, 0x8202);
+		assert(contains(4 * 64 + 8) && contains(4 * 64 + 54));
+		assert(contains(0x1000 + 12 * 64 + 12));
+		put(0, 26, 4, 0x8020);
+		assert(!contains(0x1000 + 12 * 64 + 12));
+		put(0, 14, 36, 0xa06e); put(0, 15, 36, 0xa055);
+		put(0, 16, 36, 0xa09a); put(0, 17, 36, 0xa0af);
+		assert(contains(36 * 64 + 14));
+		put(0, 14, 36, 0x9f00);
+		assert(!contains(36 * 64 + 14));
+		put(0, 9, 2, 0xa9cc); put(0, 10, 2, 0xa9cd);
+		put(0, 11, 2, 0xa9ce); put(0, 12, 2, 0xa9cf);
+		put(0, 15, 19, 0x81cd);
+		put(0, 59, 2, 0xa780);
+		assert(contains(2 * 64 + 9) && contains(19 * 64 + 15));
+		assert(!contains(2 * 64 + 59));
+		put(0, 9, 2, 0x8020);
+		assert(!contains(19 * 64 + 15));
+		put(0, 17, 2, 0xa801); put(0, 18, 2, 0xa802);
+		put(0, 19, 2, 0xa801); put(0, 20, 2, 0xa802);
+		put(0, 16, 3, 0xa80d); put(0, 17, 3, 0xa80e);
+		put(0, 18, 3, 0xa80f); put(0, 19, 3, 0xa810);
+		assert(contains(2 * 64 + 17) && contains(19 * 64 + 15));
+		put(0, 16, 3, 0x8020);
+		assert(!contains(19 * 64 + 15));
+		x = 15;
+		for (uint16_t v : {0x9d00, 0x9d01, 0x9d01, 0x9d00, 0x9d02, 0x9d03}) put(0, x++, 2, v);
+		put(0, 3, 9, 0xae80);
+		put(0, 4, 9, 0xae81); put(0, 5, 9, 0xae82); put(0, 6, 9, 0xae83);
+		put(0, 21, 21, 0x9c4b);
+		assert(contains(2 * 64 + 15) && contains(9 * 64 + 3) && contains(21 * 64 + 21));
+		assert(!contains(2 * 64 + 59) && !contains(45 * 64 + 59));
+		put(0, 15, 2, 0x8020);
+		assert(contains(9 * 64 + 3) && contains(21 * 64 + 21));
+		put(0, 3, 9, 0x8020);
+		assert(!contains(9 * 64 + 3) && !contains(21 * 64 + 21));
+		x = 15;
+		for (uint16_t v : {0x9a00, 0x9a00, 0x9a01, 0x9a02, 0x9a03, 0x9a04}) put(0, x++, 2, v);
+		assert(contains(2 * 64 + 15) && contains(9 * 64 + 3) && contains(21 * 64 + 21));
+		put(0, 6, 9, 0x9a00); put(0, 7, 9, 0x9c46);
+		put(0, 8, 9, 0x9c45); put(0, 9, 9, 0x9a00);
+		put(0, 4, 22, 0x9b84);
+		put(0, 15, 2, 0x8020);
+		assert(contains(9 * 64 + 6) && contains(21 * 64 + 21) && contains(22 * 64 + 4));
+		put(0, 7, 9, 0x8020);
+		assert(!contains(9 * 64 + 6) && !contains(21 * 64 + 21) && !contains(22 * 64 + 4));
+		puts("VR attract-menu caption selection and tile restoration passed");
 	}
 
 	static void cockpit_coverage()
@@ -9483,6 +9887,27 @@ struct model1_video_test
 
 int main(int argc, char **argv)
 {
+	if (argc > 1 && std::string(argv[1]) == "--wingwar-attract-menu") {
+		model1_video_test::wingwar_attract_menu_tiles();
+		if (argc > 2) model1_video_test::wingwar_attract_menu_rom(argv[2]);
+		return 0;
+	}
+	if (argc > 2 && std::string(argv[1]) == "--ranking-caption-rom") {
+		model1_video_test::ranking_caption_rom(argv[2]);
+		return 0;
+	}
+	if (argc > 2 && std::string(argv[1]) == "--viewing-caption-rom") {
+		model1_video_test::viewing_caption_rom(argv[2]);
+		return 0;
+	}
+	if (argc > 2 && std::string(argv[1]) == "--linked-caption-rom") {
+		model1_video_test::linked_caption_rom(argv[2]);
+		return 0;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--2d-layer-visibility") {
+		model1_video_test::game_2d_layer_visibility();
+		return 0;
+	}
 	if (argc > 2 && std::string(argv[1]) == "--raytrace-podium-rom") {
 		model1_video_test::raytrace_podium_rom(argv[2]);
 		puts("Ray-tracing podium ROM tests passed");
@@ -9565,6 +9990,11 @@ int main(int argc, char **argv)
 	}
 	if (argc > 2 && std::string(argv[2]) == "--expert-billboard") {
 		model1_video_test::expert_billboard_motion(argv[1]);
+		return 0;
+	}
+	if (argc > 1 && std::string(argv[1]) == "--raytrace-receiver-only") {
+		model1_video_test::raytrace_receiver_only();
+		puts("Ray-tracing receiver-only tests passed");
 		return 0;
 	}
 	model1_video_test::world_space_camera_motion();
@@ -9717,6 +10147,8 @@ int main(int argc, char **argv)
 	model1_video_test::rear_camera_list_pivot();
 	model1_video_test::free_camera_hides_tile_layers();
 	model1_video_test::free_camera_parts_layers();
+	model1_video_test::game_2d_layer_visibility();
+	model1_video_test::wingwar_attract_menu_tiles();
 	model1_video_test::narrow_screen_backdrops();
 	if (argc > 2 && std::string(argv[2]) == "--swa-name-fall") {
 		for (float aspect : { 4.0f / 3, 16.0f / 9 }) model1_video_test::swa_name_fall(argv[1], aspect);

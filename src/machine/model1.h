@@ -108,6 +108,7 @@ public:
 		std::optional<model1io::state> io_board;
 		std::optional<m1comm::state> link;
 		bool link_external_clock = false;
+		bool link_single_racer = false;
 	};
 
 	// Testing (the host's M1_TRACE): the one-off work done since the counts were last cleared.
@@ -177,14 +178,16 @@ public:
 	std::function<void(uint64_t, const m1comm &)> replay_link_observer;
 	std::function<std::optional<uint8_t>(uint64_t, int)> replay_sound_reply;
 	std::function<void(uint64_t, int, uint8_t)> replay_sound_observer;
-	void enable_link(m1comm::exchange transfer, bool external_clock = false)
+	void enable_link(m1comm::exchange transfer, bool external_clock = false, bool single_racer = false)
 	{
 		m_comm = std::make_unique<m1comm>(std::move(transfer));
 		m_comm_external_clock = external_clock;
+		m_comm_single_racer = single_racer;
 	}
 	m1comm *link() { return m_comm.get(); }
+	bool link_single_racer() const { return m_comm && m_comm_single_racer; }
 	void observe(model1 *source) { if (m_gameplay.observe) m_gameplay.observe(source); }
-	void disable_link() { observe(nullptr); m_comm.reset(); m_comm_external_clock = false; }
+	void disable_link() { observe(nullptr); m_comm.reset(); m_comm_external_clock = m_comm_single_racer = false; }
 	const bitmap_rgb32 &frame() const { return m_bitmap; }
 	// Runs the TGP from its own program (315-5724.bin) instead of MAME 0.210's simulation.
 	bool use_tgp_program(const std::vector<uint8_t> &rom);
@@ -303,6 +306,7 @@ public:
 	// Frames run without drawing them (the display lists' uploads still happen, as MAME's skip).
 	void set_drawing(bool on) { m_draw = on; }
 	bool drawing() const { return m_draw; }
+	void set_attract_menu_open(bool open) { m_attract_menu_open = open; }
 	// Draws the picture last shown again, at the current settings (a change of scale, shape or
 	// filter while paused or in the menu): the same moment, from what it was drawn from, even when
 	// frames have run since without a new picture shown (a held scene change or camera cut). The
@@ -514,6 +518,7 @@ public:
 private:
 	std::unique_ptr<m1comm> m_comm;
 	bool m_comm_external_clock = false;
+	bool m_comm_single_racer = false;
 	int m_scanline = 0;
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
 	struct simulation_sample {
@@ -771,6 +776,7 @@ private:
 	void scale_sky(const sky_art &a);
 	void draw_sky(bitmap_rgb32 &bitmap, float dx, float dy);   // dx, dy: smooth motion's shift
 	bool m_draw = true;
+	bool m_attract_menu_open = false;
 	bool m_scene_recording = false;
 	void capture_arcade_frame();
 	void draw_arcade_frame();
