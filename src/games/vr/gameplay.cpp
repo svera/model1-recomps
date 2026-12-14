@@ -874,6 +874,12 @@ gameplay_callbacks create_gameplay(model1 &machine)
 			matches(3, 16, {0xa80d, 0xa80e, 0xa80f, 0xa810})) ||
 			matches(2, 9, {0xa9cc, 0xa9cd, 0xa9ce, 0xa9cf}))
 			hide(0, 4, 2, 59, 21);
+		// The recruitment text stays visible while LINK SYSTEM!! blinks off.
+		if (matches(2, 15, {0x9d00, 0x9d01, 0x9d01, 0x9d00, 0x9d02, 0x9d03}) ||
+			matches(2, 15, {0x9a00, 0x9a00, 0x9a01, 0x9a02, 0x9a03, 0x9a04}) ||
+			matches(9, 3, {0xae80, 0xae81, 0xae82, 0xae83}) ||
+			matches(9, 6, {0x9a00, 0x9c46, 0x9c45, 0x9a00}))
+			hide(0, 3, 2, 59, 23);
 		// Blinking coin/start prompts use the same three rows of the first map.
 		if (matches(36, 17, {0xa081, 0xa082, 0xa0a5, 0xa0a6}) ||
 			matches(36, 14, {0xa06e, 0xa055, 0xa09a, 0xa0af}))

@@ -2642,7 +2642,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	auto game_page = [&] {
 		menu_page page{"Game", cabinet_count == 1 ? "" : local_info->shared_game_help, {}};
 		if (lan.in_room()) {
-			page.note = "Leave the LAN room before changing game or service settings.";
+			page.note = "Leave the LAN room before changing game settings.";
 			page.items.push_back(back_item());
 			return page;
 		}
@@ -2665,15 +2665,18 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			for (auto &item : cabinets[0]->game->game_menu_items())
 				page.items.push_back(std::move(item));
 		} else {
-			for (int player = 0; player < cabinet_count; player++)
+			for (int player = 0; player < cabinet_count; player++) {
+				if (cabinets[player]->game->cabinet_game_menu_items().empty()) continue;
 				page.items.push_back({player_name(player),
 					local_info->cabinet_game_help, {}, {},
 					[&, player] { join_overlay.push(cabinet_game_page(player)); }});
+			}
 			for (auto &item : cabinets[0]->game->shared_game_menu_items())
 				page.items.push_back(std::move(item));
 		}
-		page.items.push_back({"Reset game", "Restart the active cabinets, keeping all players and their settings.",
-			{}, {}, [&] { game_reset_requested = true; join_overlay.close(); }});
+		if (cabinets[0]->game->has_reset_game_menu())
+			page.items.push_back({"Reset game", "Restart the active cabinets, keeping all players and their settings.",
+				{}, {}, [&] { game_reset_requested = true; join_overlay.close(); }});
 		page.items.push_back(back_item());
 		return page;
 	};
@@ -6990,9 +6993,10 @@ int main(int argc, char **argv)
 				reset_game(false);   // (kept above, in the style it was)
 			} });
 		for (menu_item &i : game_part.game_menu_items()) p.items.push_back(std::move(i));
-		p.items.push_back({ "Reset game",
-			"Restarts the game, like switching the arcade off and on. Rankings and settings are kept. (F3)",
-			{}, {}, [&] { reset_game(); } });
+		if (game_part.has_reset_game_menu())
+			p.items.push_back({ "Reset game",
+				"Restarts the game, like switching the arcade off and on. Rankings and settings are kept. (F3)",
+				{}, {}, [&] { reset_game(); } });
 		p.items.push_back(back_item());
 		return p;
 	};
@@ -7259,7 +7263,8 @@ int main(int argc, char **argv)
 		p.items.push_back({ "Display", "Picture, quality, screen filter and colours.",
 							{}, {}, [&] { menu.push(display_page()); } });
 		p.items.push_back({ "Sound", "The overall, music and effects volumes.", {}, {}, [&] { menu.push(sound_page()); } });
-		p.items.push_back({ "Game", game_part.has_play_style() ? "Play style and reset." : "Reset the game.",
+		p.items.push_back({ "Game", !game_part.has_reset_game_menu() ? "Game settings." :
+							game_part.has_play_style() ? "Play style and reset." : "Reset the game.",
 							{}, {}, [&] { menu.push(game_page()); } });
 		for (menu_item &i : game_part.menu_items()) p.items.push_back(std::move(i));   // (the game's own pages)
 		p.items.push_back({ "Controls", "Each player's controller, keys and buttons.", {}, {}, [&] { menu.push(controls_page()); } });

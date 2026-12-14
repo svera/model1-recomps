@@ -187,6 +187,45 @@ struct model1_video_test
 		}
 		puts("VR attract-menu viewing instructions: both languages and animated labels hidden");
 	}
+	static void linked_caption_rom(const char *dir)
+	{
+		model1 m(load_regions(dir, game::id{"vr"}));
+		m.set_drawing(false);
+		m.reset();
+		for (int f = 0; f < 900; f++) m.run_frame();
+		game::vr::set_machine_setting(m, game::vr::machine_setting::race_type, 1);
+		game::vr::set_link_player(m, 1);
+		m.enable_link({}, false, true);
+		for (int language : {0, 1}) {
+			game::vr::set_language(m, language);
+			game::vr::set_coin_setting(m, language ? game::vr::FREE_PLAY : 0);
+			m.reset();
+			m.set_attract_menu_open(true);
+			int observed = 0;
+			int heading_hidden = 0;
+			for (int f = 1; f <= 3000; f++) {
+				m.run_frame();
+				const uint16_t heading = language ? 0x9d00 : 0x9a00;
+				const int message = 9 * 64 + (language ? 3 : 6);
+				const uint16_t message_tile = language ? 0xae80 : 0x9a00;
+				if (m.tile_word(message) != message_tile) continue;
+				observed++;
+				if (m.tile_word(2 * 64 + 15) != heading) heading_hidden++;
+				const auto hidden = m.m_gameplay.attract_menu_hidden_tiles();
+				auto contains = [&](int entry) {
+					return std::find(hidden.begin(), hidden.end(), entry) != hidden.end();
+				};
+				for (int y = 2; y < 23; ++y)
+					for (int x = 3; x < 59; ++x)
+						if (m.tile_word(y * 64 + x) & 0x8000) assert(contains(y * 64 + x));
+				assert(!contains(2 * 64 + 59) && !contains(23 * 64 + 3) && !contains(45 * 64 + 59));
+				assert(m.tile_word(message) == message_tile);
+				assert(m.link()->read(3) == 1);
+			}
+			assert(observed > 100 && heading_hidden > 100);
+		}
+		puts("VR solo Grand Prix attract captions: both languages, racer count and unchanged tile RAM passed");
+	}
 	static void road_shadow_rom(const char *dir)
 	{
 		model1 m(load_regions(dir, game::id{"vr"}));
@@ -4767,6 +4806,27 @@ struct model1_video_test
 		assert(contains(2 * 64 + 17) && contains(19 * 64 + 15));
 		put(0, 16, 3, 0x8020);
 		assert(!contains(19 * 64 + 15));
+		x = 15;
+		for (uint16_t v : {0x9d00, 0x9d01, 0x9d01, 0x9d00, 0x9d02, 0x9d03}) put(0, x++, 2, v);
+		put(0, 3, 9, 0xae80);
+		put(0, 4, 9, 0xae81); put(0, 5, 9, 0xae82); put(0, 6, 9, 0xae83);
+		put(0, 21, 21, 0x9c4b);
+		assert(contains(2 * 64 + 15) && contains(9 * 64 + 3) && contains(21 * 64 + 21));
+		assert(!contains(2 * 64 + 59) && !contains(45 * 64 + 59));
+		put(0, 15, 2, 0x8020);
+		assert(contains(9 * 64 + 3) && contains(21 * 64 + 21));
+		put(0, 3, 9, 0x8020);
+		assert(!contains(9 * 64 + 3) && !contains(21 * 64 + 21));
+		x = 15;
+		for (uint16_t v : {0x9a00, 0x9a00, 0x9a01, 0x9a02, 0x9a03, 0x9a04}) put(0, x++, 2, v);
+		assert(contains(2 * 64 + 15) && contains(9 * 64 + 3) && contains(21 * 64 + 21));
+		put(0, 6, 9, 0x9a00); put(0, 7, 9, 0x9c46);
+		put(0, 8, 9, 0x9c45); put(0, 9, 9, 0x9a00);
+		put(0, 4, 22, 0x9b84);
+		put(0, 15, 2, 0x8020);
+		assert(contains(9 * 64 + 6) && contains(21 * 64 + 21) && contains(22 * 64 + 4));
+		put(0, 7, 9, 0x8020);
+		assert(!contains(9 * 64 + 6) && !contains(21 * 64 + 21) && !contains(22 * 64 + 4));
 		puts("VR attract-menu caption selection and tile restoration passed");
 	}
 
@@ -9838,6 +9898,10 @@ int main(int argc, char **argv)
 	}
 	if (argc > 2 && std::string(argv[1]) == "--viewing-caption-rom") {
 		model1_video_test::viewing_caption_rom(argv[2]);
+		return 0;
+	}
+	if (argc > 2 && std::string(argv[1]) == "--linked-caption-rom") {
+		model1_video_test::linked_caption_rom(argv[2]);
 		return 0;
 	}
 	if (argc > 1 && std::string(argv[1]) == "--2d-layer-visibility") {
