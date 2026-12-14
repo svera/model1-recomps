@@ -50,7 +50,7 @@ public:
 			viewer = std::move(next_viewer);
 			playback = std::move(next_player);
 			is_paused = paused_view;
-			boundary_hold = false;
+			boundary_hold = paused_view;
 			is_instant = instant;
 			if (instant) source.freeze_race_recording();
 			return {};

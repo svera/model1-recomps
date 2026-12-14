@@ -41,20 +41,33 @@ def run_session(events, bootstrap="10:resize,20:1,30:tab,300:1,600:up-tab"):
 
 def paused_steps():
     samples, _, log = run_session(
-        "3500:p,3520:down,3540:return,6000:status,"
+        "3500:p,3520:down,3540:return,5700:left,5900:space,6000:status,"
         "6100:left,6200:status,6300:left,6400:status,6500:right,6600:status,"
         "6700:dpadleft,6800:status,7800:status,"
         "7900:space,7900:left,8900:status,"
         "9000:space,9100:home,9100:space,9200:left,9300:status,9400:close",
         bootstrap="10:resize,15:testpads,20:1,30:tab,300:1,600:up-tab")
     assert len(samples) == 8, log
-    end = samples[0][2]
-    assert end > 2 and samples[0][:2] == (end, 1), log
+    end = samples[0][0]
+    assert 2 < end < samples[0][2] and samples[0][1] == 1, log
     assert [sample[:2] for sample in samples[1:6]] == [
         (end - 1, 1), (end - 2, 1), (end - 1, 1), (end - 2, 1), (end - 2, 1)
     ], log
     assert 0 < samples[6][0] < end - 2 and samples[6][1] == 0, log
     assert samples[7][:2] == (0, 1), log
+
+
+def entry_rewind():
+    for action in ("left", "dpadleft"):
+        samples, _, log = run_session(
+            f"3500:p,3520:down,3540:return,6000:status,6100:{action},"
+            "6400:status,6700:status,6800:close",
+            bootstrap="10:resize,15:testpads,20:1,30:tab,300:1,600:up-tab")
+        assert len(samples) == 3, log
+        end = samples[0][2]
+        assert samples[0][:2] == (end, 1), log
+        assert 0 < samples[2][0] < samples[1][0] < end - 1, log
+        assert samples[1][1] == samples[2][1] == 0, log
 
 
 def boundary_directions():
@@ -78,6 +91,11 @@ def boundary_directions():
 if sys.argv[3:] == ["--boundary-controls"]:
     boundary_directions()
     print("Replay: keyboard and controller resume continuous playback after boundary holds")
+    sys.exit(0)
+
+entry_rewind()
+if sys.argv[3:] == ["--entry-rewind"]:
+    print("Replay: keyboard and controller start continuous rewind immediately after entry")
     sys.exit(0)
 
 paused_steps()
@@ -126,7 +144,7 @@ assert not samples and len(live) == 3, log
 assert live[1][1] > live[0][1] and live[2][1] > live[1][1], log
 
 samples, live, log = run_session(
-    "3500:p,3520:down,3540:return,6000:status,6050:left,6100:space,6100:left,7100:status,10100:status,10200:space,11000:status,"
+    "3500:p,3520:down,3540:return,6000:status,6100:left,7100:status,10100:status,10200:space,11000:status,"
     "11100:down,11200:down,11300:down,11400:status,"
     "11500:up,11600:up,11700:up,11800:up,11900:up,12000:status,"
     "12050:space,12100:left,12200:left,13000:status,13100:right,14500:status,"
@@ -146,7 +164,7 @@ assert all(frame == live[0][1] for _, frame in live[:9]), log
 assert live[-1][1] > live[-2][1], log
 
 samples, live, log = run_session(
-    "3500:p,3520:down,3540:return,6000:status,6050:dpadleft,6100:space,6100:dpadleft,8500:status,8600:dpadleft,9500:status,"
+    "3500:p,3520:down,3540:return,6000:status,6100:dpadleft,8500:status,8600:dpadleft,9500:status,"
     "9600:dpadright,11000:status,11100:dpadright,12500:status,"
     "12600:replayslower,12700:replayslower,12800:status,12900:replayfaster,13000:status,13500:close",
     bootstrap="10:resize,15:testpads,20:1,30:tab,300:1,600:up-tab")
@@ -160,7 +178,7 @@ assert "speed=0.25" in log and "speed=0.50" in log, log
 assert all(frame == live[0][1] for _, frame in live), log
 
 samples, live, log = run_session(
-    "3500:p,3520:down,3540:return,6000:down,6100:down,6150:left,6200:space,6200:left,7200:status,10200:status,"
+    "3500:p,3520:down,3540:return,6000:down,6100:down,6200:left,7200:status,10200:status,"
     "10300:up,10400:up,10500:up,10600:up,11000:status,13000:status,13200:close")
 timed = [(int(position), float(speed), int(elapsed)) for position, speed, elapsed in re.findall(
     r"replay player=1 position=(\d+) speed=([\d.]+) paused=0 elapsed_ms=(\d+)", log)]

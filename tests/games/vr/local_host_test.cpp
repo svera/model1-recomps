@@ -3156,6 +3156,7 @@ static void replay_session_checks(model1 &live, replay_support &source, bool sim
 	assert(!session->update(0, 0).empty());
 	assert(session->start(true, true, 0, false, true).empty());
 	assert(session->instant() && session->paused());
+	assert(!session->frame_stepping());
 	assert(session->player()->position() == length);
 	assert(session->start(false, true, 0, false, true) == "replay is already active");
 	session->machine()->run_cpu = [](int) { assert(false && "replay session must not run the CPU"); };
@@ -3175,10 +3176,10 @@ static void replay_session_checks(model1 &live, replay_support &source, bool sim
 	assert(session->input_indicators(analog));
 	assert(!live.replay_sound_observer);
 	assert(session->set_direction(1, 0).empty());
-	assert(session->paused() && session->frame_stepping());
+	assert(session->paused() && !session->frame_stepping());
 	assert(session->set_direction(-1, 0).empty());
 	assert(session->update(100000000, 0).empty());
-	assert(session->player()->position() < length);
+	assert(!session->paused() && session->player()->position() + 1 < length);
 	const auto unchanged_reverse = session->clock().presentation_offset();
 	assert(session->set_direction(-1, 105000000).empty());
 	assert(session->clock().presentation_offset() == unchanged_reverse);

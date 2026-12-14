@@ -43,6 +43,8 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
             assert states[0][:2] == states[1][:2] == (0, 1), output
             assert 1 < states[2][0] < states[2][2] and states[2][1] == 0, output
         print("VR multiplayer replay: controller resumes both players after the beginning")
+        sys.exit(0)
+
     if sys.argv[5:] == ["--game-settings"]:
         env["SDL_AUDIO_DRIVER"] = "dummy"
         env["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x1209/0x0001"
