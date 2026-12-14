@@ -33,9 +33,8 @@ int main(int argc, char **argv)
 		assert(!machine.link() && !other.link());
 	}
 	bool pc_mode = false;
-	int service_calls = 0, settings_calls = 0;
-	host_context context{machine, "", "", pc_mode, [&] { settings_calls++; }, {}, {},
-		[&] { service_calls++; }};
+	int settings_calls = 0;
+	host_context context{machine, "", "", pc_mode, [&] { settings_calls++; }, {}, {}, {}};
 	host->start(context);
 	{
 		auto quality = host->display_quality_menu_items();
@@ -153,21 +152,19 @@ int main(int argc, char **argv)
 	}
 	assert(host->has_play_style());
 	const auto items = host->game_menu_items();
-	assert(items.size() == 7 && items.back().label == "Service menu");
+	assert(items.size() == 6 && items.back().label != "Service menu");
 	assert(items[0].label == "Game difficulty (1 easy - 8 hard)");
+	assert(host->shared_game_menu_items().size() == items.size());
+	assert(host->cabinet_game_menu_items().empty());
 	const auto sound = host->sound_menu_items();
 	assert(sound.size() == 1 && sound[0].label == "Advertise sound");
 	for (const auto &item : items) assert(item.label != "Advertise sound");
 	auto assignment_menu = [&] {
 		auto game = host->game_menu_items();
-		game.pop_back();
 		const auto sound = host->sound_menu_items();
 		game.insert(game.end(), sound.begin(), sound.end());
 		return game;
 	};
-	assert(items.back().activate && !items.back().change && !items.back().value);
-	items.back().activate();
-	assert(service_calls == 1 && settings_calls == 0);
 	assert(host->menu_closed() == game_host::restart::none);
 	if (argc == 2) {
 		model1 actual(load_regions(argv[1], game::wingwar::ID));
@@ -464,5 +461,5 @@ int main(int argc, char **argv)
 		assert(style->nvram() == replay_ram);
 		puts("Wing War play style: hidden cold/warm boot, PC free play, Arcade coin restoration, settings persistence and replay isolation passed");
 	}
-	puts("Wing War Game > Service menu dispatch passed");
+	puts("Wing War player settings menus passed");
 }

@@ -116,6 +116,7 @@ public:
 	virtual std::vector<menu_item> game_menu_items() { return {}; }
 	virtual std::vector<menu_item> cabinet_game_menu_items() { return game_menu_items(); }
 	virtual std::vector<menu_item> shared_game_menu_items() { return {}; }
+	virtual bool has_reset_game_menu() const { return true; }
 	// Copy session-wide settings from the primary cabinet; true if a restart is needed.
 	virtual bool sync_shared_settings(model1 &) { return false; }
 	virtual std::vector<menu_item> menu_items() { return {}; }

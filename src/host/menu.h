@@ -19,7 +19,7 @@ struct menu_item
 	bool info = false;                    // a line of text: not selectable
 	std::function<void()> clear;          // Delete / Y: back to none (a key or button binding)
 	bool heading = false;                 // a section's title (with info: not selectable)
-	bool sub = false;                     // a row belonging to the one above it (indented)
+	bool sub = false;                     // a row belonging to the one above it
 	std::function<std::string()> below;   // a line under the row when not empty (a mistake to put right)
 	bool separated = false;               // extra space before this row
 };
@@ -77,7 +77,7 @@ public:
 
 	// Takes the event if the menu is open; true when it was used.
 	bool handle_event(const SDL_Event &e);
-	// The menu uses window pixels; an optional game-picture rectangle anchors and scales the HUD.
+	// The menu uses picture pixels; an optional game-picture rectangle anchors and scales the HUD.
 	void render(const SDL_FRect *game_viewport = nullptr);
 
 	struct impl;

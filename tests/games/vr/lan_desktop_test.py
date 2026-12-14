@@ -19,7 +19,7 @@ assert not quit_race or (count == 2 and quit_race in ("host", "guest"))
 
 def menu_events(first):
     events = [f"{first}:escape"]
-    events += [f"{first + 2 + i * 2}:down" for i in range(5)]
+    events += [f"{first + 2 + i * 2}:down" for i in range(4)]
     return events + [f"{first + 14}:return"]
 
 
@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix="vr-lan-desktop-") as directory:
             else:
                 events += ["65000:close"]
         if quit_race:
-            events = events[:7]
+            events = events[:6]
             events += (["2000:return", "6500:return"] if player == 0 else
                        ["2000:down", "2200:return", "4500:down", "4700:return"])
             events += ["10000:status", "20000:1", "21000:1", "55000:status"]

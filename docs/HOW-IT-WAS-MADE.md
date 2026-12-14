@@ -3976,22 +3976,34 @@ is loaded on the next launch. It also
 checks that the removed `--two-cabinets` option is rejected.
 
 The local session also exposes VR's existing Game settings through per-player pages:
-language, car color, difficulty and the arcade service menu. Race type
+language, car color and difficulty. Race type
 (Normal or Grand Prix) and course selection are shared options directly on the Game page.
 Race type is also available in solo play. Solo Grand Prix sets the EEPROM link role to
 Master and enables a single-racer communication board using `m1comm::tick(true)` at
 vblank; Normal restores standalone play. The clock mode is retained in simulation
 snapshots and replay checkpoints. Linked racers and Live Monitor keep their existing
 boards and roles, and no Special cabinet type or ROM lap-count patch is needed.
+VR's attract-menu tile selection also recognizes the linked recruitment screen's
+LINK SYSTEM heading, recruitment text and animated racer count in both languages,
+so solo Grand Prix hides those captions while the menu is open without changing tile RAM.
+The recruitment text is recognized independently, keeping it and the racer count hidden
+while the LINK SYSTEM heading blinks off.
+The hidden region includes the extra bottom row of the Japanese caption.
 Closing the menu applies each game's pending
 EEPROM changes through `menu_closed()`, then synchronizes the primary cabinet's course
 selection and race type to the other cabinets. A cabinet joining later inherits both before boot. A
-settings restart, the Game page's reset, and leaving the service menu reboot the active linked
+settings restart and leaving the service menu reboot the active linked
 session without dropping players; F3 retains its explicit return-to-solo behavior. The ROM-backed
 regression changes Player 2's language and color, checks the EEPROM is saved and verifies both
 cabinets remain linked after the settings restart. It also checks all four shared course choices,
 saving during menu edits, both race types, the per-player menu layout and shared-setting
 synchronization on a later join.
+VR, Wing War and Star Wars Arcade omit Reset game and Service menu from their Game pages.
+Wing War's linked Game page exposes only shared settings, without empty per-player pages.
+F3 still resets to solo, and F2 still opens the arcade test menu outside a LAN room.
+The desktop race-menu regression follows Settings > Sound and Settings > Display > Picture
+in solo and linked races. It checks that Game and Live Monitor are absent, sound changes
+persist, and menu navigation preserves the active players and race without a reset.
 Player 1 reads and writes the original single-player save files in the game's data folder, so
 enabling on-demand local multiplayer does not reset language, rankings or other saved settings.
 If an original save file is absent, its interim `two-cabinets/1` counterpart is loaded and
@@ -7179,7 +7191,7 @@ dives, as on the cabinet (Game > Invert flight Y swaps that). MAME's throttle ra
 test show INVALID VALUE. The test menu's own calibration (page 2, Start) has not been exercised;
 the host's ranges assume the factory values.
 
-Game > Service menu opens the test menu as VR's does: the host presses Test, then follows the
+F2 opens the test menu: the host presses Test, then follows the
 game's mode to know when the test menu is up and when it closes. SWA keeps its variables in
 battery-backed RAM at R25 = `408000`, so the profile's `mode_ram` (an absolute address since then)
 is `40F003` (`7003[R25]`): 1 from the Test press until EXIT, through every test, else 0. The scene

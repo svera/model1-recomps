@@ -188,9 +188,9 @@ public:
 	const local_multiplayer_info *local_multiplayer() const override
 	{
 		static const local_multiplayer_info info{
-			true, "Race type, course, language, car color, difficulty and service settings.",
+			true, "Race type, course, language, car color and difficulty.",
 			"Language, race type and course selection are shared; player settings are kept separately.",
-			"Car color, difficulty and the arcade service menu.", "waiting for attract mode or course selection",
+			"Car color and difficulty.", "waiting for attract mode or course selection",
 			"Change this player's steering and pedal axes.", true, 4
 		};
 		return &info;
@@ -473,9 +473,6 @@ private:
 				}
 				language_choice = ((language_choice + d) % 2 + 2) % 2;
 			} });
-		if (cabinet) items.push_back({ "Service menu",
-				"The arcade's own test menu: machine settings, input and sound tests, coin settings and bookkeeping. Use 9 to move and F2 to select. Choose EXIT to return.",
-				{}, {}, [this] { ctx->service_menu(); } });
 		if (!machine_before) {
 			std::array<int, 4> values;
 			for (size_t i = 0; i < values.size(); i++)
@@ -501,7 +498,7 @@ private:
 		} };
 		for (size_t i = 0; i < names.size(); i++)
 			if ((i == size_t(machine_setting::course_select) || i == size_t(machine_setting::race_type)) ? shared : cabinet)
-				items.insert(cabinet ? items.end() - 1 : items.end(), { names[i], help[i],
+				items.push_back({ names[i], help[i],
 				[this, i] {
 					const int value = machine_choices[i];
 					return std::string(value < 0 ? "-" : choices[i][value]);
@@ -530,6 +527,7 @@ public:
 	}
 
 	bool has_play_style() const override { return true; }
+	bool has_reset_game_menu() const override { return false; }
 
 	const char *picture_shape_help() const override
 	{

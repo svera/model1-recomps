@@ -267,6 +267,8 @@ struct gameplay_callbacks
 	// Non-tile state used by layer_sides; equal revisions must produce the same side treatment.
 	std::function<uint64_t(int layer)> layer_sides_revision;
 	std::function<tile_cache_policy(int layer, bool wide)> tile_cache;
+	// Tile-map entries suppressed only while the host menu overlays attract mode.
+	std::function<std::vector<uint16_t>()> attract_menu_hidden_tiles;
 };
 
 // What the shared video code (src/machine) needs to know about a game's own data: none of it is

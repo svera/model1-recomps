@@ -29,6 +29,10 @@ int main(int argc, char **argv)
 		assert(host->in_attract_mode() == (sequence >= 1 && sequence <= 9));
 	}
 	assert(seen == 0x3fe);
+	const auto items = host->game_menu_items();
+	assert(items.size() == 5 && items.front().label == "Invert flight Y" &&
+		items.back().label == "Advertise sound");
+	assert(host->menu_closed() == game_host::restart::none);
 	auto press = [&](uint8_t buttons) {
 		machine.m_inputs[0] = uint8_t(~buttons);
 		for (int f = 0; f < 10; f++) { machine.run_frame(); machine.m_audio_out.clear(); }

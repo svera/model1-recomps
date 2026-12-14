@@ -43,6 +43,12 @@ with tempfile.TemporaryDirectory(prefix="wingwar-local-host-") as directory:
     assert re.search(r"cabinets=2 .*phase=0c .*role=1", saved_link), saved_link
     restored = run("40:status,60:close")
     assert re.search(r"cabinets=1 .*join=0 role=0", restored), restored
+    for direction in ("right", "left"):
+        settings = run(
+            "10:2,100:escape,102:down,104:down,106:down,108:down,110:return,"
+            f"112:down,114:{direction},116:escape,118:escape,120:status,130:close")
+        assert "reset complete, 2 cabinet(s) running" in settings, settings
+        assert re.search(r"cabinets=2 .*join=0 role=1 .*menu=0", settings), settings
     selection = run("1:tab,10:1,50:status,60:pad2,70:status,80:close", 5000)
     assert "player=1 phase=0c subphase=03 role=0 participants=0" in selection, selection
     assert "player 2 joined, two cabinets running" in selection, selection
@@ -72,4 +78,4 @@ with tempfile.TemporaryDirectory(prefix="wingwar-local-host-") as directory:
     assert_active_game(active_disconnect)
     assert_kept_split_screen(active_disconnect)
 
-print("Wing War local host: join, persistent split-screen on disconnect, reset and return to solo passed")
+print("Wing War local host: join, shared Game settings, persistent split-screen on disconnect, reset and return to solo passed")
