@@ -348,7 +348,7 @@ public:
 					"On lets your car pass through rival cars in single-player Normal and Grand Prix races. "
 					"Unavailable in split-screen and linked multiplayer; the previous setting returns when playing alone. "
 					"Walls, scenery and track collision are unchanged. "
-					"Off by default; resets when the game restarts. Recorded per frame for deterministic replay.",
+					"Off by default; resets when the game restarts.",
 					[this] {
 						if (!single_player_cheats_available(ctx->machine)) return "Unavailable in multiplayer";
 						return ctx->machine.cheats() & PASS_THROUGH_RIVALS ? "On" : "Off";
@@ -363,7 +363,7 @@ public:
 				page.items.push_back({ "Extend time limit",
 					"Adds 30 seconds at the start of a race and at each checkpoint while enabled. "
 					"Already awarded time remains if switched off. Unavailable in split-screen and linked multiplayer. "
-					"Off by default; resets when the game restarts. Recorded per frame for deterministic replay.",
+					"Off by default; resets when the game restarts.",
 					[this] {
 						if (!single_player_cheats_available(ctx->machine)) return "Unavailable in multiplayer";
 						return ctx->machine.cheats() & EXTEND_TIME ? "On" : "Off";
