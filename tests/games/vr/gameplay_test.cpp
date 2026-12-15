@@ -20,6 +20,7 @@ static void local_join_screens()
 	model1::regions regions;
 	regions.title = game::id{ "vr" };
 	model1 machine(std::move(regions));
+	machine.nvram()[0xdf00] = 0;
 	const auto camera_address = 0x500000 + *game::vr::PROFILE.camera_ram;
 	machine.write32(camera_address, 0x502150);
 	for (uint8_t phase : {0x03, 0x07, 0x10, 0x12, 0x14, 0x19, 0x1c, 0x1e}) {
@@ -36,6 +37,46 @@ static void local_join_screens()
 	assert(!game::vr::in_course_selection(machine));
 	machine.forget_camera();
 	assert(!game::vr::in_course_selection(machine));
+	machine.write32(camera_address, 0x502150);
+	machine.work_ram()[0x1138] = 0x03;
+	assert(game::vr::in_attract_mode(machine));
+	machine.nvram()[0xdf00] = 0xff;
+	assert(!game::vr::in_attract_mode(machine));
+	machine.nvram()[0xdf00] = 0;
+	machine.forget_camera();
+	assert(!game::vr::in_attract_mode(machine));
+}
+
+static void rom_attract_menu(const char *dir)
+{
+	model1 machine(load_regions(dir, game::vr::ID));
+	machine.set_drawing(false);
+	machine.reset();
+	rec::hints map;
+	assert(map.read("assets/games/vr/vr_map.txt"));
+	rec::attach(machine.cpu(), "vr");
+	assert(rec::build_native(machine.program_rom(), map));
+	machine.run_cpu = [](int cycles) { rec::run(cycles); };
+	int collision_frames = 0;
+	for (int frame = 0; frame < 12000; frame++) {
+		machine.run_frame();
+		const auto phase = machine.work_ram()[0x1138];
+		if ((phase == 0x03 || phase == 0x07) && machine.past_boot() &&
+			machine.game_mode() == game::vr::PROFILE.test_menu_mode) {
+			assert(machine.nvram()[0xdf00] != 0xff);
+			assert(game::vr::in_attract_mode(machine));
+			collision_frames++;
+		}
+	}
+	assert(collision_frames > 0);
+	for (int frame = 0; frame < 300 && machine.nvram()[0xdf00] != 0xff; frame++) {
+		machine.m_inputs[0] = frame < 10 ? uint8_t(~0x04) : 0xff;
+		machine.run_frame();
+	}
+	assert(machine.nvram()[0xdf00] == 0xff);
+	assert(!game::vr::in_attract_mode(machine));
+	printf("VR attract menu: %d real attract frames share the test-menu mode byte; service mode is excluded\n",
+		collision_frames);
 }
 
 static void rival_pass_through()
@@ -2084,6 +2125,8 @@ int main(int argc, char **argv)
 		rom_monitor(argv[1], std::string(argv[2]) == "--monitor-native");
 	else if (argc > 2 && (std::string(argv[2]) == "--qualifying" || std::string(argv[2]) == "--qualifying-native"))
 		rom_qualifying(argv[1], std::string(argv[2]) == "--qualifying-native");
+	else if (argc > 2 && std::string(argv[2]) == "--attract-menu")
+		rom_attract_menu(argv[1]);
 	else if (argc > 1) rom_draw_distance(argv[1], argc > 2 && std::string(argv[2]) == "--native");
 	puts("VR gameplay tests passed");
 }
