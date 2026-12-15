@@ -121,7 +121,7 @@ $(OBJ)/%.o: %.cpp
 
 $(OBJ)/tools/model1run.o $(OBJ)/tools/model1script.o: CXXFLAGS += $(SDL_CFLAGS)
 $(OBJ)/tools/games/%/tool.o: CXXFLAGS += $(SDL_CFLAGS)
-$(OBJ)/tests/host_gamepads_test.o $(OBJ)/tests/host_audio_test.o $(OBJ)/tests/host_fullscreen_test.o: CXXFLAGS += $(SDL_CFLAGS)
+$(OBJ)/tests/host_gamepads_test.o $(OBJ)/tests/host_audio_test.o $(OBJ)/tests/host_fullscreen_test.o $(OBJ)/tests/host_window_size_test.o: CXXFLAGS += $(SDL_CFLAGS)
 $(OBJ)/tests/android_touch_controller_test.o $(OBJ)/tools/android/app/src/main/cpp/touch_controller.o: CXXFLAGS += $(SDL_CFLAGS)
 $(BIN)/host_fullscreen_test: $(OBJ)/tests/host_fullscreen_test.o
 	@mkdir -p $(dir $@)
@@ -129,6 +129,13 @@ $(BIN)/host_fullscreen_test: $(OBJ)/tests/host_fullscreen_test.o
 test-host-fullscreen: $(BIN)/host_fullscreen_test
 	$(BIN)/host_fullscreen_test
 .PHONY: test-host-fullscreen
+
+$(BIN)/host_window_size_test: $(OBJ)/tests/host_window_size_test.o
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@
+test-host-window-size: $(BIN)/host_window_size_test
+	$(BIN)/host_window_size_test
+.PHONY: test-host-window-size
 
 $(BIN)/host_audio_test: $(OBJ)/tests/host_audio_test.o
 	@mkdir -p $(dir $@)

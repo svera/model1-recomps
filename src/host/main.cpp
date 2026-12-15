@@ -25,6 +25,7 @@
 #include "lan_name.h"
 #include "cabinet_display.h"
 #include "window_fullscreen.h"
+#include "window_size.h"
 #include "../machine/parallel.h"
 #include "../rt/rec_rt.h"
 #ifdef M1_NATIVE
@@ -125,6 +126,19 @@ static constexpr float ASPECTS[] = { 0.0f, 4.0f / 3, 16.0f / 10, 16.0f / 9, 64.0
 static constexpr const char *ASPECT_NAMES[] = { "auto", "4:3", "16:10", "16:9", "21:9", "32:9", "48:9" };
 static constexpr int N_ASPECTS = sizeof(ASPECTS) / sizeof(ASPECTS[0]);
 static_assert(sizeof(ASPECT_NAMES) / sizeof(ASPECT_NAMES[0]) == N_ASPECTS);
+
+static SDL_Point initial_window_size(int width, int height, float aspect)
+{
+	SDL_Rect usable{};
+	if (!SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable)) {
+		fprintf(stderr, "display: couldn't get usable bounds for startup sizing: %s\n", SDL_GetError());
+		usable = {};
+	} else if (usable.w <= 0 || usable.h <= 0) {
+		fprintf(stderr, "display: invalid usable bounds for startup sizing: %dx%d\n", usable.w, usable.h);
+		usable = {};
+	}
+	return startup_window_size(width, height, aspect, {usable.w, usable.h});
+}
 
 static void log_display_state(const char *stage, SDL_Window *window, SDL_Renderer *renderer)
 {
@@ -1568,8 +1582,9 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			std::string(host_window_title()) + " - Cabinet " + std::to_string(p + 1) + " (P/Esc pause both, F3 reset both)";
 		const int width = layout == cabinet_layout::side_by_side ? 1280 : split ? 800 : 640;
 		const int height = split ? (layout == cabinet_layout::side_by_side ? 480 : 600) : 480;
+		const auto size = initial_window_size(width, height, ASPECTS[c.config.aspect]);
 		const bool start_fullscreen = fullscreen > 0 || (fullscreen < 0 && c.config.fullscreen);
-		c.display->window = SDL_CreateWindow(title.c_str(), width, height, SDL_WINDOW_RESIZABLE |
+		c.display->window = SDL_CreateWindow(title.c_str(), size.x, size.y, SDL_WINDOW_RESIZABLE |
 			(split ? SDL_WINDOW_HIGH_PIXEL_DENSITY : 0) | (hidden ? SDL_WINDOW_HIDDEN : 0) |
 			window_fullscreen::creation_flags(start_fullscreen));
 		if (!c.display->window) { fprintf(stderr, "two cabinets: window: %s\n", SDL_GetError()); return 1; }
@@ -1827,7 +1842,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		else {
 			c.display = std::make_shared<local_display>();
 			const std::string title = std::string(host_window_title()) + " - Live Monitor";
-			c.display->window = SDL_CreateWindow(title.c_str(), 640, 480,
+			const auto size = initial_window_size(640, 480, ASPECTS[c.config.aspect]);
+			c.display->window = SDL_CreateWindow(title.c_str(), size.x, size.y,
 				SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (hidden ? SDL_WINDOW_HIDDEN : 0));
 			if (!c.display->window) { fprintf(stderr, "Live Monitor: window: %s\n", SDL_GetError()); return false; }
 			c.display->icon_set = set_window_icon(c.display->window);
@@ -5967,16 +5983,14 @@ int main(int argc, char **argv)
 	if (!SDL_Init(SDL_INIT_VIDEO)) return fail("Couldn't start the video");
 	if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) fprintf(stderr, "no gamepads: %s\n", SDL_GetError());
 	if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) fprintf(stderr, "no sound: %s\n", SDL_GetError());
-	// the first window: 1366 x 768, or 16:9 within 90% of a smaller screen's usable area
+	// Match the saved picture shape at roughly the old window's area, capped to the usable display.
 	int win_w = 1366, win_h = 768;
 	// testing: M1_WINDOW=WxH, the window's size in points (a hidden one as large as a player's screen)
 	const bool fixed_window = getenv("M1_WINDOW") && sscanf(getenv("M1_WINDOW"), "%dx%d", &win_w, &win_h) == 2;
-	{
-		SDL_Rect usable;
-		if (!fixed_window && SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable) && usable.w > 0 && usable.h > 0) {
-			const float k = std::min({ 1.0f, usable.w * 0.9f / win_w, usable.h * 0.9f / win_h });
-			win_w = int(win_w * k); win_h = int(win_h * k);
-		}
+	if (!fixed_window) {
+		const auto size = initial_window_size(win_w, win_h, ASPECTS[aspect_i]);
+		win_w = size.x;
+		win_h = size.y;
 	}
 	window_fullscreen fullscreen_state;
 	SDL_Window *win = SDL_CreateWindow(host_window_title(), win_w, win_h,
