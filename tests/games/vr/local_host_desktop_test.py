@@ -29,6 +29,22 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         assert result.returncode == 0, result.stderr
         return result.stderr
 
+    if sys.argv[5:] == ["--replay-boundary-multiplayer"]:
+        env["SDL_AUDIO_DRIVER"] = "dummy"
+        output = run(
+            "10:fourpads,20:tap1,100:tap2,300:tab,2500:escape,"
+            "2502:down,2504:return,2506:up-tab", frames=100000,
+            timed_events="200:left,1000:status,1500:status,1600:dpadright,2000:status,2100:close")
+        for player in (1, 2):
+            states = [tuple(map(int, row)) for row in re.findall(
+                rf"two cabinets: replay player={player} position=(\d+) .*paused=(\d+) .*length=(\d+)",
+                output)]
+            assert len(states) == 3, output
+            assert states[0][:2] == states[1][:2] == (0, 1), output
+            assert 1 < states[2][0] < states[2][2] and states[2][1] == 0, output
+        print("VR multiplayer replay: controller resumes both players after the beginning")
+        sys.exit(0)
+
     if sys.argv[5:] == ["--game-settings"]:
         env["SDL_AUDIO_DRIVER"] = "dummy"
         env["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x1209/0x0001"
