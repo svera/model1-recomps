@@ -151,13 +151,44 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         print("VR replay audio: 0.25x-4x forward/reverse playback, pause mute and exit restores 1x")
         sys.exit(0)
 
+    if sys.argv[5:] == ["--attract-mode-collision"]:
+        env["SDL_AUDIO_DRIVER"] = "dummy"
+        env["SDL_VIDEODRIVER"] = "dummy"
+        env["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x1209/0x0001"
+        bootstrap = "10:tab,900:up-tab"
+        output = run(
+            bootstrap, frames=100000,
+            timed_events="100:status,200:escape,400:status,1000:status,"
+                         "1200:escape,1400:status,1500:close")
+        states = [(int(frame), int(mode), phase, int(menu)) for frame, mode, phase, menu in re.findall(
+            r"two cabinets: status frame=(\d+) cabinets=1 mode=(\d+) phase=([0-9a-f]+).*menu=(\d+)", output)]
+        assert len(states) == 4, output
+        assert states[0][1:3] == states[1][1:3] == (18, "03"), output
+        assert [state[3] for state in states] == [0, 1, 1, 0], output
+        assert all(states[i + 1][0] > states[i][0] for i in range(3)), output
+        audio = [int(value) for value in re.findall(r"two cabinets: audio paused=(-?\d+)", output)]
+        assert audio == [0, 1, 1, 0], output
+
+        paused = run(
+            bootstrap, frames=100000,
+            timed_events="100:status,200:p,300:escape,500:status,900:status,"
+                         "1000:escape,1200:status,1300:close")
+        states = [(int(frame), int(mode), phase, int(menu)) for frame, mode, phase, menu in re.findall(
+            r"two cabinets: status frame=(\d+) cabinets=1 mode=(\d+) phase=([0-9a-f]+).*menu=(\d+)", paused)]
+        assert len(states) == 4 and states[0][1:3] == (18, "03"), paused
+        assert states[1][3] == states[2][3] == 1 and states[1][0] == states[2][0], paused
+        assert states[3][3] == 0 and states[3][0] > states[2][0], paused
+        print("VR attract menu: real mode-byte collision keeps running; explicit pause stays paused")
+        sys.exit(0)
+
     if sys.argv[5:] == ["--attract-menu"]:
         env["SDL_AUDIO_DRIVER"] = "dummy"
+        env["SDL_VIDEODRIVER"] = "dummy"
         attract = run(
             "10:tab,600:up-tab", frames=100000,
             timed_events="200:status,300:escape,500:status,700:2,750:down,800:return,"
-                         "1000:status,1100:escape,1500:status,1550:up,"
-                         "1600:return,1800:status,1900:close")
+                         "1000:status,1100:escape,1500:status,"
+                         "1600:escape,1800:status,1900:close")
         states = [(int(frame), int(cabinets), phase, int(menu)) for frame, cabinets, phase, menu in re.findall(
             r"two cabinets: status frame=(\d+) cabinets=(\d+) .*phase=([0-9a-f]+).*menu=(\d+)", attract)]
         audio = [tuple(map(int, row)) for row in re.findall(r"two cabinets: audio paused=(-?\d+) queued=(-?\d+)", attract)]
@@ -175,7 +206,7 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
                          "1600:escape,1800:status,1900:close")
         frames = [int(frame) for frame in re.findall(r"two cabinets: status frame=(\d+)", paused)]
         assert len(frames) == 3 and frames[0] == frames[1] and frames[2] > frames[1], paused
-        print("VR attract menu: Close menu restores audio; simulation continues silently; explicit pause stays paused")
+        print("VR attract menu: dismissal restores audio; simulation continues silently; explicit pause stays paused")
         sys.exit(0)
 
     if sys.argv[5:] == ["--background-filter"]:

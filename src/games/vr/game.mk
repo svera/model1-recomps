@@ -23,6 +23,11 @@ $(BIN)/vr_gameplay_test: $(OBJ)/tests/games/vr/gameplay_test.o $(GAMES_LINK) $(c
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
 test-vr-gameplay: $(BIN)/vr_gameplay_test
 	$(BIN)/vr_gameplay_test
+test-vr-attract-menu: $(BIN)/vr_gameplay_test $(BIN)/vr-native $(BIN)/wingwar-native $(BIN)/vr_local_menu_host vr-regions
+	$(BIN)/vr_gameplay_test build/vr --attract-menu
+	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host --attract-mode-collision
+	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host --attract-menu
+.PHONY: test-vr-attract-menu
 
 $(OBJ)/tests/games/vr/local_host_test.o: CXXFLAGS += $(SDL_CFLAGS)
 $(BIN)/vr_local_host_test: $(OBJ)/tests/games/vr/local_host_test.o $(OBJ)/src/games/vr/host.o $(OBJ)/src/games/vr/romset.o $(call objs,$(ROMSET) $(vr_HOST_SRC)) $(GAMES_LINK) $(call objs,$(RT) $(NATIVE)) $(REC_NONE) $(SLJIT_OBJ) $(CORO_OBJ)

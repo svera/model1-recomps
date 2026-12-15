@@ -1594,7 +1594,8 @@ bool set_standalone(model1 &machine)
 bool in_attract_mode(model1 &machine)
 {
 	const auto phase = machine.work_ram()[0x1138];
-	return machine.past_boot() && !machine.in_test_menu_mode() && (phase == 0x03 || phase == 0x07);
+	// The mode byte also reaches the test-menu value during attract; the test dispatcher owns DF00.
+	return machine.past_boot() && machine.nvram()[0xdf00] != 0xff && (phase == 0x03 || phase == 0x07);
 }
 
 bool in_course_selection(model1 &machine)

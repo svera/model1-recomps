@@ -2767,6 +2767,8 @@ instead leaves the simulation running with game inputs suppressed and audio
 silenced until the menu closes. In this mode there is no dedicated close-menu
 item; dismiss controls close it. This applies only when all local cabinets are in attract
 mode when the menu opens; explicitly paused games stay paused.
+Virtua Racing's attract detection uses the test dispatcher's `0x40df00` flag to exclude
+the service menu: the mode byte also takes the test-menu value during normal attract.
 F8 and the controller Share button are not replay shortcuts.
 Page Up and Page Down have no dedicated replay action; timeline seeking, Home
 restart and paused frame stepping remain available.
