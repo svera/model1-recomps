@@ -5,6 +5,7 @@
 #include <ctime>
 #include <cstring>
 #include <optional>
+#include <stdexcept>
 #include <unordered_map>
 #include "model1.h"
 
@@ -15,14 +16,59 @@ constexpr int VBLANK_LINE = 384;
 constexpr int CYCLES_PER_LINE = H_TOTAL;     // CPU and pixel clocks are both 16 MHz
 }
 
-model1::model1(regions &&r)
+model1::regions model1::shared_metadata(const std::shared_ptr<const regions> &shared)
+{
+	if (!shared || shared->title.name != "vr") throw std::invalid_argument("invalid replay ROM owner");
+	regions metadata;
+	metadata.title = shared->title;
+	metadata.replay_presentation = true;
+	return metadata;
+}
+
+model1::model1(regions &&r) : model1(std::move(r), {}) {}
+model1::model1(std::shared_ptr<const regions> shared) : model1(shared_metadata(shared), shared) {}
+
+model1::regions model1::copy_regions() const
+{
+	auto result = rom_regions();
+	if (m_shared_rom && m_private_program) result.maincpu = m_regions.maincpu;
+	result.replay_presentation = m_regions.replay_presentation;
+	return result;
+}
+
+std::shared_ptr<const model1::regions> model1::share_replay_regions() const
+{
+	if (m_regions.title.name != "vr") throw std::invalid_argument("shared replay ROM requires Virtua Racing");
+	if (m_shared_rom && !m_private_program) return m_shared_rom;
+	return std::make_shared<const regions>(copy_regions());
+}
+
+std::vector<uint8_t> &model1::program_rom()
+{
+	if (m_shared_rom && !m_private_program) {
+		m_regions.maincpu = m_shared_rom->maincpu;
+		m_private_program = true;
+	}
+	return m_regions.maincpu;
+}
+
+model1::model1(regions &&r, std::shared_ptr<const regions> shared)
 	: m_regions(std::move(r))
+	, m_shared_rom(std::move(shared))
 	, m_maincpu(*this, 0xfffffff0)
 	, m_ram_a(0x10000, 0xff)                 // MAME: NVRAM default all 1s (VF's rankings need it)
 	, m_ram_b(0x40000, 0)
 	, m_display_list0_ram(0x8000), m_display_list1_ram(0x8000)
 	, m_paletteram16_ram(0x2000), m_color_xlat_ram(0x6000)
 {
+	if (!m_shared_rom && m_regions.title.name == "vr") {
+		const auto title = m_regions.title;
+		const bool presentation = m_regions.replay_presentation;
+		m_shared_rom = std::make_shared<const regions>(std::move(m_regions));
+		m_regions.title = title;
+		m_regions.replay_presentation = presentation;
+	}
+	const auto &roms = rom_regions();
 	m_video = &game::get_video(m_regions.title);
 	m_profile = &game::get(m_regions.title);
 	m_display_list0 = m_display_list0_ram.data();
@@ -30,8 +76,8 @@ model1::model1(regions &&r)
 	m_paletteram16 = m_paletteram16_ram.data();
 	m_color_xlat = m_color_xlat_ram.data();
 	m_analog_inputs = game::get_io_profile(m_regions.title).analog_neutral;
-	m_poly_rom = reinterpret_cast<uint32_t *>(m_regions.polygons.data());
-	m_copro_tables = reinterpret_cast<uint32_t *>(m_regions.copro_tables.data());
+	m_poly_rom = reinterpret_cast<const uint32_t *>(roms.polygons.data());
+	m_copro_tables = reinterpret_cast<const uint32_t *>(roms.copro_tables.data());
 	m_copro_ram_data = std::make_unique<u32[]>(0x8000);
 	m_maincpu.irq_vector = [this] { return irq_callback(); };
 	m_gameplay = game::make_gameplay(m_regions.title, *this);
@@ -40,12 +86,12 @@ model1::model1(regions &&r)
 	m_copro_fifo_in_q.m_on_push = std::move(tgp_hle.fifo_push);
 	m_bitmap.allocate(SCREEN_W, SCREEN_H);
 	video_start();
-	if (!m_regions.tgp_program.empty() && !getenv("M1_TGP_SIM"))
-		use_tgp_program(m_regions.tgp_program);
-	if (!m_regions.ioboard2.empty() && !getenv("M1_IO_STANDIN"))
-		m_ioboard2 = std::make_unique<model1io2>(m_regions.ioboard2, m_dpram);
-	else if (!m_regions.ioboard.empty() && !getenv("M1_IO_STANDIN"))
-		m_ioboard = std::make_unique<model1io>(m_regions.ioboard, m_dpram);
+	if (!roms.tgp_program.empty() && !getenv("M1_TGP_SIM"))
+		use_tgp_program(roms.tgp_program);
+	if (!roms.ioboard2.empty() && !getenv("M1_IO_STANDIN"))
+		m_ioboard2 = std::make_unique<model1io2>(roms.ioboard2, m_dpram);
+	else if (!roms.ioboard.empty() && !getenv("M1_IO_STANDIN"))
+		m_ioboard = std::make_unique<model1io>(roms.ioboard, m_dpram);
 }
 
 void model1::reset()
@@ -528,10 +574,11 @@ void model1::uart_tick(int cycles)
 std::unique_ptr<m1audio> model1::make_sound_board()
 {
 	const auto route = game::get_definition(m_regions.title).replay_audio;
-	auto board = std::make_unique<m1audio>(m_regions.sndcpu, m_regions.pcm1, m_regions.pcm2,
-		route ? route(m_regions.sndcpu) : nullptr);
-	if (!m_regions.mpegcpu.empty() && !m_regions.mpeg.empty())
-		board->attach_dsb(m_regions.mpegcpu, m_regions.mpeg);
+	const auto &roms = rom_regions();
+	auto board = std::make_unique<m1audio>(roms.sndcpu, roms.pcm1, roms.pcm2,
+		route ? route(roms.sndcpu) : nullptr);
+	if (!roms.mpegcpu.empty() && !roms.mpeg.empty())
+		board->attach_dsb(roms.mpegcpu, roms.mpeg);
 	board->reset();
 	return board;
 }
@@ -660,7 +707,7 @@ u16 model1::fifoin_status_r() { return 0xffff; }
 uint16_t model1::bus_read16(uint32_t a)
 {
 	a &= 0xfffffe;
-	const uint8_t *rom = m_regions.maincpu.data();
+	const uint8_t *rom = maincpu_rom().data();
 	auto rd = [](const uint8_t *p) { return uint16_t(p[0] | (p[1] << 8)); };
 	switch (a >> 20) {
 	case 0x0: return rd(rom + a);                                        // ROMA (unpopulated)

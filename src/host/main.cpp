@@ -19,6 +19,9 @@
 #include "input_replay.h"
 #include "race_replay.h"
 #include "race_replay_file.h"
+#ifdef REPLAY_DESKTOP_SHUTDOWN_TESTING
+#include "../../tests/desktop_replay_shutdown_fixture.h"
+#endif
 #include "free_cam_path.h"
 #include "frame_recorder.h"
 #include "local_link.h"
@@ -4004,6 +4007,18 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	bool android_lan_active = false;
 #endif
 	while (running && (quit_after < 0 || frames < quit_after)) {
+#ifdef REPLAY_DESKTOP_SHUTDOWN_TESTING
+		if (frames >= 30 && getenv("M1_DESKTOP_SHUTDOWN_MARKER")) {
+			const auto error = start_desktop_shutdown_fixture(cabinets[0]->machine, replay_save,
+				data_dir, getenv("M1_DESKTOP_SHUTDOWN_MARKER"));
+			if (!error.empty()) { fprintf(stderr, "desktop shutdown fixture: %s\n", error.c_str()); return 1; }
+			fprintf(stderr, "desktop shutdown fixture: save blocked, sending quit event\n");
+			SDL_Event event{};
+			event.type = SDL_EVENT_QUIT;
+			if (!SDL_PushEvent(&event)) { fprintf(stderr, "cannot send quit event: %s\n", SDL_GetError()); return 1; }
+			unsetenv("M1_DESKTOP_SHUTDOWN_MARKER");
+		}
+#endif
 		std::string replay_save_message;
 		if (replay_save.poll(replay_save_message)) show_replay_save_result(join_overlay, replay_save_message);
 		if (replays) replays->poll();
@@ -5971,6 +5986,19 @@ int main(int argc, char **argv)
 		std::error_code ec;
 		if (std::filesystem::exists(dir + "/maincpu.bin", ec)) {
 			game = load_regions(dir, host_game());
+			if (const char *data = std::getenv("M1_DATA")) {
+				if (!*data) {
+					fprintf(stderr, "Could not use isolated data directory: M1_DATA is empty\n");
+					return 1;
+				}
+				std::filesystem::create_directories(data, ec);
+				if (ec || !std::filesystem::is_directory(data, ec)) {
+					fprintf(stderr, "Could not use isolated data directory %s: %s\n",
+						data, ec ? ec.message().c_str() : "not a directory");
+					return 1;
+				}
+				dir = data;
+			}
 		} else {
 			// portable mode (a file named portable.txt beside the program, or beside a Mac's .app)
 			// keeps everything in the program's folder and nothing anywhere else: not even the
@@ -8228,6 +8256,18 @@ int main(int argc, char **argv)
 	bool sustained_racing = false;
 #endif
 	while (running) {
+#ifdef REPLAY_DESKTOP_SHUTDOWN_TESTING
+		if (frames_run >= 30 && getenv("M1_DESKTOP_SHUTDOWN_MARKER")) {
+			const auto error = start_desktop_shutdown_fixture(m, replay_save, game_ctx.data_dir,
+				getenv("M1_DESKTOP_SHUTDOWN_MARKER"));
+			if (!error.empty()) { fprintf(stderr, "desktop shutdown fixture: %s\n", error.c_str()); return 1; }
+			fprintf(stderr, "desktop shutdown fixture: save blocked, sending quit event\n");
+			SDL_Event event{};
+			event.type = SDL_EVENT_QUIT;
+			if (!SDL_PushEvent(&event)) { fprintf(stderr, "cannot send quit event: %s\n", SDL_GetError()); return 1; }
+			unsetenv("M1_DESKTOP_SHUTDOWN_MARKER");
+		}
+#endif
 		std::string replay_save_message;
 		if (replay_save.poll(replay_save_message)) show_replay_save_result(menu, replay_save_message);
 		if (replays) replays->poll();

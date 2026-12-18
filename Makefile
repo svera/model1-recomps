@@ -166,6 +166,9 @@ $(BIN)/replay_block_codec_test: $(OBJ)/tests/replay_block_codec_test.o
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
 $(BIN)/replay_fields_test: $(OBJ)/tests/replay_fields_test.o
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
+$(BIN)/replay-stage-helper: $(OBJ)/src/host/replay_stage_helper.o
+	$(CXX) $(CXXFLAGS) $^ -o $@
+$(BIN)/vr-native $(BIN)/vr_local_host_test: | $(BIN)/replay-stage-helper
 test-replay-block-codec: $(BIN)/replay_block_codec_test $(BIN)/replay_fields_test
 	$(BIN)/replay_block_codec_test
 	$(BIN)/replay_fields_test
@@ -452,6 +455,14 @@ endef
 
 $(foreach g,$(GAMES),$(foreach s,$($(g)_COV_SCENARIOS),$(eval $(call COV_RULE,$(g),$(s)))))
 $(foreach g,$(GAMES),$(eval $(call GAME_RULES,$(g))))
+
+$(OBJ)/tests/desktop_shutdown_main.o: src/host/main.cpp tests/desktop_replay_shutdown_fixture.h $(OBJ)/version.h
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) $(RML_CFLAGS) $(GPU3D_DEF) -I$(OBJ) -DM1_NATIVE -DREPLAY_DESKTOP_SHUTDOWN_TESTING -MMD -c $< -o $@
+
+$(BIN)/vr-desktop-shutdown-test: $(OBJ)/tests/desktop_shutdown_main.o $(call objs,src/host/menu.cpp src/games/vr/host.cpp $(vr_HOST_SRC) $(ROMSET) src/games/vr/romset.cpp src/host/stb_image_impl.cpp $(CORE) $(MACHINE) $(SOUND) $(RT) $(NATIVE) $(RML_SRC)) $(REC_NONE) $(SLJIT_OBJ) $(MUSASHI_OBJ) $(Z80_OBJ) $(CORO_OBJ) $(GPU3D_OBJ) $(LAN_OBJ)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS) $(SDL_LIBS) $(FT_LIBS) $(GPU3D_LIBS) $(LAN_LIBS)
 
 test-romset-tool:
 	python3 tests/romset_tool_test.py

@@ -270,7 +270,7 @@ bool model1::use_tgp_program(const std::vector<uint8_t> &rom)
 {
 	if (rom.size() < 0x2000)
 		return false;
-	m_lle.reset(new tgp_lle(*this, rom, m_regions.copro_data));
+	m_lle.reset(new tgp_lle(*this, rom, rom_regions().copro_data));
 	m_lle->reset();
 	return true;
 }

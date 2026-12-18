@@ -2052,7 +2052,7 @@ void camera_cycle::update(model1 &machine, bool pressed)
 
 bool enable_standalone_car_color(model1 &machine)
 {
-	if (machine.program_rom().size() < 0xfcd295) {
+	if (machine.maincpu_rom().size() < 0xfcd295) {
 		fprintf(stderr, "VR: cannot enable standalone car color: missing colored-model table\n");
 		return false;
 	}
@@ -2105,7 +2105,7 @@ bool set_coin_setting(model1 &machine, int value)
 		return false;
 	}
 	// FC68EA derives the credit ratios and free-play flag from the game's coinage table.
-	const auto &rom = machine.program_rom();
+	const auto &rom = machine.maincpu_rom();
 	const size_t at = 0xfc6924 + size_t(value) * 4;
 	if (at + 4 > rom.size()) {
 		fprintf(stderr, "VR: coinage table is missing from the program ROM\n");

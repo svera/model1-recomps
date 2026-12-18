@@ -2733,6 +2733,21 @@ unsupported simulation recordings and incompatible or corrupt files. The host
 menus can manually save completed races in the game's `replays` data directory,
 using atomic, collision-safe file helpers. Archives from the earlier experimental
 multi-view format are not supported.
+
+The disk-staged recording prototype is opt-in via
+`M1_EXPERIMENTAL_STAGED_REPLAY=1`. It uses a helper process and a bounded
+shutdown wait, but helper startup can still block; interrupted publication may
+have an uncertain result. It is not production-ready. The grouped-page archive
+prototype can be created offline with the scripts in `tools/replay_experiments/`;
+normal recording does not write that format. Grouped pages are reconstructed
+before progressive playback starts, which currently makes startup slower. Older
+builds cannot read grouped archives. To build and verify an experimental copy:
+
+```sh
+python3 tools/replay_experiments/build_grouped_replay.py input.m1r grouped.m1r
+python3 tools/replay_experiments/verify_grouped_replay.py input.m1r grouped.m1r
+```
+
 Disk encoding and loading use an isolated presentation-machine copy, leaving the
 live cabinet untouched. Disk encoding traverses the in-memory scene graph directly: shared RAM chunks,
 page tables and 3D packets are exported once and referenced by each scene.

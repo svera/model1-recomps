@@ -187,7 +187,7 @@ inline std::string read_delta_page(const replay_blocks::archive &archive, uint32
 {
 	if (index >= archive.blocks.size() || page.empty() || page.size() > PAGE_BYTES)
 		return "invalid replay delta page";
-	const auto &stored = archive.blocks[index];
+	const auto &stored = replay_blocks::block(archive, index);
 	size_t offset = 0;
 	uint32_t base;
 	if (!replay_blocks::detail::get32(stored, offset, base)) return "truncated replay page base";
@@ -195,7 +195,7 @@ inline std::string read_delta_page(const replay_blocks::archive &archive, uint32
 	if (base == UINT32_MAX) return {};
 	// Bases must be earlier, full pages: no chains, cycles, or unbounded seek work.
 	if (base >= index) return "invalid replay page base reference";
-	const auto &anchor = archive.blocks[base];
+	const auto &anchor = replay_blocks::block(archive, base);
 	offset = 0;
 	uint32_t parent;
 	if (!replay_blocks::detail::get32(anchor, offset, parent) || parent != UINT32_MAX)
@@ -214,7 +214,7 @@ std::string visit(const replay_blocks::archive &archive, size_t record_index,
 	if (layouts.empty() || layouts.size() > MAX_REGIONS || record_index >= archive.records.size() ||
 		archive.records[record_index].size() != 1 || archive.records[record_index][0] >= archive.blocks.size())
 		return "invalid replay memory record";
-	const auto &descriptor = archive.blocks[archive.records[record_index][0]];
+	const auto &descriptor = replay_blocks::block(archive, archive.records[record_index][0]);
 	constexpr uint8_t magic[] = {'M', '1', 'P', 'A', 'G', 'E', 'S', 0};
 	if (descriptor.size() < 16 || descriptor.size() > replay_blocks::MAX_BLOCK_BYTES ||
 		!std::equal(std::begin(magic), std::end(magic), descriptor.begin()))
@@ -252,7 +252,7 @@ std::string visit(const replay_blocks::archive &archive, size_t record_index,
 				uint32_t table_index;
 				if (!replay_blocks::detail::get32(descriptor, offset, table_index) ||
 					table_index >= archive.blocks.size()) return "invalid replay page table reference";
-				const auto &table = archive.blocks[table_index];
+				const auto &table = replay_blocks::block(archive, table_index);
 				const size_t remaining_pages = pages - size_t(i) * per_table;
 				const size_t entries = std::min(per_table, remaining_pages);
 				if (table.size() != entries * entry_bytes) return "invalid replay page table length";

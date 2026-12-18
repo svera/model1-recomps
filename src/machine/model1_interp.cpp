@@ -360,6 +360,8 @@ struct ram_capture_cache : cached_ram {
 };
 
 struct scene_storage {
+	// Destroyed after the storage's caches and pools, including on worker threads.
+	std::shared_ptr<const bool> lifetime = std::make_shared<const bool>(true);
 	std::shared_ptr<scene_chunk_table> table = std::make_shared<scene_chunk_table>();
 	scene_chunks chunks;
 	scene_records records;
@@ -642,11 +644,12 @@ void restore_pages(void *target, const scene_pages &pages)
 } // namespace
 
 struct model1::render_scene {
+	// Keep storage alive until the scene's other shared data has been released.
+	std::shared_ptr<scene_storage> storage;
 	game::id title;
 	scene_packet presentation;
 	std::array<std::shared_ptr<const scene_packet>, 3> logic;
 	std::array<std::shared_ptr<const ram_packet>, 2> ram;
-	std::shared_ptr<scene_storage> storage;
 	size_t logic_records = 0;
 	std::shared_ptr<const scene_pages> polygons, textures, characters;
 };
@@ -661,6 +664,11 @@ struct model1::replay_decode_cache {
 };
 
 size_t model1::render_scene_3d_records(const render_scene &scene) { return scene.logic_records; }
+
+std::weak_ptr<const void> model1::render_scene_storage_lifetime(const render_scene &scene)
+{
+	return scene.storage->lifetime;
+}
 
 struct model1::replay_fields_schema {
 	static_assert(sizeof(int) == 4);
@@ -744,7 +752,7 @@ std::string shared_read_blob(const replay_blocks::archive &archive, uint32_t rec
 	std::vector<uint8_t> result;
 	for (uint32_t index : archive.records[record]) {
 		if (index >= archive.blocks.size()) return "invalid replay scene packet block";
-		const auto &block = archive.blocks[index];
+		const auto &block = replay_blocks::block(archive, index);
 		if (block.empty() || block.size() > replay_fields::MAX_BYTES - result.size())
 			return "invalid replay scene packet size";
 		result.insert(result.end(), block.begin(), block.end());
@@ -987,7 +995,7 @@ std::string model1::decode_shared_scene(shared_scene_decoder &in, size_t record,
 		const auto &archive = in.archive;
 		if (record >= archive.records.size() || archive.records[record].size() != 1 ||
 			archive.records[record][0] >= archive.blocks.size()) return "invalid shared replay scene reference";
-		const auto &descriptor = archive.blocks[archive.records[record][0]];
+		const auto &descriptor = replay_blocks::block(archive, archive.records[record][0]);
 		constexpr uint8_t magic[] = {'M', '1', 'S', 'H', 'A', 'R', 'E', 1};
 		if (descriptor.size() != sizeof(magic) + 9 * 4 ||
 			!std::equal(std::begin(magic), std::end(magic), descriptor.begin()))
@@ -1014,7 +1022,7 @@ std::string model1::decode_shared_scene(shared_scene_decoder &in, size_t record,
 					result = found->second;
 					return {};
 				}
-				const auto &stored = archive.blocks[block];
+				const auto &stored = replay_blocks::block(archive, block);
 				size_t offset = 0;
 				uint32_t base;
 				if (!replay_blocks::detail::get32(stored, offset, base) ||
@@ -1087,11 +1095,11 @@ std::string model1::decode_shared_scene(shared_scene_decoder &in, size_t record,
 					const size_t size = std::min<size_t>(4096, ram_size - p * 4096);
 					auto cached = in.ram_pages.find(page_index);
 					if (cached == in.ram_pages.end()) {
-						if (page_index >= archive.blocks.size() || archive.blocks[page_index].size() != 12)
+						if (page_index >= archive.blocks.size() || replay_blocks::block(archive, page_index).size() != 12)
 							return "invalid shared replay RAM page";
 						size_t pos = 0;
 						uint32_t raw, base, delta;
-						const auto &desc = archive.blocks[page_index];
+						const auto &desc = replay_blocks::block(archive, page_index);
 						if (!replay_blocks::detail::get32(desc, pos, raw) ||
 							!replay_blocks::detail::get32(desc, pos, base) ||
 							!replay_blocks::detail::get32(desc, pos, delta) || raw != size || base == UINT32_MAX)
@@ -1101,7 +1109,7 @@ std::string model1::decode_shared_scene(shared_scene_decoder &in, size_t record,
 							if (block >= archive.blocks.size()) return "invalid shared replay RAM block";
 							auto entry = in.ram_chunks.find(block);
 							if (entry == in.ram_chunks.end()) {
-								auto fresh = std::make_shared<scene_chunk>(scene_chunk{size, archive.blocks[block]});
+								auto fresh = std::make_shared<scene_chunk>(scene_chunk{size, replay_blocks::block(archive, block)});
 								scene_page scratch;
 								if (!decompress_chunk(*fresh, scratch.data(), size)) return "invalid compressed replay RAM";
 								allocated += sizeof(scene_chunk) + fresh->bytes.capacity() + 2 * sizeof(void *);
@@ -1245,9 +1253,9 @@ std::string model1::capture_render_scene(std::shared_ptr<const render_scene> &pr
 	auto scene = std::make_shared<render_scene>();
 	scene->title = title();
 	scene->storage = previous ? previous->storage : std::make_shared<scene_storage>();
-	if (!previous) allocated += sizeof(scene_storage) + sizeof(scene_chunk_table) + 4 * sizeof(void *);
+	if (!previous) allocated += sizeof(scene_storage) + sizeof(scene_chunk_table) + sizeof(bool) + 6 * sizeof(void *);
 	if (log && !previous)
-		section_bytes["storage"] = sizeof(scene_storage) + sizeof(scene_chunk_table) + 4 * sizeof(void *);
+		section_bytes["storage"] = sizeof(scene_storage) + sizeof(scene_chunk_table) + sizeof(bool) + 6 * sizeof(void *);
 	for (size_t i = 0; i < scene->ram.size(); ++i) {
 		const size_t before = allocated;
 		scene->ram[i] = capture_ram(i ? m_ram_b : m_ram_a, scene->storage->ram[i],

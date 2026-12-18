@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <new>
 #include <optional>
 #include <string>
@@ -214,6 +215,7 @@ public:
 	// A null scene without an error means the frame is still loading.
 	virtual std::string get(size_t frame, std::shared_ptr<const model1::render_scene> &scene) const = 0;
 	virtual std::string error() const = 0;
+	virtual void prefetch(size_t, int) const {}
 };
 
 class race_recording
@@ -235,6 +237,9 @@ public:
 	std::shared_ptr<const model1::render_scene> initial_scene;
 	std::vector<replay_frame> frames;
 	std::shared_ptr<scene_source> loading_scenes;
+	std::function<std::string(const race_recording &, const std::filesystem::path &,
+		std::filesystem::path &)> staged_save;
+	std::function<void()> cancel_staged_save;
 	std::vector<sound_checkpoint> sound_checkpoints;
 	std::vector<checkpoint> checkpoints;
 	std::function<bool(model1 &)> restore;
@@ -260,9 +265,10 @@ class race_recorder
 {
 public:
 	explicit race_recorder(model1 &machine, size_t max_bytes = race_recording::MAX_BYTES,
-		recording_mode mode = recording_mode::simulation)
+		recording_mode mode = recording_mode::simulation, bool segmented_scenes = false)
 		: m_machine(machine), m_max_bytes(std::min(max_bytes, race_recording::MAX_BYTES)),
-		  m_scenes(mode != recording_mode::simulation), m_simulation(mode != recording_mode::scenes) {}
+		  m_scenes(mode != recording_mode::simulation), m_simulation(mode != recording_mode::scenes),
+		  m_segmented_scenes(segmented_scenes) {}
 	race_recorder(const race_recorder &) = delete;
 	race_recorder &operator=(const race_recorder &) = delete;
 	~race_recorder() { stop(); }
@@ -276,6 +282,7 @@ public:
 		m_data.reset();
 		m_bytes = 0;
 		m_error.clear();
+		m_scene_segments.clear();
 		try {
 			m_data = std::make_shared<race_recording>();
 			m_sound_enabled = bool(m_machine.audio());
@@ -283,7 +290,11 @@ public:
 				size_t allocated = 0;
 				if (auto error = m_machine.capture_render_scene(m_data->initial_scene, allocated); !error.empty())
 					return error;
+				if (allocated > race_recording::MAX_SCENE_BYTES)
+					return "replay scene recording memory limit reached";
 				m_data->scene_bytes = allocated;
+				if (m_segmented_scenes)
+					m_scene_segments.push_back({model1::render_scene_storage_lifetime(*m_data->initial_scene), allocated});
 			}
 			return attach_hooks();
 		} catch (const std::bad_alloc &) {
@@ -355,8 +366,19 @@ public:
 		if (m_error.empty()) m_data->frames.back().ram_hash = input_replay::ram_hash(m_machine);
 		if (m_error.empty() && m_scenes) {
 			try {
+				if (m_segmented_scenes) {
+					for (auto it = m_scene_segments.begin(); it != m_scene_segments.end();) {
+						if (it->storage.expired()) {
+							m_data->scene_bytes -= it->bytes;
+							it = m_scene_segments.erase(it);
+						} else ++it;
+					}
+				}
 				auto scene = m_data->frames.size() > 1 ? m_data->frames[m_data->frames.size() - 2].scene
 					: m_data->initial_scene;
+				const bool new_segment = m_segmented_scenes &&
+					(!scene || m_data->frames.size() % SCENE_SEGMENT_FRAMES == 0);
+				if (new_segment) scene.reset();
 				size_t allocated = 0;
 				m_error = m_machine.capture_render_scene(scene, allocated);
 				if (m_error.empty()) {
@@ -364,6 +386,12 @@ public:
 						m_error = "replay scene recording memory limit reached";
 					else {
 						m_data->scene_bytes += allocated;
+						if (m_segmented_scenes) {
+							if (new_segment)
+								m_scene_segments.push_back({model1::render_scene_storage_lifetime(*scene), allocated});
+							else
+								m_scene_segments.back().bytes += allocated;
+						}
 						m_data->frames.back().scene = std::move(scene);
 					}
 				}
@@ -410,6 +438,10 @@ public:
 
 	const race_recording &data() const { return *m_data; }
 	std::shared_ptr<const race_recording> share() const { return m_data; }
+	void set_scene_source(std::shared_ptr<scene_source> source) { m_data->loading_scenes = std::move(source); }
+	void set_staged_save(decltype(race_recording::staged_save) save) { m_data->staged_save = std::move(save); }
+	void set_staged_save_cancel(std::function<void()> cancel) { m_data->cancel_staged_save = std::move(cancel); }
+	void release_scene(size_t frame) { m_data->frames.at(frame).scene.reset(); }
 	void observe_cheats(uint32_t cheats) { m_data->cheats_used |= cheats; }
 	void set_metadata(race_metadata metadata) { m_data->metadata = metadata; }
 	void set_restore(std::function<bool(model1 &)> restore) { m_data->restore = std::move(restore); }
@@ -513,6 +545,15 @@ private:
 	const size_t m_max_bytes;
 	const bool m_scenes;
 	const bool m_simulation;
+	const bool m_segmented_scenes;
+	static constexpr size_t SCENE_SEGMENT_FRAMES = 120;
+	// Allocations can be shared by scenes, the encoder, and the viewer.
+	// Charge the whole segment until its storage no longer has an owner.
+	struct scene_segment {
+		std::weak_ptr<const void> storage;
+		size_t bytes;
+	};
+	std::vector<scene_segment> m_scene_segments;
 	size_t m_bytes = 0;
 	bool m_active = false, m_in_frame = false, m_sound_enabled = false;
 	std::string m_error;
@@ -573,6 +614,10 @@ public:
 		if (!m_recording) return "replay recording is unavailable";
 		if (target > m_recording->frames.size()) return "replay seek is beyond the recording";
 		m_started = false;
+		m_scene_pending = false;
+		m_current_scene.reset();
+		m_reverse_camera_guard.reset();
+		m_reverse_camera_boundary = false;
 		if (m_mode == mode::scenes) {
 			if (m_recording->frames.empty()) return "replay recording is empty";
 			const auto error = show_scene(target);
@@ -591,6 +636,8 @@ public:
 	{
 		if (!m_started) return "replay has not started";
 		if (target > m_recording->frames.size()) return "replay seek is beyond the recording";
+		m_reverse_camera_guard.reset();
+		m_reverse_camera_boundary = false;
 		if (m_mode == mode::scenes) return show_scene(target);
 		const auto *checkpoint = checkpoint_for(target);
 		if (target < m_position || (checkpoint && checkpoint->position > m_position)) {
@@ -631,11 +678,24 @@ public:
 		return {};
 	}
 
-	bool seeking() const { return m_position != m_target; }
+	bool seeking() const { return m_position != m_target || m_scene_pending; }
 	bool scene_playback() const { return m_mode == mode::scenes; }
 	size_t position() const { return m_position; }
 	size_t target() const { return m_target; }
 	size_t length() const { return m_recording ? m_recording->frames.size() : 0; }
+	void prefetch_next(int direction) const
+	{
+		if (!m_recording || !m_recording->loading_scenes || m_mode != mode::scenes) return;
+		if (direction > 0 && m_position < length()) m_recording->loading_scenes->prefetch(m_position, 1);
+		else if (direction < 0 && m_position > 1) m_recording->loading_scenes->prefetch(m_position - 2, -1);
+	}
+	void guard_pending_reverse_camera(uint32_t owner) { m_reverse_camera_guard = owner; }
+	bool take_reverse_camera_boundary()
+	{
+		const bool boundary = m_reverse_camera_boundary;
+		m_reverse_camera_boundary = false;
+		return boundary;
+	}
 	std::string loading_error() const
 	{
 		return m_recording && m_recording->loading_scenes ? m_recording->loading_scenes->error() : std::string();
@@ -726,6 +786,7 @@ private:
 			}
 			if (!scene) {
 				m_target = position;
+				m_scene_pending = true;
 				return {};
 			}
 		}
@@ -748,7 +809,35 @@ private:
 			m_started = false;
 			return "replay scene differs from the recording";
 		}
+		try {
+			const auto camera = m_machine.replay_camera_override();
+			if (m_reverse_camera_guard && camera && camera->owner == *m_reverse_camera_guard) {
+				const auto targets = m_machine.replay_camera_targets();
+				if (!m_machine.replay_camera_available_at(double(m_machine.frame_number()) - 1) ||
+					std::find(targets.begin(), targets.end(), camera->owner) == targets.end()) {
+					if (!m_current_scene) {
+						m_started = false;
+						return "replay camera boundary could not be restored";
+					}
+					if (const auto error = m_machine.load_render_scene(*m_current_scene); !error.empty()) {
+						m_started = false;
+						return error;
+					}
+					m_target = m_position;
+					m_scene_pending = false;
+					m_reverse_camera_guard.reset();
+					m_reverse_camera_boundary = true;
+					return {};
+				}
+			}
+		} catch (const std::bad_alloc &) {
+			m_started = false;
+			return "replay scene playback allocation failed";
+		}
+		m_reverse_camera_guard.reset();
+		m_current_scene = std::move(scene);
 		m_position = m_target = position;
+		m_scene_pending = false;
 		return {};
 	}
 
@@ -789,6 +878,10 @@ private:
 	mode m_mode;
 	size_t m_position = 0, m_target = 0;
 	bool m_started = false;
+	bool m_scene_pending = false;
+	std::shared_ptr<const model1::render_scene> m_current_scene;
+	std::optional<uint32_t> m_reverse_camera_guard;
+	bool m_reverse_camera_boundary = false;
 	mutable std::unique_ptr<m1audio> m_sound;
 	mutable size_t m_audio_cache_begin = 0;
 	mutable std::vector<std::vector<int16_t>> m_audio_cache;
@@ -884,6 +977,11 @@ inline std::string rewind(race_player &player, model1 &machine, playback_clock &
 			const size_t previous = player.position();
 			stepped = true;
 			if (const auto error = player.seek(previous - 1); !error.empty()) return error;
+			if (player.seeking()) {
+				if (following) player.guard_pending_reverse_camera(camera->owner);
+				clock.advance();
+				return finish();
+			}
 			const bool next_available = available();
 			if (following && !next_available) {
 				if (const auto error = player.seek(previous); !error.empty()) return error;
@@ -919,6 +1017,12 @@ inline std::string rewind(race_player &player, model1 &machine, playback_clock &
 	}
 	if (player.seeking()) {
 		if (const auto error = advance_seek(player, machine, 300); !error.empty()) return error;
+	}
+	if (player.take_reverse_camera_boundary()) {
+		clock.clear_pending();
+		paused = true;
+		if (machine.drawing() && !machine.smooth()) machine.redraw();
+		return {};
 	}
 	if (!player.seeking() && player.position() == 0) paused = true;
 	return {};

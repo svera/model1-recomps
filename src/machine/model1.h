@@ -152,8 +152,10 @@ public:
 #endif
 
 	explicit model1(regions &&r);
+	explicit model1(std::shared_ptr<const regions> shared);
 	game::id title() const { return m_regions.title; }
-	regions copy_regions() const { return m_regions; }
+	regions copy_regions() const;
+	std::shared_ptr<const regions> share_replay_regions() const;
 	bool copy_picture_from(const model1 &source);
 	void reset();
 	// Linked snapshots require an already configured link with the same clock mode. The transport
@@ -163,6 +165,7 @@ public:
 	struct render_scene;
 	// In-memory presentation only: no CPU/device state and no simulation verification.
 	std::string capture_render_scene(std::shared_ptr<const render_scene> &previous, size_t &allocated);
+	static std::weak_ptr<const void> render_scene_storage_lifetime(const render_scene &scene);
 	std::string load_render_scene(const render_scene &scene);
 	// Portable-format prototypes; decoding is intended for an isolated presentation machine.
 	std::string encode_replay_scene(const render_scene &scene, replay_blocks::builder &builder, size_t &record,
@@ -242,9 +245,9 @@ public:
 	std::vector<uint8_t> &work_ram() { return m_ram_b; }   // 500000-53ffff
 	uint16_t tile_word(uint32_t o) const { return m_tiles.tile_r(o); }   // 700000 + 2*o
 	// For the games' own code (src/games): their ROM patches, tiles, characters, colours, state
-	std::vector<uint8_t> &program_rom() { return m_regions.maincpu; }
-	const std::vector<uint8_t> &polygon_rom() const { return m_regions.polygons; }
-	const std::vector<uint8_t> &coprocessor_data_rom() const { return m_regions.copro_data; }
+	std::vector<uint8_t> &program_rom();
+	const std::vector<uint8_t> &polygon_rom() const { return rom_regions().polygons; }
+	const std::vector<uint8_t> &coprocessor_data_rom() const { return rom_regions().copro_data; }
 	const float *render_matrix() const { return m_view->translation; }
 	std::array<float, 2> render_zoom() const { return {m_view->zoomx, m_view->zoomy}; }
 	bool redrawing() const { return m_redrawing; }
@@ -453,7 +456,9 @@ public:
 	bool real_ioboard() const { return bool(m_ioboard) || bool(m_ioboard2); }
 	uint64_t advanced_ioboard_cycles() const { return m_ioboard2 ? m_ioboard2->cycles_executed() : 0; }
 	uint8_t io_board_byte(size_t index) const { return index < sizeof(m_dpram) ? m_dpram[index] : 0xff; }
-	const std::vector<uint8_t> &maincpu_rom() const { return m_regions.maincpu; }   // for the recompiler
+	const std::vector<uint8_t> &maincpu_rom() const {
+		return m_shared_rom && !m_private_program ? m_shared_rom->maincpu : m_regions.maincpu;
+	}
 	uint64_t frame_number() const { return m_frame; }
 
 	// Hooks for tracing and the recompiler
@@ -550,6 +555,11 @@ private:
 #endif
 	std::array<uint8_t, 3> m_frame_inputs{};
 	regions m_regions;
+	std::shared_ptr<const regions> m_shared_rom;
+	bool m_private_program = false;
+	model1(regions &&r, std::shared_ptr<const regions> shared);
+	static regions shared_metadata(const std::shared_ptr<const regions> &shared);
+	const regions &rom_regions() const { return m_shared_rom ? *m_shared_rom : m_regions; }
 	std::function<void()> m_tgp_hle_reset;
 	game::gameplay_callbacks m_gameplay;
 	const game::video_traits *m_video = nullptr;   // the game's data the video code works from
@@ -1016,7 +1026,7 @@ private:
 	const uint16_t *picture_list();                  // the display list to show (see model1_video.cpp)
 	std::vector<uint16_t> m_paletteram16_ram, m_color_xlat_ram;
 	uint16_t *m_display_list0, *m_display_list1, *m_paletteram16, *m_color_xlat;
-	uint32_t *m_poly_rom, *m_copro_tables;
+	const uint32_t *m_poly_rom, *m_copro_tables;
 	uint32_t m_bank_base = 0x1000000;
 	uint32_t m_pens[0x2000]{};
 
@@ -1294,9 +1304,43 @@ private:
 	std::vector<model1_raytrace::bvh> m_rt_scenes;
 	size_t m_rt_scene_index = 0;
 	model1_raytrace::bvh &rt_scene(std::optional<model1_raytrace::bvh> &temporary);
-	std::unique_ptr<point_t[]> m_pointdb;
+	template<typename T> class geometry_buffer {
+	public:
+		geometry_buffer() = default;
+		geometry_buffer(const geometry_buffer &) = delete;
+		geometry_buffer &operator=(const geometry_buffer &) = delete;
+		~geometry_buffer()
+		{
+			if (data) {
+				std::destroy_n(data, constructed);
+				allocator.deallocate(data, capacity);
+			}
+		}
+		void allocate(size_t count, bool lazy)
+		{
+			data = allocator.allocate(count);
+			capacity = count;
+			if (!lazy) ensure(count);
+		}
+		void ensure(size_t count) const
+		{
+			if (count > capacity) std::abort();
+			while (constructed < count) {
+				std::construct_at(data + constructed);
+				++constructed;
+			}
+		}
+		T *get() const { return data; }
+		T &operator[](size_t index) const { ensure(index + 1); return data[index]; }
+	private:
+		std::allocator<T> allocator;
+		T *data = nullptr;
+		size_t capacity = 0;
+		mutable size_t constructed = 0;
+	};
+	geometry_buffer<point_t> m_pointdb;
 	point_t *m_pointpt = nullptr;
-	std::unique_ptr<quad_t[]> m_quaddb;
+	geometry_buffer<quad_t> m_quaddb;
 	quad_t      *m_quadpt = nullptr;
 	// The current batch's first quad and point. A batch recorded for the GPU stays where it is until
 	// the picture ends (its replay reads it there), so the next one starts after it.

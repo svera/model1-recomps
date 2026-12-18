@@ -40,9 +40,14 @@ private:
 		bool paused_view, bool instant, uint64_t now, bool smooth_bg, bool edge_aa)
 	{
 		try {
-			auto regions = live.copy_regions();
-			regions.replay_presentation = true;
-			auto next_viewer = std::make_unique<model1>(std::move(regions));
+			std::unique_ptr<model1> next_viewer;
+			if (std::getenv("M1_BENCH_SHARE_ROMS")) {
+				next_viewer = std::make_unique<model1>(live.share_replay_regions());
+			} else {
+				auto regions = live.copy_regions();
+				regions.replay_presentation = true;
+				next_viewer = std::make_unique<model1>(std::move(regions));
+			}
 			next_viewer->set_render_scale(live.render_scale());
 			next_viewer->set_aspect(live.aspect());
 			next_viewer->set_smooth(live.smooth());
@@ -54,10 +59,17 @@ private:
 				*next_viewer, data, race_replay::race_player::mode::scenes);
 			const size_t tail = instant && data->frames.size() > size_t(FRAME_HZ * 30)
 				? data->frames.size() - size_t(FRAME_HZ * 30) : 0;
-			if (auto error = next_player->start(paused_view ? data->frames.size() : tail); !error.empty())
+			const size_t target = paused_view ? data->frames.size() : tail;
+			const bool disk_tail = instant && target && data->loading_scenes &&
+				!data->frames[target - 1].scene;
+			size_t initial = target;
+			if (disk_tail) initial = data->frames.back().scene ? data->frames.size() : 0;
+			if (auto error = next_player->start(initial); !error.empty())
 				return error;
 			if (!initialize_replay_camera(*next_viewer))
 				return "Could not initialize the replay camera";
+			if (disk_tail)
+				if (auto error = next_player->seek(target); !error.empty()) return error;
 			const auto shown = paused_view ? live.shown_time() : std::nullopt;
 			playback_clock.start(now,
 				shown ? *shown - (double(next_viewer->frame_number()) - 1) : 0);
@@ -265,6 +277,11 @@ public:
 			playback_clock.update(now, is_paused, refresh_hz);
 			if (!is_paused) error = race_replay::forward(*playback, *viewer, playback_clock);
 		}
+		if (error.empty() && playback->take_reverse_camera_boundary()) {
+			playback_clock.clear_pending();
+			is_paused = true;
+			if (viewer->drawing() && !viewer->smooth()) viewer->redraw();
+		}
 		if (error == "replay has ended") {
 			is_paused = true;
 			error.clear();
@@ -277,6 +294,8 @@ public:
 			boundary_hold = true;
 			playback_clock.reset(now);
 		}
+		if (error.empty() && !is_paused && !playback->seeking())
+			playback->prefetch_next(playback_clock.direction());
 		return error;
 	}
 

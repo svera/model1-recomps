@@ -73,7 +73,8 @@ inline std::string index_archive(std::span<const uint8_t> bytes, archive_index &
 		!replay_blocks::detail::get32(bytes, offset, block_count) ||
 		!replay_blocks::detail::get32(bytes, offset, record_count))
 		return "truncated replay archive header";
-	if (version != 1 && version != replay_blocks::VERSION) return "unsupported replay archive version";
+	if (version != 1 && version != replay_blocks::VERSION && version != replay_blocks::GROUPED_VERSION)
+		return "unsupported replay archive version";
 	if (block_count > replay_blocks::MAX_BLOCKS || record_count > replay_blocks::MAX_RECORDS)
 		return "replay archive count limit exceeded";
 	size_t checksum_offset = bytes.size() - 4;
@@ -82,21 +83,47 @@ inline std::string index_archive(std::span<const uint8_t> bytes, archive_index &
 		crc32(0, bytes.data(), bytes.size() - 4) != checksum)
 		return "replay archive checksum differs";
 	const auto payload = bytes.first(bytes.size() - 4);
-	if (block_count > (payload.size() - offset) / 12) return "truncated replay blocks";
 	try {
+		std::vector<replay_blocks::detail::group_header> groups;
+		if (version == replay_blocks::GROUPED_VERSION)
+			if (auto error = replay_blocks::detail::read_groups(payload, offset, block_count, groups); !error.empty())
+				return error;
+		if (block_count > (payload.size() - offset) / 12) return "truncated replay blocks";
 		archive_index result;
 		result.blocks.reserve(block_count);
-		size_t total = 0;
+		size_t total = 0, group_pos = 0;
+		uint32_t current_group = UINT32_MAX;
 		for (uint32_t i = 0; i < block_count; ++i) {
 			block_location block;
 			if (auto error = replay_blocks::detail::read_block_header(payload, offset, version, block.header);
 				!error.empty()) return error;
-			if (block.header.raw > replay_blocks::MAX_TOTAL_BYTES - total) return "invalid replay block length";
+			if (block.header.grouped) {
+				if (block.header.group >= groups.size() ||
+					(block.header.checksum != UINT32_MAX && block.header.checksum >= i))
+					return "invalid grouped replay reference";
+				if (block.header.group != current_group) {
+					if ((current_group == UINT32_MAX && block.header.group != 0) ||
+						(current_group != UINT32_MAX &&
+							(block.header.group != current_group + 1 || group_pos != groups[current_group].raw)))
+						return "invalid replay group order";
+					current_group = block.header.group;
+					group_pos = 0;
+				}
+				if (block.header.raw > groups[current_group].raw - group_pos)
+					return "truncated grouped replay page";
+				group_pos += block.header.raw;
+			}
+			if (!block.header.grouped) {
+				if (block.header.raw > replay_blocks::MAX_TOTAL_BYTES - total) return "invalid replay block length";
+				total += block.header.raw;
+			}
 			block.offset = offset;
 			offset += block.header.stored;
-			total += block.header.raw;
 			result.blocks.push_back(block);
 		}
+		if (!groups.empty() &&
+			(current_group != groups.size() - 1 || group_pos != groups[current_group].raw))
+			return "incomplete replay groups";
 		if (record_count > (payload.size() - offset) / 4) return "truncated replay records";
 		size_t references = 0;
 		for (uint32_t i = 0; i < record_count; ++i) {
@@ -221,6 +248,7 @@ inline std::string encode_manifest(replay_blocks::builder &builder, const record
 			race_replay::race_recording::SOUND_CHECKPOINT_INTERVAL) return "invalid replay sound checkpoint count";
 		writer(sound_count);
 		for (size_t i = 0; i < data.sound_checkpoints.size(); ++i) {
+			if (builder.cancelled()) return "replay storage was cancelled";
 			const auto &point = data.sound_checkpoints[i];
 			if (point.position != i * race_replay::race_recording::SOUND_CHECKPOINT_INTERVAL ||
 				point.state.size() > MAX_SOUND_BYTES - audio_bytes) return "invalid replay sound checkpoint";
@@ -232,6 +260,7 @@ inline std::string encode_manifest(replay_blocks::builder &builder, const record
 		}
 		uint64_t previous_frame = 0;
 		for (size_t i = 0; i < data.frames.size() && writer.valid; ++i) {
+			if (builder.cancelled()) return "replay storage was cancelled";
 			const auto &frame = data.frames[i];
 			if ((i && frame.number <= previous_frame) ||
 				frame.scene_record >= builder.data().records.size() ||
@@ -244,6 +273,7 @@ inline std::string encode_manifest(replay_blocks::builder &builder, const record
 		if (!writer.valid || manifest.size() > MAX_MANIFEST_BYTES) return "replay manifest limit exceeded";
 		std::vector<uint32_t> parts;
 		for (size_t offset = 0; offset < manifest.size(); offset += replay_blocks::MAX_BLOCK_BYTES) {
+			if (builder.cancelled()) return "replay storage was cancelled";
 			const size_t count_bytes = std::min(replay_blocks::MAX_BLOCK_BYTES, manifest.size() - offset);
 			uint32_t index;
 			if (auto error = builder.add_block(std::span(manifest.data() + offset, count_bytes), index); !error.empty())
@@ -258,7 +288,7 @@ inline std::string encode_manifest(replay_blocks::builder &builder, const record
 		uint32_t root_index;
 		if (auto error = builder.add_block(root, root_index); !error.empty()) return error;
 		if (auto error = builder.add_record(std::span(&root_index, 1)); !error.empty()) return error;
-		return replay_blocks::encode(builder.data(), file);
+		return builder.finish(file);
 	} catch (const std::bad_alloc &) {
 		return "could not allocate replay manifest";
 	}
@@ -430,9 +460,14 @@ inline std::string read_metadata(std::span<const uint8_t> file, file_metadata &o
 
 inline std::unique_ptr<model1> make_presentation_machine(const model1 &machine)
 {
-	auto regions = machine.copy_regions();
-	regions.replay_presentation = true;
-	auto presentation = std::make_unique<model1>(std::move(regions));
+	std::unique_ptr<model1> presentation;
+	if (std::getenv("M1_BENCH_SHARE_ROMS")) {
+		presentation = std::make_unique<model1>(machine.share_replay_regions());
+	} else {
+		auto regions = machine.copy_regions();
+		regions.replay_presentation = true;
+		presentation = std::make_unique<model1>(std::move(regions));
+	}
 	presentation->set_render_scale(machine.render_scale());
 	presentation->set_aspect(machine.aspect());
 	presentation->set_smooth(machine.smooth());
@@ -667,6 +702,7 @@ inline std::string save_file(model1 &machine, const race_replay::race_recording 
 	const std::filesystem::path &directory, std::filesystem::path &saved_path)
 {
 	if (!recording.metadata) return "replay race metadata is unavailable";
+	if (recording.staged_save) return recording.staged_save(recording, directory, saved_path);
 	std::vector<uint8_t> bytes;
 	if (auto error = encode(machine, recording, bytes); !error.empty()) return error;
 	return replay_file_store::save(directory, recording.metadata->started_unix_seconds, bytes, saved_path);
@@ -680,12 +716,22 @@ public:
 		if (job.valid()) return "a replay save is already in progress";
 		if (!recording || !recording->metadata) return "replay race metadata is unavailable";
 		try {
-			auto presentation = make_presentation_machine(machine);
-			presentation->set_gpu3d(nullptr);
+			auto cancellation = recording->cancel_staged_save;
+			std::unique_ptr<model1> presentation;
+			if (!recording->staged_save) {
+				presentation = make_presentation_machine(machine);
+				presentation->set_gpu3d(nullptr);
+			}
 			job = std::async(std::launch::async,
 				[presentation = std::move(presentation), recording = std::move(recording),
 				 directory = std::move(directory)]() {
 					try {
+						if (recording->staged_save) {
+							std::filesystem::path saved;
+							if (auto error = recording->staged_save(*recording, directory, saved); !error.empty())
+								return "Could not save replay: " + error;
+							return "Replay saved: " + saved.filename().string();
+						}
 						std::vector<uint8_t> bytes;
 						if (auto error = encode_presentation(*presentation, *recording, bytes); !error.empty())
 							return "Could not save replay: " + error;
@@ -697,6 +743,7 @@ public:
 						return std::string("Could not save replay: ") + error.what();
 					}
 				});
+			cancel = std::move(cancellation);
 			return {};
 		} catch (const std::exception &error) {
 			return std::string("could not start replay save: ") + error.what();
@@ -707,13 +754,19 @@ public:
 	{
 		if (!job.valid() || job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
 		message = job.get();
+		cancel = {};
 		return true;
 	}
 
 	void finish()
 	{
 		if (job.valid()) {
+			if (cancel && job.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+				fprintf(stderr, "Replay save interrupted; publication status is unknown and a temporary file may remain.\n");
+				cancel();
+			}
 			const auto message = job.get();
+			cancel = {};
 			fprintf(stderr, "%s\n", message.c_str());
 		}
 	}
@@ -721,6 +774,7 @@ public:
 
 private:
 	std::future<std::string> job;
+	std::function<void()> cancel;
 };
 
 inline std::string load_file(model1 &machine, const std::filesystem::path &path,

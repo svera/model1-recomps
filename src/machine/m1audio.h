@@ -15,7 +15,7 @@ class m1audio
 public:
 	static constexpr int OUT_RATE = 48000;
 
-	m1audio(std::vector<uint8_t> &sndcpu, std::vector<uint8_t> &pcm1, std::vector<uint8_t> &pcm2,
+	m1audio(const std::vector<uint8_t> &sndcpu, const std::vector<uint8_t> &pcm1, const std::vector<uint8_t> &pcm2,
 		std::unique_ptr<audio_effects_router> effects_router = {});
 	~m1audio();
 	void reset();
@@ -61,7 +61,7 @@ public:
 
 private:
 	struct ym_glue;
-	std::vector<uint8_t> &m_rom, &m_pcm1_rom, &m_pcm2_rom;
+	const std::vector<uint8_t> &m_rom, &m_pcm1_rom, &m_pcm2_rom;
 	std::vector<uint8_t> m_ram;
 	std::vector<uint8_t> m_cpu_context;
 	void activate();

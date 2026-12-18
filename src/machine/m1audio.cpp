@@ -45,7 +45,7 @@ struct m1audio::ym_glue : ymfm::ymfm_interface
 	}
 };
 
-m1audio::m1audio(std::vector<uint8_t> &sndcpu, std::vector<uint8_t> &pcm1, std::vector<uint8_t> &pcm2,
+m1audio::m1audio(const std::vector<uint8_t> &sndcpu, const std::vector<uint8_t> &pcm1, const std::vector<uint8_t> &pcm2,
 	std::unique_ptr<audio_effects_router> effects_router)
 	: m_rom(sndcpu), m_pcm1_rom(pcm1), m_pcm2_rom(pcm2), m_ram(0x10000),
 	  m_ym(std::make_unique<ym_glue>()), m_effects_router(std::move(effects_router))

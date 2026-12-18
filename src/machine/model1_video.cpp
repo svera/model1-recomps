@@ -1412,6 +1412,8 @@ void model1::require_geometry_space(int points, int quads) const
 			m_pointpt - m_pointdb.get(), m_quadpt - m_quaddb.get());
 		std::abort();
 	}
+	m_pointdb.ensure(size_t(m_pointpt - m_pointdb.get() + points));
+	m_quaddb.ensure(size_t(m_quadpt - m_quaddb.get() + quads));
 }
 
 unsigned model1::fclip_classify(int &level, const quad_t &q) const
@@ -1905,13 +1907,13 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 	int dump;
 #endif
 
-	float *poly_data;
+	const float *poly_data;
 	if (poly_adr & 0x800000)
-		poly_data = (float *)m_poly_ram.get();
+		poly_data = reinterpret_cast<const float *>(m_poly_ram.get());
 	else
-		poly_data = (float *)m_poly_rom;
+		poly_data = reinterpret_cast<const float *>(m_poly_rom);
 
-	const size_t polygon_words = poly_adr & 0x800000 ? 0x400000 : m_regions.polygons.size() / sizeof(uint32_t);
+	const size_t polygon_words = poly_adr & 0x800000 ? 0x400000 : rom_regions().polygons.size() / sizeof(uint32_t);
 	poly_adr &= 0x7fffff;
 	if (poly_adr > polygon_words || polygon_words - poly_adr < 6) {
 		invalid("truncated object vertices", poly_adr);
@@ -2120,12 +2122,12 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 		}
 #if 0
 		M1_LOG(LOG_TGP, "VIDEO:     %08x (%f, %f, %f) (%f, %f, %f) (%f, %f, %f)\n",
-			*(uint32_t *)(poly_data + poly_adr) & ~(0x01800303),
+			*reinterpret_cast<const uint32_t *>(poly_data + poly_adr) & ~(0x01800303),
 			poly_data[poly_adr + 1], poly_data[poly_adr + 2], poly_data[poly_adr + 3],
 			poly_data[poly_adr + 4], poly_data[poly_adr + 5], poly_data[poly_adr + 6],
 			poly_data[poly_adr + 7], poly_data[poly_adr + 8], poly_data[poly_adr + 9]);
 #endif
-		uint32_t flags = *reinterpret_cast<uint32_t*>(poly_data + poly_adr);
+		uint32_t flags = *reinterpret_cast<const uint32_t *>(poly_data + poly_adr);
 
 		int type = flags & 3;
 		if (!type)
@@ -2181,7 +2183,7 @@ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, flo
 #if 0
 		if (dump) {
 			M1_LOG(LOG_TGP, "VIDEO:     %08x (%f, %f, %f) (%f, %f, %f)\n",
-				*(uint32_t *)(poly_data + poly_adr),
+				*reinterpret_cast<const uint32_t *>(poly_data + poly_adr),
 				p0->x, p0->y, p0->z,
 				p1->x, p1->y, p1->z);
 		}
@@ -3758,13 +3760,14 @@ void model1::video_start()
 
 	m_poly_ram = make_unique_clear<uint32_t[]>(0x400000);
 	m_tgp_ram = make_unique_clear<uint16_t[]>(0x100000-0x40000);
-	m_pointdb = std::make_unique<point_t[]>(GEOMETRY_POINTS);
-	m_quaddb  = std::make_unique<quad_t[]>(GEOMETRY_QUADS);
+	const bool lazy_geometry = m_regions.replay_presentation && !std::getenv("M1_BENCH_EAGER_GEOMETRY");
+	m_pointdb.allocate(GEOMETRY_POINTS, lazy_geometry);
+	m_quaddb.allocate(GEOMETRY_QUADS, lazy_geometry);
 	m_quadind = make_unique_clear<quad_t *[]>(GEOMETRY_QUADS);
 	m_overlay_stride = m_bitmap.width();   // the overlay buffers: made when first needed
 
-	m_pointpt = &m_pointdb[0];
-	m_quadpt = &m_quaddb[0];
+	m_pointpt = m_pointdb.get();
+	m_quadpt = m_quaddb.get();
 	m_pointbase = m_pointpt;
 	m_quadbase = m_quadpt;
 	m_listctl[0] = m_listctl[1] = 0;

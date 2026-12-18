@@ -41,7 +41,7 @@ void model1::init_skies()
 {
 	if (!m_skies.empty()) return;
 	m_skies.reserve(m_video->skies.size());      // stable: the current sky is kept by pointer
-	const auto &rom = m_regions.maincpu;
+	const auto &rom = maincpu_rom();
 	auto rd16 = [&](uint32_t o) { return o + 1 < rom.size() ? uint16_t(rom[o] | rom[o + 1] << 8) : uint16_t(0); };
 	auto rd32 = [&](uint32_t o) { return uint32_t(rd16(o)) | uint32_t(rd16(o + 2)) << 16; };
 	for (const auto &rec : m_video->skies) {

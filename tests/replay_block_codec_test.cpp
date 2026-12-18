@@ -71,6 +71,61 @@ int main()
 		for (int i = 0; i < 4; ++i) data[data.size() - 4 + i] = uint8_t(sum >> (i * 8));
 	};
 	{
+		std::vector<uint8_t> grouped{'M', '1', 'R', 'B', 'L', 'O', 'C', 'K'};
+		for (uint32_t value : {GROUPED_VERSION, 4u, 1u, 2u}) detail::put32(grouped, value);
+		std::vector<uint8_t> group0(8192, 0), group1(67, 9);
+		std::fill(group0.begin(), group0.begin() + 4096, 42);
+		group0[4096] = 3;
+		auto add_group = [&](const std::vector<uint8_t> &raw) {
+			std::vector<uint8_t> compressed(compressBound(raw.size()));
+			uLongf count = compressed.size();
+			assert(compress2(compressed.data(), &count, raw.data(), raw.size(), Z_BEST_COMPRESSION) == Z_OK);
+			detail::put32(grouped, uint32_t(raw.size()));
+			detail::put32(grouped, uint32_t(count));
+			detail::put32(grouped, uint32_t(crc32(0, raw.data(), raw.size())));
+			grouped.insert(grouped.end(), compressed.begin(), compressed.begin() + count);
+		};
+		add_group(group0);
+		add_group(group1);
+		const size_t headers = grouped.size();
+		for (uint32_t value : {4096u, detail::GROUPED_BLOCK, UINT32_MAX}) detail::put32(grouped, value);
+		const std::vector<uint8_t> plain{1, 2, 3};
+		for (uint32_t value : {uint32_t(plain.size()), uint32_t(plain.size()) | detail::RAW_BLOCK,
+			uint32_t(crc32(0, plain.data(), plain.size()))}) detail::put32(grouped, value);
+		grouped.insert(grouped.end(), plain.begin(), plain.end());
+		for (uint32_t value : {4096u, detail::GROUPED_BLOCK, 0u,
+			67u, detail::GROUPED_BLOCK | 1u, UINT32_MAX, 4u, 0u, 1u, 2u, 3u})
+			detail::put32(grouped, value);
+		detail::put32(grouped, 0);
+		checksum(grouped);
+		archive restored;
+		assert(decode(grouped, restored).empty() && restored.records.size() == 1 &&
+			restored.records[0] == std::vector<uint32_t>({0, 1, 2, 3}) && restored.blocks[1] == plain);
+		std::array<uint8_t, 4096> page;
+		assert(replay_pages::read_delta_page(restored, 0, page).empty() &&
+			std::equal(page.begin(), page.end(), group0.begin()));
+		assert(replay_pages::read_delta_page(restored, 2, page).empty() &&
+			page[0] == (42 ^ 3) && page[1] == 42);
+		std::array<uint8_t, 67> short_page;
+		assert(replay_pages::read_delta_page(restored, 3, short_page).empty() &&
+			std::equal(short_page.begin(), short_page.end(), group1.begin()));
+		race_replay_file::detail::archive_index index;
+		assert(race_replay_file::detail::index_archive(grouped, index).empty());
+		auto bad = grouped;
+		bad[32] ^= 0x80;
+		checksum(bad);
+		assert(!decode(bad, restored).empty());
+		bad = grouped;
+		bad[headers + 4] = 1;
+		checksum(bad);
+		assert(!decode(bad, restored).empty() && !race_replay_file::detail::index_archive(bad, index).empty());
+		bad = grouped;
+		bad[headers] = 0;
+		bad[headers + 1] = 0;
+		checksum(bad);
+		assert(!decode(bad, restored).empty() && !race_replay_file::detail::index_archive(bad, index).empty());
+	}
+	{
 		auto legacy = bytes;
 		legacy[8] = 1;
 		checksum(legacy);
