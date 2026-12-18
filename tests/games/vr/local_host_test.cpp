@@ -5,6 +5,9 @@
 #include "../../../src/games/vr/link.h"
 #include "../../../src/games/vr/replay.h"
 #include "../../../src/host/race_replay.h"
+#include "../../../src/host/race_replay_file.h"
+#include "../../../src/host/replay_fields.h"
+#include "../../../src/host/replay_pages.h"
 #include "../../../src/games/script.h"
 #include "../../../src/host/regions.h"
 #include "../../../src/rt/native.h"
@@ -17,6 +20,7 @@
 #include <chrono>
 #include <charconv>
 #include <cstdio>
+#include <filesystem>
 #if !defined(_WIN32)
 #include <sys/resource.h>
 #endif
@@ -26,6 +30,22 @@
 #include <fstream>
 #include <unistd.h>
 #endif
+
+struct offline_replay_support final : replay_support
+{
+	bool replay_available() const override { return false; }
+	bool instant_replay_available() const override { return false; }
+	bool replay_enabled() const override { return false; }
+	std::unique_ptr<replay_session> create_replay_session(model1 &machine) override
+		{ return game::vr::make_replay_session(machine, *this); }
+	void begin_race_record_frame() override {}
+	std::shared_ptr<const race_replay::race_recording> race_recording(bool) const override { return {}; }
+	void freeze_race_recording() override {}
+	void resume_race_recording() override {}
+	bool restore_race_recording(model1 &) const override { return false; }
+	const std::string &race_recording_error() const override { return error; }
+	std::string error;
+};
 
 struct model1_video_test
 {
@@ -71,14 +91,43 @@ struct model1_video_test
 			assert(machine.link_single_racer());
 		}
 		auto &source = *host->replay();
+		menu_page cheats;
+		context.push_page = [&](menu_page page) { cheats = std::move(page); };
+		context.back_item = [] { return menu_item{"Back"}; };
+		auto items = host->menu_items_after_controls();
+		const auto cheat_menu = std::find_if(items.begin(), items.end(),
+			[](const menu_item &item) { return item.label == "Cheats"; });
+		assert(cheat_menu != items.end());
+		cheat_menu->activate();
+		assert(machine.set_cheats(game::vr::PASS_THROUGH_RIVALS));
 		machine.work_ram()[0x1138] = 0x12;
+		machine.m_listctl[1] = 0;
+		source.begin_race_record_frame();
+		assert(!source.race_recording(false));
+		cheats.items[0].change(1);
 		ready_replay_scene(machine);
 		source.begin_race_record_frame();
 		if (grand_prix) machine.replay_link_observer(machine.frame_number(), *machine.link());
 		++machine.m_frame;
 		host->after_frame();
 		assert(source.race_recording(false) && source.race_recording(false)->frames.size() == 1);
-		machine.work_ram()[0x1138] = 0x1a;
+		assert(source.race_recording(false)->cheats_used == game::vr::PASS_THROUGH_RIVALS);
+		source.freeze_race_recording();
+		cheats.items[1].change(1);
+		cheats.items[1].change(1);
+		source.resume_race_recording();
+		assert(machine.cheats() == 0);
+		assert(source.race_recording(false)->cheats_used ==
+			(game::vr::PASS_THROUGH_RIVALS | game::vr::EXTEND_TIME));
+		machine.work_ram()[0x1138] = 0x19;
+		machine.write32(0x501320, 0x400d00);
+		machine.write8(0x400d70, 3);
+		machine.write8(0x501934, 2);
+		machine.write8(0x5011a4, 3);
+		machine.write32(0x501168, 91);
+		machine.write32(0x501b80, 31);
+		machine.write32(0x501b84, 30);
+		machine.write32(0x501b88, 29);
 		source.begin_race_record_frame();
 		if (grand_prix) machine.replay_link_observer(machine.frame_number(), *machine.link());
 		machine.m_logic[1].slots.emplace_back().polys.push_back(0x100ede);
@@ -86,6 +135,14 @@ struct model1_video_test
 		host->after_frame();
 		const auto completed = source.race_recording(true);
 		assert(completed && completed->frames.size() == 1 && source.replay_available());
+		assert(completed->cheats_used == (game::vr::PASS_THROUGH_RIVALS | game::vr::EXTEND_TIME));
+		assert(completed->metadata && completed->metadata->started_unix_seconds > 0 &&
+			completed->metadata->difficulty == game::vr::machine_setting_value(machine, game::vr::machine_setting::difficulty) &&
+			completed->metadata->course == 2 && completed->metadata->laps == 3 &&
+			completed->metadata->best_lap_ticks == 29 && completed->metadata->total_ticks == 91);
+		cheats.items[0].change(1);
+		assert(completed->cheats_used == (game::vr::PASS_THROUGH_RIVALS | game::vr::EXTEND_TIME));
+		cheats.items[0].change(1);
 		if (grand_prix) {
 			model1 restored(load_regions(dir, game::vr::ID));
 			restored.set_drawing(false);
@@ -96,7 +153,7 @@ struct model1_video_test
 		}
 
 		const int old_color = game::vr::machine_setting_value(machine, game::vr::machine_setting::car_color);
-		auto items = host->game_menu_items();
+		items = host->game_menu_items();
 		const auto color = std::find_if(items.begin(), items.end(),
 			[](const menu_item &item) { return item.label == "Car color"; });
 		assert(color != items.end() && old_color >= 0);
@@ -112,6 +169,71 @@ struct model1_video_test
 		model1 viewer(std::move(regions));
 		viewer.set_drawing(false);
 		viewer.run_cpu = [](int) { assert(false && "scene replay must not run the CPU"); };
+		if (!grand_prix) {
+			std::vector<uint8_t> saved_file;
+			const auto directory = std::filesystem::temp_directory_path() /
+				("m1-vr-race-file-test-" +
+					std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+			std::filesystem::path saved_path;
+			const uint64_t live_frame_before_save = machine.frame_number();
+			const uint8_t live_ram_before_save = machine.work_ram()[0x1138];
+			assert(race_replay_file::save_file(machine, *completed, directory, saved_path).empty());
+			assert(machine.frame_number() == live_frame_before_save &&
+				machine.work_ram()[0x1138] == live_ram_before_save);
+			std::vector<race_replay_file::catalog_entry> catalog;
+			std::vector<std::string> catalog_errors;
+			assert(race_replay_file::list_files(directory, catalog, catalog_errors).empty());
+			assert(catalog.size() == 1 && catalog_errors.empty() &&
+				catalog[0].path == saved_path && catalog[0].metadata.race == *completed->metadata &&
+				catalog[0].metadata.cheats_used == completed->cheats_used);
+			std::shared_ptr<race_replay::race_recording> loaded;
+			assert(race_replay_file::load_file(machine, saved_path, loaded).empty());
+			assert(machine.frame_number() == live_frame_before_save &&
+				machine.work_ram()[0x1138] == live_ram_before_save);
+			assert(replay_file_store::load(saved_path, saved_file).empty());
+			assert(loaded && loaded->metadata == completed->metadata &&
+				loaded->cheats_used == completed->cheats_used &&
+				loaded->frames.size() == completed->frames.size() &&
+				loaded->frames[0].number == completed->frames[0].number &&
+				loaded->frames[0].ram_hash == completed->frames[0].ram_hash &&
+				loaded->frames[0].analog_input == completed->frames[0].analog_input &&
+				loaded->frames[0].sound_commands == completed->frames[0].sound_commands);
+			offline_replay_support offline;
+			auto saved_session = offline.create_replay_session(viewer);
+			assert(!offline.replay_enabled());
+			assert(!saved_session->start(false, false, 0, false, true).empty());
+			assert(saved_session->start_recording(loaded, false, 0, false, true).empty());
+			assert(!saved_session->instant() && saved_session->player() &&
+				saved_session->player()->length() == loaded->frames.size() &&
+				saved_session->player()->position() == 0);
+			saved_session->machine()->run_cpu = [](int) { assert(false && "saved replay must not run the CPU"); };
+			saved_session->pause(0);
+			assert(saved_session->step(1, 0).empty() && saved_session->player()->position() == 1);
+			saved_session->stop();
+			race_replay::race_player saved_player(viewer, loaded, race_replay::race_player::mode::scenes);
+			assert(saved_player.start(0).empty() && saved_player.step().empty());
+			auto corrupt_file = saved_file;
+			corrupt_file[12] ^= 0x40;
+			const auto old_loaded = loaded;
+			assert(!race_replay_file::decode(viewer, corrupt_file, loaded).empty());
+			assert(loaded == old_loaded);
+			std::filesystem::path corrupt_path;
+			assert(replay_file_store::save(directory, completed->metadata->started_unix_seconds + 1,
+				corrupt_file, corrupt_path).empty());
+			assert(race_replay_file::list_files(directory, catalog, catalog_errors).empty());
+			assert(catalog.size() == 1 && catalog_errors.size() == 1 &&
+				catalog_errors[0].find(corrupt_path.filename().string()) != std::string::npos);
+			assert(replay_file_store::remove(corrupt_path).empty());
+			assert(race_replay_file::list_files(directory, catalog, catalog_errors).empty());
+			assert(catalog.size() == 1 && catalog_errors.empty());
+			assert(replay_file_store::remove(saved_path).empty());
+			assert(!replay_file_store::remove(saved_path).empty());
+			assert(race_replay_file::list_files(directory, catalog, catalog_errors).empty());
+			assert(catalog.empty() && catalog_errors.empty());
+			std::error_code cleanup;
+			std::filesystem::remove_all(directory, cleanup);
+			assert(!cleanup);
+		}
 		race_replay::race_player player(viewer, source.race_recording(true), race_replay::race_player::mode::scenes);
 		assert(player.start(0).empty() && player.step().empty());
 		assert(player.position() == 1);
@@ -120,6 +242,8 @@ struct model1_video_test
 		ready_replay_scene(machine);
 		source.begin_race_record_frame();
 		assert(!source.race_recording(true) && source.race_recording(false) != completed);
+		assert(source.race_recording(false)->cheats_used == 0);
+		assert(!source.race_recording(false)->metadata);
 		if (grand_prix) machine.replay_link_observer(machine.frame_number(), *machine.link());
 		++machine.m_frame;
 		host->after_frame();
@@ -554,6 +678,193 @@ struct model1_video_test
 		return *result;
 	}
 
+	static void same_camera_rigs(const std::vector<game::replay_camera_rig> &a,
+		const std::vector<game::replay_camera_rig> &b)
+	{
+		assert(a.size() == b.size());
+		for (size_t i = 0; i < a.size(); ++i) {
+			assert(a[i].owner == b[i].owner && a[i].views == b[i].views && a[i].eye_turns == b[i].eye_turns);
+			assert(a[i].sky_scroll == b[i].sky_scroll && a[i].zoom == b[i].zoom && a[i].cut == b[i].cut);
+			assert(a[i].anchor == b[i].anchor && a[i].texture == b[i].texture && a[i].polygon == b[i].polygon);
+		}
+	}
+
+	static void check_camera_inputs(model1 &machine, const model1 &live)
+	{
+		std::shared_ptr<const model1::render_scene> saved;
+		size_t bytes = 0;
+		assert(machine.capture_render_scene(saved, bytes).empty());
+		assert(!machine.m_logic[1].replay_camera_inputs.empty());
+		const std::array expected_history{
+			machine.m_logic[0].replay_camera_rigs, machine.m_logic[1].replay_camera_rigs,
+			machine.m_logic_prev.replay_camera_rigs, machine.m_list_replay_camera_rigs[0],
+			machine.m_list_replay_camera_rigs[1]};
+		const uint32_t car = machine.read32(0x501320);
+		const auto inputs = machine.m_gameplay.capture_replay_camera_inputs();
+		const auto expected = machine.m_gameplay.replay_camera_rigs();
+		assert(!expected.empty());
+		std::vector<uint8_t> encoded;
+		replay_fields::writer writer(encoded);
+		writer(inputs, expected_history);
+		assert(writer.valid);
+		std::vector<uint8_t> decoded_inputs;
+		std::remove_cv_t<decltype(expected_history)> decoded_history{};
+		replay_fields::reader reader(encoded);
+		reader(decoded_inputs, decoded_history);
+		assert(reader.finished() && decoded_inputs == inputs);
+		for (size_t i = 0; i < expected_history.size(); ++i)
+			same_camera_rigs(expected_history[i], decoded_history[i]);
+		std::vector<uint8_t> fields;
+		assert(machine.encode_replay_fields(fields).empty());
+		auto unsupported_fields = fields;
+		unsupported_fields[0] = 0xff;
+		assert(machine.decode_replay_fields(unsupported_fields) == "unsupported replay scene field version");
+		auto invalid_fields = fields;
+		invalid_fields[12] ^= 1;
+		assert(!machine.decode_replay_fields(invalid_fields).empty());
+		assert(machine.load_render_scene(*saved).empty());
+		invalid_fields.assign(fields.begin(), fields.end() - 1);
+		assert(!machine.decode_replay_fields(invalid_fields).empty());
+		assert(machine.load_render_scene(*saved).empty());
+		assert(machine.decode_replay_fields(fields).empty());
+		std::vector<uint8_t> roundtrip;
+		assert(machine.encode_replay_fields(roundtrip).empty() && roundtrip == fields);
+		assert(machine.load_render_scene(*saved).empty());
+		{
+			const auto nvram = machine.m_ram_a, workram = machine.m_ram_b;
+			const uint32_t polygon = machine.m_poly_ram[0x5ff];
+			const uint16_t texture = machine.m_tgp_ram[0x9ff];
+			const uint16_t character = machine.m_tiles.char_r(0x5ff);
+			machine.m_ram_a[0] ^= 0x5a;
+			machine.m_ram_b[0x1000] ^= 0xa5;
+			machine.m_poly_ram[0x5ff] ^= 0x12345678;
+			machine.m_tgp_ram[0x9ff] ^= 0xabcd;
+			machine.m_tiles.char_w(0x5ff, character ^ 0x34ab, 0xffff);
+			++machine.m_frame;
+			auto changed = saved;
+			assert(machine.capture_render_scene(changed, bytes).empty());
+			std::vector<uint8_t> changed_fields;
+			assert(machine.encode_replay_fields(changed_fields).empty());
+
+			replay_blocks::builder builder;
+			size_t first, second, repeated;
+			assert(machine.encode_replay_scene(*saved, builder, first).empty());
+			assert(machine.encode_replay_scene(*changed, builder, second).empty());
+			const size_t blocks = builder.data().blocks.size();
+			assert(machine.encode_replay_scene(*saved, builder, repeated).empty());
+			assert(builder.data().blocks.size() == blocks &&
+				builder.data().records[first] == builder.data().records[repeated]);
+			std::vector<uint8_t> file;
+			assert(replay_blocks::encode(builder.data(), file).empty());
+			replay_blocks::archive portable;
+			assert(replay_blocks::decode(file, portable).empty());
+			std::shared_ptr<const model1::render_scene> decoded;
+			auto wrong_game = portable;
+			size_t cursor = 32;
+			uint32_t title_table, title_page;
+			assert(replay_blocks::detail::get32(wrong_game.blocks[wrong_game.records[first][0]], cursor, title_table));
+			cursor = 0;
+			assert(replay_blocks::detail::get32(wrong_game.blocks[title_table], cursor, title_page));
+			replay_blocks::builder title_blocks;
+			replay_pages::encoder title_encoder(title_blocks);
+			const std::array<uint8_t, 2> wrong_title{'v', 'f'};
+			uint32_t wrong_title_page;
+			assert(title_encoder.add_page(0, 0, wrong_title, wrong_title_page).empty());
+			wrong_game.blocks[title_page] = title_blocks.data().blocks[wrong_title_page];
+			assert(machine.decode_replay_scene(wrong_game, first, decoded, bytes) == "replay scene game differs");
+			assert(!decoded);
+			for (const size_t index : {second, first, second}) {
+				assert(machine.decode_replay_scene(portable, index, decoded, bytes).empty());
+				assert(machine.load_render_scene(*decoded).empty());
+				auto expected_nvram = nvram, expected_workram = workram;
+				if (index == second) {
+					expected_nvram[0] ^= 0x5a;
+					expected_workram[0x1000] ^= 0xa5;
+				}
+				assert(machine.m_ram_a == expected_nvram && machine.m_ram_b == expected_workram);
+				assert(machine.m_poly_ram[0x5ff] == (polygon ^ (index == second ? 0x12345678 : 0)));
+				assert(machine.m_tgp_ram[0x9ff] == (texture ^ (index == second ? 0xabcd : 0)));
+				assert(machine.m_tiles.char_r(0x5ff) == (character ^ (index == second ? 0x34ab : 0)));
+				assert(machine.encode_replay_fields(roundtrip).empty());
+				assert(roundtrip == (index == second ? changed_fields : fields));
+			}
+			replay_blocks::builder shared_builder;
+			auto exporter = machine.make_shared_scene_encoder(shared_builder);
+			size_t shared_first, shared_second;
+			assert(machine.encode_shared_scene(*saved, *exporter, shared_first).empty());
+			assert(machine.encode_shared_scene(*changed, *exporter, shared_second).empty());
+			auto importer = machine.make_shared_scene_decoder(shared_builder.data());
+			for (const size_t index : {shared_second, shared_first, shared_second}) {
+				assert(machine.decode_shared_scene(*importer, index, decoded, bytes).empty());
+				assert(machine.load_render_scene(*decoded).empty());
+				auto expected_nvram = nvram, expected_workram = workram;
+				if (index == shared_second) {
+					expected_nvram[0] ^= 0x5a;
+					expected_workram[0x1000] ^= 0xa5;
+				}
+				assert(machine.m_ram_a == expected_nvram && machine.m_ram_b == expected_workram);
+				assert(machine.m_poly_ram[0x5ff] == (polygon ^ (index == shared_second ? 0x12345678 : 0)));
+				assert(machine.m_tgp_ram[0x9ff] == (texture ^ (index == shared_second ? 0xabcd : 0)));
+				assert(machine.m_tiles.char_r(0x5ff) == (character ^ (index == shared_second ? 0x34ab : 0)));
+				assert(machine.encode_replay_fields(roundtrip).empty());
+				assert(roundtrip == (index == shared_second ? changed_fields : fields));
+			}
+			importer.reset();
+			assert(machine.load_render_scene(*decoded).empty());
+			replay_blocks::builder resaved;
+			auto reexporter = machine.make_shared_scene_encoder(resaved);
+			size_t resaved_record;
+			assert(machine.encode_shared_scene(*decoded, *reexporter, resaved_record).empty());
+			auto reimporter = machine.make_shared_scene_decoder(resaved.data());
+			std::shared_ptr<const model1::render_scene> resaved_scene;
+			assert(machine.decode_shared_scene(*reimporter, resaved_record, resaved_scene, bytes).empty());
+			assert(machine.load_render_scene(*resaved_scene).empty());
+			assert(machine.encode_replay_fields(roundtrip).empty() && roundtrip == changed_fields);
+
+			size_t offset = 8;
+			uint32_t packet_record, table_index, page_index;
+			const auto &archive = shared_builder.data();
+			assert(replay_blocks::detail::get32(archive.blocks[archive.records[shared_first][0]],
+				offset, packet_record));
+			offset = 32;
+			assert(replay_blocks::detail::get32(archive.blocks[archive.records[packet_record][0]],
+				offset, table_index));
+			offset = 0;
+			assert(replay_blocks::detail::get32(archive.blocks[table_index], offset, page_index));
+			for (bool invalid_base : {false, true}) {
+				auto corrupt = archive;
+				auto &page = corrupt.blocks[page_index];
+				if (invalid_base) {
+					for (size_t i = 0; i < 4; ++i) page[i] = uint8_t(page_index >> (8 * i));
+				} else page.push_back(0);
+				auto bad_importer = machine.make_shared_scene_decoder(corrupt);
+				auto unchanged = decoded;
+				assert(!machine.decode_shared_scene(*bad_importer, shared_first, unchanged, bytes).empty());
+				assert(unchanged == decoded);
+			}
+			assert(machine.load_render_scene(*saved).empty());
+		}
+		for (int b = 0; b < 2; ++b) {
+			same_camera_rigs(live.m_list_replay_camera_rigs[b], machine.m_list_replay_camera_rigs[b]);
+			same_camera_rigs(live.m_logic[b].replay_camera_rigs, machine.m_logic[b].replay_camera_rigs);
+		}
+		same_camera_rigs(live.m_logic_prev.replay_camera_rigs, machine.m_logic_prev.replay_camera_rigs);
+		machine.write32(car + 0x1e, 0);
+		machine.write8(0x501934, (machine.read8(0x501934) + 1) % 3);
+		const auto restored = machine.m_gameplay.replay_camera_rigs_from_inputs(inputs);
+		assert(restored);
+		same_camera_rigs(expected, *restored);
+		auto invalid_inputs = inputs;
+		invalid_inputs.pop_back();
+		assert(!machine.m_gameplay.replay_camera_rigs_from_inputs(invalid_inputs));
+		assert(machine.load_render_scene(*saved).empty());
+		const std::array actual_history{
+			machine.m_logic[0].replay_camera_rigs, machine.m_logic[1].replay_camera_rigs,
+			machine.m_logic_prev.replay_camera_rigs, machine.m_list_replay_camera_rigs[0],
+			machine.m_list_replay_camera_rigs[1]};
+		for (size_t i = 0; i < expected_history.size(); ++i) same_camera_rigs(expected_history[i], actual_history[i]);
+	}
+
 	static void check_broadcast_rigs(model1 &machine)
 	{
 		std::shared_ptr<const model1::render_scene> saved;
@@ -639,10 +950,16 @@ struct model1_video_test
 				[&](const auto &rig) { return rig.owner == owner; }), rigs.end());
 		};
 		remove(machine.m_logic[0].replay_camera_rigs);
+		machine.m_logic[0].replay_camera_inputs.clear();
 		if (older_only) return;
 		remove(machine.m_logic[1].replay_camera_rigs);
+		machine.m_logic[1].replay_camera_inputs.clear();
 		remove(machine.m_logic_prev.replay_camera_rigs);
-		for (auto &rigs : machine.m_list_replay_camera_rigs) remove(rigs);
+		machine.m_logic_prev.replay_camera_inputs.clear();
+		for (int b = 0; b < 2; ++b) {
+			remove(machine.m_list_replay_camera_rigs[b]);
+			machine.m_list_replay_camera_inputs[b].clear();
+		}
 	}
 
 	static void check_player_wheels(model1 &machine)
@@ -842,6 +1159,7 @@ static size_t replay_snapshot_bytes(const model1::simulation_state &s, const gam
 		bytes += v->capacity() * sizeof(uint32_t);
 	for (const auto &v : s.render_camera_follow) bytes += v.capacity();
 	for (const auto &v : s.render_camera_rigs) bytes += v.capacity() * sizeof(game::replay_camera_rig);
+	for (const auto &v : s.render_camera_inputs) bytes += v.capacity();
 	bytes += (g.prop_gates.capacity() + g.gated_props.capacity()) * sizeof(std::pair<uint32_t, bool>);
 	return bytes;
 }
@@ -955,7 +1273,7 @@ static int profile_race_replay(const char *dir, const std::string &mode, int req
 		if (recorder) {
 			input_bytes = recorder->data().frames.capacity() * sizeof(race_replay::replay_frame);
 			for (const auto &f : recorder->data().frames) {
-				input_bytes += f.audio.capacity() * sizeof(int16_t);
+				input_bytes += f.sound_commands.capacity() * sizeof(race_replay::sound_command);
 				if (f.simulation)
 					input_bytes += sizeof(race_replay::replay_simulation_frame) +
 						f.simulation->sound.capacity() * sizeof(race_replay::replay_sound_event) +
@@ -1301,26 +1619,22 @@ static void replay_audio_capture_and_gate()
 	assert(recorder.begin_frame().empty());
 	machine.run_frame();
 	machine.m_audio_out = {1000, 2000, 3000, 4000};
-	machine.m_audio_effects_out = {123, -456, 789, -1011};
 	assert(recorder.end_frame().empty());
 	assert(machine.m_audio_out == std::vector<int16_t>({1000, 2000, 3000, 4000}));
 	assert(recorder.data().frames.size() == 1);
-	assert(recorder.data().frames[0].audio == std::vector<int16_t>({123, -456, 789, -1011}));
+	assert(recorder.data().frames[0].sound_commands.empty() && recorder.data().sound_checkpoints.empty());
 	assert(recorder.begin_frame().empty());
-	assert(machine.m_audio_effects_out.empty());
 	machine.run_frame();
-	machine.m_audio_effects_out = {11, 12, 21, 22, 31, 32};
 	assert(recorder.end_frame().empty());
 	assert(recorder.begin_frame().empty());
 	machine.run_frame();
 	assert(recorder.end_frame().empty());
 	race_replay::race_player player(machine, recorder.share(), race_replay::race_player::mode::scenes);
-	assert(player.audio(0) == std::vector<int16_t>({123, -456, 789, -1011}));
 	std::vector<int16_t> forward, reverse, split, empty;
 	assert(race_replay::append_audio(player, 0, 3, forward).empty());
-	assert(forward == std::vector<int16_t>({123, -456, 789, -1011, 11, 12, 21, 22, 31, 32}));
+	assert(forward.empty());
 	assert(race_replay::append_audio(player, 3, 0, reverse).empty());
-	assert(reverse == std::vector<int16_t>({31, 32, 21, 22, 11, 12, 789, -1011, 123, -456}));
+	assert(reverse.empty());
 	assert(race_replay::append_audio(player, 3, 1, split).empty());
 	assert(race_replay::append_audio(player, 1, 0, split).empty());
 	assert(split == reverse);
@@ -1328,7 +1642,197 @@ static void replay_audio_capture_and_gate()
 	assert(!race_replay::append_audio(player, 4, 0, empty).empty());
 	recorder.stop();
 	assert(machine.m_audio_effects_out.empty());
-	puts("VR replay audio: effects-only capture, stereo sample order, chunk continuity and pause gate passed");
+	puts("VR replay audio: recordings without sound, chunk continuity and pause gate passed");
+}
+
+static void replay_sound_commands_with_roms(const char *dir)
+{
+	model1 live(load_regions(dir, game::vr::ID));
+	live.set_drawing(false);
+	live.enable_sound();
+	live.reset();
+	live.set_effects_recording(true);
+	live.run_cpu = [&](int) {
+		const auto frame = live.frame_number();
+		const auto line = live.scanline();
+		if (frame == 8 || frame == 24 || frame % 3 == 0) {
+			if (line == 0) live.write16(0xc40000, frame == 8 || frame == 24 ? 0xb0 : 0xc0);
+			if (line == 12) live.write16(0xc40000, frame == 8 ? 1 : frame == 24 ? 0x47 : 0x30 + frame % 48);
+		}
+		if (live.read16(0xc40002) & 2) live.read16(0xc40000);
+	};
+	for (int i = 0; i < 50; ++i) {
+		live.run_frame();
+		live.m_audio_out.clear();
+		live.m_audio_effects_out.clear();
+	}
+	race_replay::race_recorder recorder(live, race_replay::race_recording::MAX_BYTES,
+		race_replay::recording_mode::scenes);
+	assert(recorder.start().empty());
+	std::vector<int16_t> expected;
+	bool music_excluded = false;
+	for (int i = 0; i < 133; ++i) {
+		live.set_volumes(i < 70 ? 1 : 0.4f, i < 35 ? 1 : i < 90 ? 0.5f : 0.8f);
+		assert(recorder.begin_frame().empty());
+		live.run_frame();
+		assert(recorder.end_frame().empty());
+		expected.insert(expected.end(), live.m_audio_effects_out.begin(), live.m_audio_effects_out.end());
+		music_excluded |= live.m_audio_out != live.m_audio_effects_out;
+		live.m_audio_out.clear();
+		live.m_audio_effects_out.clear();
+		if (i == 59) {
+			recorder.stop();
+			assert(live.replay_sound_command_observers.empty());
+			assert(recorder.resume().empty());
+		}
+	}
+	recorder.stop();
+	recorder.set_metadata({1700000000, 100, 300, 0, 1, 3});
+	assert(music_excluded && std::any_of(expected.begin(), expected.end(), [](int16_t v) { return v != 0; }));
+	assert(recorder.data().sound_checkpoints.size() == 3);
+	size_t commands = 0;
+	for (const auto &frame : recorder.data().frames) {
+		commands += frame.sound_commands.size();
+		for (const auto &command : frame.sound_commands)
+			assert(command.scanline == 7 || command.scanline == 19);
+	}
+	assert(commands > 50);
+	std::vector<uint8_t> live_before, live_after;
+	assert(live.audio()->save_replay_state(live_before).empty());
+	auto regions = live.copy_regions();
+	regions.replay_presentation = true;
+	model1 viewer(std::move(regions));
+	viewer.set_drawing(false);
+	viewer.run_cpu = [](int) { assert(false && "sound replay must not run the main CPU"); };
+	auto check = [&](std::shared_ptr<const race_replay::race_recording> recording) {
+		race_replay::race_player player(viewer, std::move(recording), race_replay::race_player::mode::scenes);
+		assert(player.start(0).empty());
+		auto finish_seek = [&] {
+			while (player.seeking()) {
+				assert(player.advance(1).empty());
+				if (player.seeking()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		};
+		std::vector<int16_t> forward, reverse, split, backwards;
+		auto error = race_replay::append_audio(player, 0, 133, forward);
+		if (!error.empty()) fprintf(stderr, "Replay sound regeneration: %s\n", error.c_str());
+		assert(error.empty() && forward == expected);
+		for (size_t sample = expected.size(); sample; sample -= 2) {
+			backwards.push_back(expected[sample - 2]);
+			backwards.push_back(expected[sample - 1]);
+		}
+		assert(race_replay::append_audio(player, 133, 0, reverse).empty() && reverse == backwards);
+		assert(race_replay::append_audio(player, 133, 61, split).empty());
+		assert(race_replay::append_audio(player, 61, 0, split).empty() && split == backwards);
+		size_t offset = 0;
+		for (size_t frame = 0; frame < 133; ++frame) {
+			std::vector<int16_t> samples;
+			assert(player.seek(frame).empty());
+			finish_seek();
+			assert(race_replay::append_audio(player, frame, frame, samples).empty() && samples.empty());
+			assert(player.step().empty());
+			finish_seek();
+			assert(player.position() == frame + 1);
+			assert(race_replay::append_audio(player, frame, frame + 1, samples).empty());
+			assert(std::equal(samples.begin(), samples.end(), expected.begin() + offset));
+			offset += samples.size();
+		}
+		assert(offset == expected.size());
+	};
+	check(recorder.share());
+	std::vector<uint8_t> file;
+	assert(race_replay_file::encode(live, recorder.data(), file).empty());
+	std::shared_ptr<race_replay::race_recording> loaded;
+	assert(race_replay_file::decode(viewer, file, loaded).empty());
+	check(loaded);
+	std::shared_ptr<race_replay::race_recording> progressive;
+	assert(race_replay_file::decode_progressive(race_replay_file::make_presentation_machine(live),
+		file, progressive).empty());
+	check(progressive);
+	struct delayed_scenes final : race_replay::scene_source {
+		std::shared_ptr<const race_replay::race_recording> recording;
+		bool ready = false;
+		std::string failure;
+		std::string get(size_t frame, std::shared_ptr<const model1::render_scene> &scene) const override
+		{
+			if (!failure.empty()) return failure;
+			scene = ready ? recording->frames.at(frame).scene : nullptr;
+			return {};
+		}
+		std::string error() const override { return failure; }
+	};
+	{
+		auto delayed = std::make_shared<delayed_scenes>();
+		delayed->recording = loaded;
+		auto partial = std::make_shared<race_replay::race_recording>();
+		partial->initial_scene = loaded->initial_scene;
+		partial->frames.resize(loaded->frames.size());
+		for (size_t i = 0; i < loaded->frames.size(); ++i) {
+			partial->frames[i].number = loaded->frames[i].number;
+			partial->frames[i].ram_hash = loaded->frames[i].ram_hash;
+		}
+		partial->loading_scenes = delayed;
+		race_replay::race_player player(viewer, partial, race_replay::race_player::mode::scenes);
+		assert(player.start(0).empty());
+		assert(player.seek(100).empty() && player.seeking() && player.position() == 0);
+		assert(race_replay::advance_seek(player, viewer, 1).empty() && player.seeking());
+		assert(player.seek(0).empty() && !player.seeking());
+		assert(player.seek(100).empty() && player.seeking());
+		delayed->ready = true;
+		assert(race_replay::advance_seek(player, viewer, 1).empty() && player.position() == 100);
+		assert(player.seek(5).empty() && player.position() == 5);
+		delayed->failure = "late replay corruption";
+		assert(player.loading_error() == delayed->failure);
+		assert(player.seek(10) == delayed->failure);
+	}
+	race_replay_file::recording_data manifest;
+	assert(race_replay_file::detail::decode_manifest(file, manifest).empty());
+	for (size_t ref : {size_t(0), size_t(4), size_t(6)}) {
+		auto corrupt = manifest.blocks;
+		auto &descriptor = corrupt.blocks[corrupt.records[manifest.initial_scene_record][0]];
+		std::fill_n(descriptor.begin() + 8 + ref * 4, 4, 0xff);
+		std::vector<uint8_t> bad_file;
+		assert(replay_blocks::encode(corrupt, bad_file).empty());
+		auto bad_regions = live.copy_regions();
+		bad_regions.replay_presentation = true;
+		model1 bad_viewer(std::move(bad_regions));
+		auto unchanged = loaded;
+		assert(!race_replay_file::decode(bad_viewer, bad_file, unchanged).empty() && unchanged == loaded);
+	}
+	{
+		auto corrupt = manifest.blocks;
+		auto &descriptor = corrupt.blocks[corrupt.records[manifest.frames.back().scene_record][0]];
+		std::fill_n(descriptor.begin() + 8, 4, 0xff);
+		std::vector<uint8_t> bad_file;
+		assert(replay_blocks::encode(corrupt, bad_file).empty());
+		std::shared_ptr<race_replay::race_recording> bad;
+		assert(race_replay_file::decode_progressive(race_replay_file::make_presentation_machine(live),
+			bad_file, bad).empty());
+		std::shared_ptr<const model1::render_scene> scene;
+		std::string error;
+		while ((error = bad->loading_scenes->get(bad->frames.size() - 1, scene)).empty() && !scene)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		assert(!error.empty());
+	}
+	auto valid_state = loaded->sound_checkpoints[0].state;
+	loaded->sound_checkpoints[0].state.resize(1);
+	{
+		race_replay::race_player bad(viewer, loaded, race_replay::race_player::mode::scenes);
+		std::vector<int16_t> samples;
+		assert(!race_replay::append_audio(bad, 0, 1, samples).empty() && samples.empty());
+		loaded->sound_checkpoints[0].state = std::move(valid_state);
+		const auto timing = loaded->frames[0].sound_commands;
+		loaded->frames[0].sound_commands = {{424, 0xb0}};
+		assert(!race_replay::append_audio(bad, 0, 1, samples).empty() && samples.empty());
+		loaded->frames[0].sound_commands = timing;
+		assert(race_replay::append_audio(bad, 0, 1, samples).empty() && !samples.empty());
+		assert(std::equal(samples.begin(), samples.end(), expected.begin()));
+	}
+	assert(live.audio()->save_replay_state(live_after).empty() && live_after == live_before);
+	assert(file.size() < expected.size() * sizeof(int16_t));
+	printf("VR timestamped sound: %zu commands, %zu PCM bytes replaced by %zu archive bytes; "
+		"exact effects, volume changes, seek, reverse, pause, disk and live-board isolation passed\n",
+		commands, expected.size() * sizeof(int16_t), file.size());
 }
 
 static void replay_pad_layout()
@@ -3039,6 +3543,7 @@ static void linked_replay_with_roms(const char *dir, bool native, bool wheels_on
 		pair.run_frame();
 		assert(recorder.end_frame().empty());
 		assert(scenes_only.end_frame().empty());
+		assert(recorder.data().frames.back().sound_commands == scenes_only.data().frames.back().sound_commands);
 		if (i == 0 || i == 45 || i == 89)
 			recorded_standings.push_back(game::vr::replay_standings_tiles(*machines[0]));
 		if (i == 89) {
@@ -3055,8 +3560,10 @@ static void linked_replay_with_roms(const char *dir, bool native, bool wheels_on
 		for (auto &machine : machines) machine->m_audio_out.clear();
 	}
 	scenes_only.stop();
+	assert(machines[0]->replay_sound_command_observers.size() == 1);
 	assert(machines[0]->replay_link_observer && machines[0]->replay_sound_observer);
 	recorder.stop();
+	assert(machines[0]->replay_sound_command_observers.empty());
 	assert(!scenes_only.data().restore && scenes_only.data().checkpoints.empty());
 	for (const auto &recorded : scenes_only.data().frames) assert(!recorded.simulation);
 	const auto &recorded_input = scenes_only.data().frames.front().analog_input;
@@ -3155,6 +3662,7 @@ static void replay_session_checks(model1 &live, replay_support &source, bool sim
 	assert(bool(live.replay_sound_observer) == simulation);
 	assert(!session->update(0, 0).empty());
 	assert(session->start(true, true, 0, false, true).empty());
+	model1_video_test::check_camera_inputs(*session->machine(), live);
 	assert(session->instant() && session->paused());
 	assert(!session->frame_stepping());
 	assert(session->player()->position() == length);
@@ -3324,12 +3832,74 @@ static void race_menu_policy(const char *dir)
 	puts("VR race menu policy: countdown and race phases only");
 }
 
+static void qualifying_replay_with_roms(const char *dir)
+{
+	model1 machine(load_regions(dir, game::vr::ID));
+	machine.set_drawing(false);
+	machine.enable_sound();
+	auto host = make_game_host();
+	bool pc_mode = false;
+	host_context context{.machine = machine, .pc_mode = pc_mode};
+	context.race_replay_enabled = true;
+	host->start(context);
+	machine.reset();
+	rec::context runtime;
+	rec::hints map;
+	assert(map.read("assets/games/vr/vr_map.txt"));
+	runtime.attach(machine.cpu(), "vr");
+	assert(rec::build_native(machine.maincpu_rom(), map));
+	machine.run_cpu = [&](int cycles) { runtime.run(cycles); };
+	auto play = game::make_auto_play(game::vr::ID, "qualifying", 12345, false);
+	assert(play);
+	std::shared_ptr<const race_replay::race_recording> finished;
+	for (int frame = 1; frame <= 26000; ++frame) {
+		assert(input_replay::apply(machine, play->frame(frame, machine)).empty());
+		host->before_frame();
+		host->replay()->begin_race_record_frame();
+		machine.run_frame();
+		machine.m_audio_out.clear();
+		host->after_frame();
+		const auto &error = host->replay()->race_recording_error();
+		if (!error.empty()) {
+			fprintf(stderr, "Qualifying replay failed at frame %d, phase %02x: %s\n",
+				frame, machine.work_ram()[0x1138], error.c_str());
+			assert(error.empty());
+		}
+		if (auto recording = host->replay()->race_recording(true); recording && !finished)
+			finished = std::move(recording);
+		if (finished && game::vr::in_attract_mode(machine)) {
+			assert(finished->metadata && finished->metadata->laps == 5);
+			assert(host->replay()->race_recording(true) == finished);
+			const auto directory = std::filesystem::temp_directory_path() /
+				("m1-vr-qualifying-replay-test-" +
+					std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+			std::filesystem::path saved;
+			assert(race_replay_file::save_file(machine, *finished, directory, saved).empty());
+			std::vector<race_replay_file::catalog_entry> catalog;
+			std::vector<std::string> errors;
+			assert(race_replay_file::list_files(directory, catalog, errors).empty());
+			assert(errors.empty() && catalog.size() == 1 && catalog[0].path == saved &&
+				catalog[0].metadata.race == *finished->metadata);
+			assert(replay_file_store::remove(saved).empty());
+			std::error_code cleanup;
+			assert(std::filesystem::remove(directory, cleanup) && !cleanup);
+			puts("VR qualifying replay: five-lap sound recording, retention and save passed");
+			return;
+		}
+	}
+	assert(false && "qualifying replay did not finish and return to attract");
+}
+
 static void race_restart_with_roms(const char *dir, bool native, bool camera_pictures, bool simulation = true,
-	bool session_only = false)
+	bool session_only = false, bool file_only = false)
 {
 	model1 machine(load_regions(dir, game::vr::ID));
 	rec::context runtime;
 	machine.set_drawing(false);
+	if (file_only) {
+		machine.enable_sound();
+		machine.set_effects_recording(true);
+	}
 	auto host = make_game_host();
 	bool pc_mode = true;
 	host_context context{.machine = machine, .pc_mode = pc_mode};
@@ -3352,6 +3922,7 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 	std::shared_ptr<const race_replay::race_recording> completed_recording;
 	size_t frozen_frames = 0;
 	uint64_t previous_hash = 0;
+	std::map<uint64_t, std::vector<int16_t>> live_audio;
 	for (int frame = 1; frame <= 20000; frame++) {
 		const auto input = play->frame(frame, machine);
 		for (size_t port = 0; port < input.pressed.size(); port++)
@@ -3362,6 +3933,10 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 		host->before_frame();
 		host->replay()->begin_race_record_frame();
 		machine.run_frame();
+		if (file_only) {
+			live_audio.emplace(machine.frame_number() - 1, std::move(machine.m_audio_effects_out));
+			machine.m_audio_out.clear();
+		}
 		host->after_frame();
 		const int phase = machine.work_ram()[0x1138];
 		if (phase == 0x13) saw_transition = true;
@@ -3428,13 +4003,126 @@ static void race_restart_with_roms(const char *dir, bool native, bool camera_pic
 			racing = 0;
 			saw_transition = false;
 		}
-		if (!simulation && racing == 400) {
+		if (!simulation && !file_only && racing == 400) {
 			const auto recording = host->replay()->race_recording(false);
 			assert(recording && recording->frames.size() > frozen_frames);
 			assert(!recording->restore && recording->checkpoints.empty());
 			for (const auto &recorded : recording->frames) assert(!recorded.simulation);
 			assert(!machine.replay_sound_observer && !machine.replay_link_observer);
 			puts("VR host scene-only recording: playback, integrity and resume passed");
+			return;
+		}
+		if (file_only && host->replay()->race_recording(true)) {
+			const auto recording = host->replay()->race_recording(true);
+			assert(recording->frames.size() > 1000);
+			race_replay::race_recording finished;
+			finished.initial_scene = recording->initial_scene;
+			finished.metadata = recording->metadata.value_or(race_replay::race_metadata{1700000000, 100, 300, 0, 1, 3});
+			finished.cheats_used = recording->cheats_used;
+			finished.sound_checkpoints = recording->sound_checkpoints;
+			for (const auto &frame : recording->frames) {
+				race_replay::replay_frame copy;
+				copy.number = frame.number;
+				copy.ram_hash = frame.ram_hash;
+				copy.analog_input = frame.analog_input;
+				copy.sound_commands = frame.sound_commands;
+				copy.music_volume = frame.music_volume;
+				copy.effects_volume = frame.effects_volume;
+				copy.scene = frame.scene;
+				finished.frames.push_back(std::move(copy));
+			}
+			const auto directory = std::filesystem::temp_directory_path() /
+				("m1-vr-full-replay-test-" +
+					std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+			auto snapshot = std::make_shared<race_replay::race_recording>(std::move(finished));
+			race_replay_file::background_save saving;
+			auto incomplete = std::make_shared<race_replay::race_recording>();
+			incomplete->metadata = snapshot->metadata;
+			assert(saving.start(machine, incomplete, directory).empty());
+			std::string result;
+			while (!saving.poll(result)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			assert(result.find("Could not save replay: replay recording is incomplete") == 0);
+			const auto save_started = std::chrono::steady_clock::now();
+			assert(saving.start(machine, snapshot, directory).empty());
+			assert(saving.start(machine, snapshot, directory) == "a replay save is already in progress");
+			machine.run_frame();
+			const auto hash = input_replay::ram_hash(machine);
+			while (!saving.poll(result)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			if (result.rfind("Replay saved: ", 0) != 0) fprintf(stderr, "Full race replay save failed: %s\n", result.c_str());
+			assert(result.rfind("Replay saved: ", 0) == 0 && input_replay::ram_hash(machine) == hash);
+			const auto saved = directory / result.substr(std::string("Replay saved: ").size());
+			assert(std::filesystem::file_size(saved) < recording->scene_bytes);
+			printf("VR replay storage: %zu frames, %zu live scene bytes, %ju file bytes, %.2f seconds saving\n",
+				snapshot->frames.size(), recording->scene_bytes, uintmax_t(std::filesystem::file_size(saved)),
+				std::chrono::duration<double>(std::chrono::steady_clock::now() - save_started).count());
+			std::vector<race_replay_file::catalog_entry> catalog;
+			std::vector<std::string> errors;
+			assert(race_replay_file::list_files(directory, catalog, errors).empty());
+			assert(catalog.size() == 1 && errors.empty() && catalog[0].path == saved);
+			auto regions = machine.copy_regions();
+			regions.replay_presentation = true;
+			model1 viewer(std::move(regions));
+			race_replay_file::background_load loading;
+			race_replay_file::background_load::result load_result;
+			assert(!loading.poll(load_result));
+			assert(loading.start(machine, directory / "missing.m1r").empty());
+			assert(loading.start(machine, saved) == "a replay load is already in progress");
+			while (!loading.poll(load_result)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			assert(!load_result.error.empty() && !load_result.recording);
+			const auto load_started = std::chrono::steady_clock::now();
+			assert(loading.start(machine, saved).empty());
+			for (int i = 0; i < 4; ++i) machine.run_frame();
+			const auto load_hash = input_replay::ram_hash(machine);
+			while (!loading.poll(load_result)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			if (!load_result.error.empty()) fprintf(stderr, "Full race replay load failed: %s\n", load_result.error.c_str());
+			assert(load_result.error.empty() && load_result.recording);
+			printf("VR replay loading: %.2f seconds for %zu frames\n",
+				std::chrono::duration<double>(std::chrono::steady_clock::now() - load_started).count(),
+				load_result.recording->frames.size());
+			auto loaded = std::move(load_result.recording);
+			assert(input_replay::ram_hash(machine) == load_hash);
+			assert(loaded->frames.size() == recording->frames.size());
+			assert(!loaded->sound_checkpoints.empty());
+			for (size_t i = 0; i < loaded->frames.size(); ++i) {
+				const auto &original = recording->frames[i];
+				const auto &restored = loaded->frames[i];
+				assert(restored.number == original.number && restored.ram_hash == original.ram_hash &&
+					restored.analog_input == original.analog_input && restored.sound_commands == original.sound_commands &&
+					restored.music_volume == original.music_volume && restored.effects_volume == original.effects_volume);
+			}
+			{
+				offline_replay_support source;
+				auto session = game::vr::make_replay_session(machine, source);
+				assert(session->start_recording(loaded, false, 1, false, false).empty());
+				session->pause(1);
+				assert(session->step(1, 1).empty());
+				while (session->player()->seeking()) {
+					assert(session->update(1, 0).empty());
+					if (session->player()->seeking()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
+				assert(session->player()->position() == 1);
+				assert(session->set_direction(-1, 2).empty());
+				assert(session->restart(3).empty() && session->player()->position() == 0);
+			}
+			race_replay::race_player player(viewer, loaded, race_replay::race_player::mode::scenes);
+			assert(player.start(0).empty());
+			for (size_t i = 0; i < loaded->frames.size(); ++i) {
+				assert(player.step().empty());
+				while (player.seeking()) {
+					assert(player.advance(1).empty());
+					if (player.seeking()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
+				assert(player.position() == i + 1);
+				std::vector<int16_t> samples;
+				assert(race_replay::append_audio(player, i, i + 1, samples).empty());
+				assert(samples == live_audio.at(loaded->frames[i].number));
+			}
+			for (size_t position : {size_t(1), size_t(33), loaded->frames.size() / 2, size_t(65)})
+				assert(player.seek(position).empty());
+			std::error_code cleanup;
+			std::filesystem::remove_all(directory, cleanup);
+			assert(!cleanup);
+			printf("VR full replay file: saved, listed and played %zu frames\n", recording->frames.size());
 			return;
 		}
 		if (!session_only && !restarts && phase == 0x14 && racing == 30) {
@@ -3986,6 +4674,10 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	solo_race_type();
+	if (argc == 3 && std::string(argv[2]) == "--replay-sound") {
+		replay_sound_commands_with_roms(argv[1]);
+		return 0;
+	}
 	if (argc == 3 && std::string(argv[2]) == "--replay-reset-retention") {
 		model1_video_test::replay_reset_retention(argv[1]);
 		model1_video_test::replay_reset_retention(argv[1], true);
@@ -4022,6 +4714,14 @@ int main(int argc, char **argv)
 	}
 	if (argc == 3 && std::string(argv[2]) == "--replay-session-native") {
 		race_restart_with_roms(argv[1], true, false, false, true);
+		return 0;
+	}
+	if (argc == 3 && std::string(argv[2]) == "--replay-file-native") {
+		race_restart_with_roms(argv[1], true, false, false, false, true);
+		return 0;
+	}
+	if (argc == 3 && std::string(argv[2]) == "--qualifying-replay-native") {
+		qualifying_replay_with_roms(argv[1]);
 		return 0;
 	}
 	if ((argc == 5 || argc == 6) && std::string(argv[2]) == "--profile-replay") {
@@ -4063,14 +4763,17 @@ int main(int argc, char **argv)
 			"       %s regions-directory --linked-replay-native\n"
 			"       %s regions-directory --scene-recording-native\n"
 			"       %s regions-directory --replay-session-native\n"
+			"       %s regions-directory --qualifying-replay-native\n"
 			"       %s regions-directory --race-menu-policy\n"
 			"       %s regions-directory --solo-race-type [--native]\n"
 			"       %s regions-directory --replay-reset-retention\n"
 			"       %s regions-directory --rival-wheels\n"
 			"       %s regions-directory --game-over-rotation [picture-directory]\n"
 			"       %s regions-directory --replay-input-icons [picture-directory]\n"
+			"       %s regions-directory --replay-sound\n"
 			"       %s regions-directory --profile-replay mode frames [scenario]\n",
-			argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+			argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0],
+			argv[0], argv[0], argv[0]);
 		return 1;
 	}
 	for (auto size : {SDL_Point{800, 600}, SDL_Point{801, 601}})

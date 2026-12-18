@@ -2715,6 +2715,68 @@ and picture scheduling. The VR session interprets replay input mappings from
 The session implementation is linked only into
 VR hosts and their tests, including the Android VR host.
 
+The in-memory recording tracks the race-start time and difficulty, the selected
+course, completed lap count, best lap and total race time when a player finishes.
+The game's times use 1/32-second ticks: `501168` holds the finish time and
+`501B80` holds consecutive lap times. Incomplete results are not recorded as a
+finish. The recording also retains any cheats enabled during the race, including
+changes made while instant replay is frozen. The qualifying and Grand Prix result
+tests compare the game fields against actual scripted finishes and lap crossings.
+
+Experimental scene encoding covers presentation and interpolation history, both
+RAM regions, and mutable polygon, texture and character RAM. Its explicit
+little-endian fields and paged memory use a versioned block container that shares
+identical pages and page tables across scenes. Static polygon ROM is not copied.
+The experimental race archive stores a single cabinet view per file, including
+frame numbers, RAM hashes, analog inputs, timestamped sound commands and scene records. It rejects
+unsupported simulation recordings and incompatible or corrupt files. The host
+menus can manually save completed races in the game's `replays` data directory,
+using atomic, collision-safe file helpers. Archives from the earlier experimental
+multi-view format are not supported.
+Disk encoding and loading use an isolated presentation-machine copy, leaving the
+live cabinet untouched. Disk encoding traverses the in-memory scene graph directly: shared RAM chunks,
+page tables and 3D packets are exported once and referenced by each scene.
+Native presentation and 3D packets are converted to portable fields; shared 3D
+packets are converted only once. Disk pages follow scene-section boundaries so
+variable-length sections do not shift unrelated geometry out of alignment. Changed
+pages use compressed XOR differences against shared full-page bases when smaller,
+with periodically refreshed bases and no delta chains. Loading validates the portable
+scene fields and retains their compressed pages directly, sharing their bases across
+scenes instead of converting and recompressing each packet. Playback decodes those
+portable fields on demand; live recordings continue using native scene packets.
+Already-compressed page and RAM blocks are stored directly by the outer archive,
+while other blocks are compressed when useful. Both kinds retain per-block and
+archive checksums. The archive reader also accepts the prior all-compressed block
+format; incompatible earlier scene formats are rejected. Size limits still apply.
+Audio stores the command bytes delivered to the sound board and their exact scanlines,
+plus per-frame music/effects volumes, rather than recorded PCM samples. Portable
+sound-board checkpoints every 60 frames preserve the 68000, incoming UART state, sound chips,
+music-voice routing and resampling history, including sounds already playing when
+recording begins. Pending outgoing replies are omitted because replay audio has no
+main CPU to receive them; this leaves the live sound board unchanged. Playback
+restores these checkpoints on an isolated sound board and regenerates effects-only
+stereo audio without running the main simulation CPU
+or changing the live cabinet's sound. A bounded 60-frame sample cache supports
+seeking and reverse playback; forward playback synthesizes frames only as needed.
+Sound checkpoints are compressed and shared by the block archive. Earlier
+PCM-based replay archives are intentionally unsupported.
+Playback sessions can now start directly from a decoded recording, without
+requiring live replay capture to be enabled. The replay library lists race
+metadata, plays a selected recording in solo Virtua Racing, and offers a
+separate confirmation before deleting a file. Each host save writes one view
+per file; the multi-cabinet menu saves the primary cabinet's recording.
+Reading the replay catalog and decoding a selected recording run in the background,
+with loading status in the menu. The archive, manifest, audio and initial scene are
+validated before playback starts; subsequent scenes are validated in order by a
+background worker. Playback buffers when it reaches an unfinished scene, and a
+later scene error stops playback with a message. Rewinding into already loaded scenes
+remains available, and stopping playback cancels the remaining scene work. Leaving
+the loading page prevents automatic playback; initial load failures are reported even
+if the page is no longer open. The host waits for outstanding initial loads when it exits.
+Replays > Save replay saves the completed race in the background; the menu reports completion or an error. Only one
+save can run at a time, and quitting waits for it to finish. Native in-memory
+packets are never the disk format.
+
 General input replay and Model 1 scene capture, interpolation and renderer settings
 remain shared mechanisms. Production viewing uses scene playback with unconditional
 frame/RAM verification and no simulation CPU calls; verified simulation replay stays
@@ -2726,8 +2788,8 @@ During a solo race and its instant replay P, Start (including Android's touch
 Start), and the menu controls open the same pause menu; Replay enters the
 current recording, and Resume race exits it. P or Start exits completed and
 multiplayer replays. A/Cross pauses replay playback,
-while B/Circle has no dedicated replay action. Completed recordings are opened through the root menu's Watch replay
-action and begin at the first recorded scene. The menu action is available only
+while B/Circle has no dedicated replay action. Completed recordings are opened through
+Replays > Watch last race and begin at the first recorded scene. The action is available only
 when all local players have completed recordings; it keeps other players running
 in multiplayer. Completed recordings survive game-setting restarts and manual resets;
 only an unfinished recording is cleared after boot. The next race countdown replaces
@@ -2744,7 +2806,7 @@ a race these remain top-level entries. During instant replay, the menu offers on
 and Back to replay; Resume race exits replay and restores the live race.
 Settings, Restart race and Quit race remain in the live-game menu,
 not the replay menu. Free camera is available during replay and operates
-on the replay viewer; Live Monitor remains hidden. Replay recording captures
+on the replay viewer; Live Monitor remains hidden. Replay sound commands regenerate
 an effects-only stereo mix separately from live audio. Virtua Racing shares both
 MultiPCMs between music and effects: its ROM command descriptors identify track
 ownership, including voices reused for effects. Music voices are excluded before
@@ -2755,7 +2817,7 @@ interprets the recorded analog channels for the shared replay HUD; those input
 indicators are hidden when following a car whose inputs were not recorded.
 Recorded replay sound plays
 in either direction at every speed, with SDL adjusting its speed and pitch
-from 0.25x to 4x. Rewind reverses recorded stereo sample frames while preserving
+from 0.25x to 4x. Rewind reverses regenerated stereo sample frames while preserving
 the left and right channels; changing direction clears queued audio. Paused
 playback remains muted.
 Completed and multiplayer replay menus offer Back to replay, Exit replay and Quit.
@@ -2781,7 +2843,8 @@ simulation for each seek. Scenes retain display lists, dynamic geometry, materia
 lights, tiles and interpolation history. Unchanged 4 KiB memory pages and compressed
 archive chunks of up to 16 KiB are shared across the recording. Each frame references its
 own retained data, without a chain of deltas. Normal recording retains frame
-numbers and RAM hashes, but not simulation inputs, external events or checkpoints.
+numbers, RAM hashes, sound commands and sound-board checkpoints, but not simulation
+inputs, link events or simulation checkpoints.
 Scene viewing checks captured frame/RAM integrity; it does not re-execute the
 simulation. Tests and diagnostics can set `host_context::race_replay_verify_simulation`
 to retain the additional data and bounded checkpoints needed for verified
@@ -2835,14 +2898,21 @@ allocator effects. Mean recording work was 2.803 versus 2.822 ms/frame in these
 individual runs, so this measurement does not establish a speed improvement.
 The frame-allocation figure includes the frame vector even in scene-only mode.
 
-Spectator camera rigs occur in both presentation-list metadata and logical 3D
-history. Giving each rig vector its own compression section aligns its chunks
+Spectator camera rigs originally occurred in both presentation-list metadata and
+logical 3D history. Giving each rig vector its own compression section aligned its chunks
 with the existing logical-history camera section, allowing the same exact bytes
 to share storage. The serialized data and independent scene loading are unchanged.
 In sequential 3,000-frame qualifying runs, scene-only retention fell from
 121.445 to 95.100 MiB (21.7%); the RAM digest remained `4eabfa4dd520a987`,
 and 129 direct seeks and all 3,000 reverse loads used zero simulation CPU calls.
 Recording times in individual runs varied, so they do not establish a speed change.
+
+VR scene capture now retains the camera inputs at each display-list write instead
+of serializing those computed rigs. Playback reconstructs each list's rigs from
+those inputs and the installed ROMs, including older lists used for interpolation.
+This keeps list-time car state, trackside cuts and sky inputs distinct from the
+later frame's RAM. The scene still retains mutable graphics data and display
+lists; car types and positions alone cannot reproduce those rendering commands.
 
 ### Baseline capture costs and memory limit
 

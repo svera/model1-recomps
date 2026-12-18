@@ -69,6 +69,7 @@ void model1::reset()
 		m_list_has_camera[buffer] = false;
 		m_list_visibility[buffer].clear();
 		m_list_replay_camera_rigs[buffer].clear();
+		m_list_replay_camera_inputs[buffer].clear();
 		m_list_visibility_frame[buffer] = ~0ull;
 	}
 	m_still_carried = -1;
@@ -121,6 +122,7 @@ bool model1::save_simulation_state(simulation_state &saved, bool include_link) c
 		saved.render_camera_follow[buffer] = m_list_camera_follow[buffer];
 		saved.render_camera_targets[buffer] = m_list_replay_camera_target[buffer];
 		saved.render_camera_rigs[buffer] = m_list_replay_camera_rigs[buffer];
+		saved.render_camera_inputs[buffer] = m_list_replay_camera_inputs[buffer];
 	}
 	saved.palette = m_paletteram16_ram;
 	saved.colour_xlat = m_color_xlat_ram;
@@ -285,6 +287,7 @@ bool model1::load_simulation_state(const simulation_state &saved, bool include_l
 		m_list_rear_target[buffer].reset();
 		m_list_replay_camera_target[buffer] = saved.render_camera_targets[buffer];
 		m_list_replay_camera_rigs[buffer] = saved.render_camera_rigs[buffer];
+		m_list_replay_camera_inputs[buffer] = saved.render_camera_inputs[buffer];
 		m_list_has_camera[buffer] = false;
 		m_list_visibility[buffer].clear();
 		m_list_visibility_frame[buffer] = ~0ull;
@@ -396,7 +399,7 @@ void model1::run_scanline()
 	if (sample) sample->io += end_io - begin_io;
 #endif
 	if (m_audio)
-		m_audio->run(CYCLES_PER_LINE * 1e6 / CPU_CLOCK, m_audio_out,
+		m_audio->run(SCANLINE_USEC, m_audio_out,
 			m_effects_recording ? &m_audio_effects_out : nullptr);
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
 	if (sample && m_audio) sample->audio += sample->now() - end_io;
@@ -495,7 +498,11 @@ uint8_t model1::uart_read()
 void model1::uart_tick(int cycles)
 {
 	if (m_uart_shift >= 0 && (m_uart_shift_left -= cycles) <= 0) {
-		if (m_audio) m_audio->rx_byte(uint8_t(m_uart_shift));
+		if (m_audio) {
+			m_audio->rx_byte(uint8_t(m_uart_shift));
+			for (const auto &[owner, observe] : replay_sound_command_observers)
+				observe(m_frame, m_scanline, uint8_t(m_uart_shift));
+		}
 		m_uart_shift = -1;
 		if (m_uart_txbuf >= 0) {
 			m_uart_shift = m_uart_txbuf;
@@ -518,14 +525,20 @@ void model1::uart_tick(int cycles)
 	}
 }
 
-void model1::enable_sound()
+std::unique_ptr<m1audio> model1::make_sound_board()
 {
 	const auto route = game::get_definition(m_regions.title).replay_audio;
-	m_audio = std::make_unique<m1audio>(m_regions.sndcpu, m_regions.pcm1, m_regions.pcm2,
+	auto board = std::make_unique<m1audio>(m_regions.sndcpu, m_regions.pcm1, m_regions.pcm2,
 		route ? route(m_regions.sndcpu) : nullptr);
 	if (!m_regions.mpegcpu.empty() && !m_regions.mpeg.empty())
-		m_audio->attach_dsb(m_regions.mpegcpu, m_regions.mpeg);
-	m_audio->reset();
+		board->attach_dsb(m_regions.mpegcpu, m_regions.mpeg);
+	board->reset();
+	return board;
+}
+
+void model1::enable_sound()
+{
+	m_audio = make_sound_board();
 }
 
 void model1::set_volumes(float music, float effects)

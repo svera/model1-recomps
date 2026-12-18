@@ -39,6 +39,11 @@ struct gameplay_state : game::gameplay_state
 
 gameplay_callbacks create_gameplay(model1 &machine);
 bool single_player_cheats_available(model1 &machine);
+struct completed_race_result {
+	uint8_t course, laps;
+	uint32_t best_lap_ticks, total_ticks;
+};
+std::optional<completed_race_result> completed_race_result_for(model1 &machine);
 object_effects video_effects(model1 &machine, uint32_t owner, uint32_t polygon, const float *data);
 bool water_surface(uint32_t object, uint16_t pen, const std::array<float, 3> &normal);
 bool car_paint(uint16_t pen, uint16_t body_paint, bool rival_body = false);

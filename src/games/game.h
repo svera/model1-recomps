@@ -224,6 +224,8 @@ struct gameplay_callbacks
 	std::function<bool(uint32_t)> replay_camera_target;
 	std::function<bool(uint32_t, uint32_t)> replay_camera_anchor_model;
 	std::function<std::vector<replay_camera_rig>()> replay_camera_rigs;
+	std::function<std::vector<uint8_t>()> capture_replay_camera_inputs;
+	std::function<std::optional<std::vector<replay_camera_rig>>(const std::vector<uint8_t> &)> replay_camera_rigs_from_inputs;
 	std::function<std::optional<replay_sky_inputs>()> replay_sky;
 	// Whether the recorded game HUD describes the current replay camera.
 	std::function<bool()> replay_recorded_hud;

@@ -7,6 +7,8 @@
 #include "audio_effects_router.h"
 #include <deque>
 #include <vector>
+#include <span>
+#include <string>
 
 class m1audio
 {
@@ -17,6 +19,13 @@ public:
 		std::unique_ptr<audio_effects_router> effects_router = {});
 	~m1audio();
 	void reset();
+	static constexpr size_t MAX_STATE_BYTES = 256 * 1024;
+	// Isolated audio playback can omit replies destined for the main CPU.
+	std::string save_replay_state(std::vector<uint8_t> &out, bool include_tx_queue = true);
+	// Restore only into an isolated board; discard it after any error.
+	std::string load_replay_state(std::span<const uint8_t> bytes);
+	float music_volume() const { return m_music; }
+	float effects_volume() const { return m_effects; }
 
 	// Runs the board for `usec` microseconds, appending stereo samples at OUT_RATE to `out`.
 	// Optional effects output excludes music without changing the live mix.
@@ -100,6 +109,7 @@ private:
 	int m_skipped = 0;                     // cycles skipped in this slice
 	uint64_t m_skipped_total = 0;
 	void find_idle_loops();
+	template<typename Archive> void replay_state(Archive &ar, bool include_tx_queue);
 	void watch_loops();
 	bool slot_empty(uint32_t address, int bit) const
 	{

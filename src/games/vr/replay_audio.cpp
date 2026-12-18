@@ -52,6 +52,14 @@ public:
 	}
 	uint32_t pcm_mask(unsigned chip) const override { return ~music_voices[chip]; }
 	bool include_fm() const override { return true; }
+	std::vector<uint32_t> save_state() const override { return {music_voices[0], music_voices[1]}; }
+	bool load_state(std::span<const uint32_t> state) override
+	{
+		if (state.size() != 2 || (state[0] | state[1]) >> 28) return false;
+		music_voices[0] = state[0];
+		music_voices[1] = state[1];
+		return true;
+	}
 
 private:
 	std::unordered_map<uint32_t, bool> sequences;

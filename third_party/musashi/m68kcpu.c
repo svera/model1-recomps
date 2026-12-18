@@ -667,6 +667,13 @@ unsigned int m68k_get_reg(void* context, m68k_register_t regnum)
 		case M68K_REG_PREF_DATA:	return cpu->pref_data;
 		case M68K_REG_PPC:	return MASK_OUT_ABOVE_32(cpu->ppc);
 		case M68K_REG_IR:	return cpu->ir;
+		case M68K_REG_STOPPED: return cpu->stopped;
+		case M68K_REG_INT_LEVEL: return cpu->int_level;
+		case M68K_REG_INSTR_MODE: return cpu->instr_mode;
+		case M68K_REG_RUN_MODE: return cpu->run_mode;
+		case M68K_REG_RESET_CYCLES: return cpu->reset_cycles;
+		case M68K_REG_VIRQ_STATE: return cpu->virq_state;
+		case M68K_REG_NMI_PENDING: return cpu->nmi_pending;
 		case M68K_REG_CPU_TYPE:
 			switch(cpu->cpu_type)
 			{
@@ -727,6 +734,15 @@ void m68k_set_reg(m68k_register_t regnum, unsigned int value)
 		case M68K_REG_CAAR:	REG_CAAR = MASK_OUT_ABOVE_32(value); return;
 		case M68K_REG_PPC:	REG_PPC = MASK_OUT_ABOVE_32(value); return;
 		case M68K_REG_IR:	REG_IR = MASK_OUT_ABOVE_16(value); return;
+		case M68K_REG_PREF_ADDR: CPU_PREF_ADDR = value; return;
+		case M68K_REG_PREF_DATA: CPU_PREF_DATA = value; return;
+		case M68K_REG_STOPPED: CPU_STOPPED = value; return;
+		case M68K_REG_INT_LEVEL: CPU_INT_LEVEL = value; return;
+		case M68K_REG_INSTR_MODE: CPU_INSTR_MODE = value; return;
+		case M68K_REG_RUN_MODE: CPU_RUN_MODE = value; return;
+		case M68K_REG_RESET_CYCLES: RESET_CYCLES = value; return;
+		case M68K_REG_VIRQ_STATE: m68ki_cpu.virq_state = value; return;
+		case M68K_REG_NMI_PENDING: m68ki_cpu.nmi_pending = value; return;
 		case M68K_REG_CPU_TYPE: m68k_set_cpu_type(value); return;
 		default:			return;
 	}

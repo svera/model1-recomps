@@ -62,6 +62,10 @@ public:
 	bool replay_inputs_enabled() const { return m_replay_inputs_enabled; }
 
 	bool is_open() const { return m_open; }
+	bool page_visible(const std::string &name) const
+	{
+		return m_open && !m_capture && !m_stack.empty() && m_stack.back().name == name;
+	}
 	bool capturing() const { return bool(m_capture); }   // (a key or a seed being typed: every key its)
 	void open(menu_page root, bool paused = true); // opens at this page
 	void close();

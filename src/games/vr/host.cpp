@@ -12,6 +12,7 @@
 #include <optional>
 #include <charconv>
 #include <cstdlib>
+#include <ctime>
 #include <new>
 
 namespace game::vr {
@@ -359,6 +360,7 @@ public:
 							fprintf(stderr, "VR: rival pass-through is unavailable\n");
 							std::abort();
 						}
+						observe_recording_cheats();
 					} });
 				page.items.push_back({ "Extend time limit",
 					"Adds 30 seconds at the start of a race and at each checkpoint while enabled. "
@@ -374,6 +376,7 @@ public:
 							fprintf(stderr, "VR: time extension is unavailable\n");
 							std::abort();
 						}
+						observe_recording_cheats();
 					} });
 				page.items.push_back(ctx->back_item());
 				ctx->push_page(std::move(page));
@@ -657,6 +660,9 @@ private:
 		recording_complete = false;
 		recording_failed = false;
 		recording_frozen = false;
+		recording_cheats = 0;
+		recording_started.reset();
+		recording_difficulty = -1;
 		recording_error.clear();
 		recording_phase = 0xff;
 	}
@@ -668,6 +674,14 @@ private:
 		recording_failed = true;
 		recording_error = std::move(error);
 		fprintf(stderr, "VR replay: %s\n", recording_error.c_str());
+	}
+
+	void observe_recording_cheats()
+	{
+		if (!ctx || !ctx->race_replay_enabled || recording_complete || recording_failed ||
+			(!recorder && recording_phase != 0x12)) return;
+		recording_cheats |= ctx->machine.cheats();
+		if (recorder) recorder->observe_cheats(recording_cheats);
 	}
 
 	std::function<bool(model1 &)> capture_replay_checkpoint()
@@ -695,7 +709,15 @@ private:
 		if (race_start && (!recorder || recording_complete || recording_failed || recording_frozen)) {
 			clear_recording();
 			recording_phase = phase;
+			const std::time_t now = std::time(nullptr);
+			if (now == std::time_t(-1))
+				fprintf(stderr, "VR replay: could not read the race start time\n");
+			else recording_started = int64_t(now);
+			recording_difficulty = machine_setting_value(ctx->machine, machine_setting::difficulty);
+			if (recording_difficulty < 0)
+				fprintf(stderr, "VR replay: race difficulty is unavailable\n");
 		}
+		observe_recording_cheats();
 		if (phase == 0x12 && !recorder && !recording_failed) {
 			// Phase 12 begins before the first race display list has been submitted.
 			if (!ctx->machine.replay_scene_ready()) return;
@@ -713,6 +735,7 @@ private:
 					ctx->race_replay_verify_simulation ? race_replay::recording_mode::scenes_and_simulation :
 						race_replay::recording_mode::scenes);
 				recording_error = recorder->start();
+				if (recording_error.empty()) recorder->observe_cheats(recording_cheats);
 				if (recording_error.empty() && restore) recorder->set_restore(std::move(restore));
 			} catch (const std::bad_alloc &) {
 				fail_recording("Could not allocate the race replay recording.");
@@ -738,6 +761,10 @@ private:
 				clear_recording();
 			return;
 		}
+		if (!recorder->data().metadata && recording_started && recording_difficulty >= 0)
+			if (const auto result = completed_race_result_for(ctx->machine))
+				recorder->set_metadata({*recording_started, result->best_lap_ticks, result->total_ticks,
+					result->course, uint8_t(recording_difficulty), result->laps});
 		if (ctx->machine.recorded_scene_has_model(0x100ede)) {
 			recording_error = recorder->stop_before_frame();
 			if (!recording_error.empty()) {
@@ -880,6 +907,9 @@ private:
 	std::unique_ptr<race_replay::race_recorder> recorder;
 	bool recording_complete = false, recording_failed = false, recording_frozen = false;
 	uint8_t recording_phase = 0xff;
+	uint32_t recording_cheats = 0;
+	std::optional<int64_t> recording_started;
+	int recording_difficulty = -1;
 	std::string recording_error;
 };
 

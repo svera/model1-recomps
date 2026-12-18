@@ -164,6 +164,19 @@ struct replay_sound_event
 	uint8_t value = 0;
 };
 
+struct sound_command
+{
+	uint16_t scanline = 0;
+	uint8_t value = 0;
+	bool operator==(const sound_command &) const = default;
+};
+
+struct sound_checkpoint
+{
+	size_t position = 0;
+	std::vector<uint8_t> state;
+};
+
 struct replay_simulation_frame
 {
 	game::script_inputs input;
@@ -178,11 +191,30 @@ struct replay_frame
 	uint64_t ram_hash = 0;
 	std::array<int16_t, 8> analog_input{ -1, -1, -1, -1, -1, -1, -1, -1 };
 	std::shared_ptr<const model1::render_scene> scene;
-	std::vector<int16_t> audio;
+	std::vector<sound_command> sound_commands;
+	float music_volume = 1, effects_volume = 1;
 	std::unique_ptr<replay_simulation_frame> simulation;
 };
 
 enum class recording_mode { simulation, scenes, scenes_and_simulation };
+
+struct race_metadata
+{
+	int64_t started_unix_seconds;
+	// Virtua Racing's race clock is measured in 1/32-second ticks.
+	uint32_t best_lap_ticks, total_ticks;
+	uint8_t course, difficulty, laps;
+	bool operator==(const race_metadata &) const = default;
+};
+
+class scene_source
+{
+public:
+	virtual ~scene_source() = default;
+	// A null scene without an error means the frame is still loading.
+	virtual std::string get(size_t frame, std::shared_ptr<const model1::render_scene> &scene) const = 0;
+	virtual std::string error() const = 0;
+};
 
 class race_recording
 {
@@ -191,14 +223,19 @@ public:
 		size_t position;
 		std::function<bool(model1 &)> restore;
 	};
-	// Recording payload only; checkpoints and allocator overhead are separate.
+	// Recording payload, including sound checkpoints; simulation checkpoints and allocator overhead are separate.
 	static constexpr size_t MAX_BYTES = 128 * 1024 * 1024;
 	static constexpr size_t CHECKPOINT_INTERVAL = 300;
 	static constexpr size_t MAX_CHECKPOINTS = 8;
 	static constexpr size_t MAX_SCENE_BYTES = 512 * 1024 * 1024;
+	static constexpr size_t SOUND_CHECKPOINT_INTERVAL = 60;
 	size_t scene_bytes = 0;
+	uint32_t cheats_used = 0;
+	std::optional<race_metadata> metadata;
 	std::shared_ptr<const model1::render_scene> initial_scene;
 	std::vector<replay_frame> frames;
+	std::shared_ptr<scene_source> loading_scenes;
+	std::vector<sound_checkpoint> sound_checkpoints;
 	std::vector<checkpoint> checkpoints;
 	std::function<bool(model1 &)> restore;
 
@@ -232,7 +269,8 @@ public:
 
 	std::string start()
 	{
-		if (m_active || (m_simulation && (m_machine.replay_link_observer || m_machine.replay_link_override ||
+		if (m_active || m_machine.replay_sound_command_observers.contains(this) ||
+			(m_simulation && (m_machine.replay_link_observer || m_machine.replay_link_override ||
 			m_machine.replay_sound_observer || m_machine.replay_sound_reply)))
 			return "replay recording hooks are already in use";
 		m_data.reset();
@@ -240,6 +278,7 @@ public:
 		m_error.clear();
 		try {
 			m_data = std::make_shared<race_recording>();
+			m_sound_enabled = bool(m_machine.audio());
 			if (m_scenes) {
 				size_t allocated = 0;
 				if (auto error = m_machine.capture_render_scene(m_data->initial_scene, allocated); !error.empty())
@@ -255,7 +294,8 @@ public:
 	std::string resume()
 	{
 		if (!m_data) return "replay recording has no data to resume";
-		if (m_active || (m_simulation && (m_machine.replay_link_observer || m_machine.replay_link_override ||
+		if (m_active || m_machine.replay_sound_command_observers.contains(this) ||
+			(m_simulation && (m_machine.replay_link_observer || m_machine.replay_link_override ||
 			m_machine.replay_sound_observer || m_machine.replay_sound_reply)))
 			return "replay recording hooks are already in use";
 		m_error.clear();
@@ -266,11 +306,24 @@ public:
 	std::string begin_frame()
 	{
 		if (!m_active || m_in_frame || m_machine.scanline()) return "invalid replay frame boundary";
-		m_machine.m_audio_effects_out.clear();
+		if (!m_error.empty()) return m_error;
+		if (bool(m_machine.audio()) != m_sound_enabled) return m_error = "replay sound board changed during recording";
+		if (m_machine.audio() && m_data->frames.size() % race_recording::SOUND_CHECKPOINT_INTERVAL == 0) {
+			sound_checkpoint point{m_data->frames.size(), {}};
+			// Replay audio has no main CPU to receive sound-board replies.
+			if (auto error = m_machine.audio()->save_replay_state(point.state, false); !error.empty()) return m_error = error;
+			if (!grow(m_data->sound_checkpoints) || !can_allocate(point.state.capacity())) return m_error;
+			m_bytes += point.state.capacity();
+			m_data->sound_checkpoints.push_back(std::move(point));
+		}
 		if (!grow(m_data->frames)) return m_error;
 		m_data->frames.emplace_back();
 		auto &frame = m_data->frames.back();
 		frame.number = m_machine.frame_number();
+		if (m_machine.audio()) {
+			frame.music_volume = m_machine.audio()->music_volume();
+			frame.effects_volume = m_machine.audio()->effects_volume();
+		}
 		for (size_t channel = 0; channel < frame.analog_input.size(); channel++)
 			frame.analog_input[channel] = m_machine.has_analog_input(int(channel))
 				? m_machine.m_analog_inputs[channel] : -1;
@@ -295,24 +348,11 @@ public:
 			m_machine.frame_number() != m_data->frames.back().number + 1)
 			return "invalid replay frame completion";
 		m_in_frame = false;
+		if (bool(m_machine.audio()) != m_sound_enabled) m_error = "replay sound board changed during recording";
 		if (m_error.empty() && m_simulation &&
 			bool(m_machine.link()) != bool(m_data->frames.back().simulation->link))
 			m_error = "replay link event was not captured";
 		if (m_error.empty()) m_data->frames.back().ram_hash = input_replay::ram_hash(m_machine);
-		if (m_error.empty() && !m_machine.m_audio_effects_out.empty()) {
-			const size_t samples = m_machine.m_audio_effects_out.size();
-			if (samples > SIZE_MAX / sizeof(int16_t)) return m_error = "replay recording memory limit reached";
-			if (!can_allocate(samples * sizeof(int16_t))) return m_error;
-			try {
-				auto &audio = m_data->frames.back().audio;
-				audio = m_machine.m_audio_effects_out;
-				const size_t allocated = audio.capacity() * sizeof(int16_t);
-				if (allocated > m_max_bytes - m_bytes) return m_error = "replay recording memory limit reached";
-				m_bytes += allocated;
-			} catch (const std::bad_alloc &) {
-				return m_error = "replay recording allocation failed";
-			}
-		}
 		if (m_error.empty() && m_scenes) {
 			try {
 				auto scene = m_data->frames.size() > 1 ? m_data->frames[m_data->frames.size() - 2].scene
@@ -345,7 +385,12 @@ public:
 				simulation->sound.capacity() * sizeof(replay_sound_event) +
 				(simulation->link ? sizeof(m1comm::state) : 0);
 		}
+		m_bytes -= m_data->frames.back().sound_commands.capacity() * sizeof(sound_command);
 		m_data->frames.pop_back();
+		if (!m_data->sound_checkpoints.empty() && m_data->sound_checkpoints.back().position == m_data->frames.size()) {
+			m_bytes -= m_data->sound_checkpoints.back().state.capacity();
+			m_data->sound_checkpoints.pop_back();
+		}
 		stop();
 		return {};
 	}
@@ -353,18 +398,20 @@ public:
 	void stop()
 	{
 		if (!m_active) return;
+		m_machine.replay_sound_command_observers.erase(this);
 		if (m_simulation) {
 			m_machine.replay_link_observer = {};
 			m_machine.replay_sound_observer = {};
 		}
 		if (m_scenes) m_machine.set_scene_recording(false);
-		m_machine.set_effects_recording(false);
 		m_active = false;
 		m_in_frame = false;
 	}
 
 	const race_recording &data() const { return *m_data; }
 	std::shared_ptr<const race_recording> share() const { return m_data; }
+	void observe_cheats(uint32_t cheats) { m_data->cheats_used |= cheats; }
+	void set_metadata(race_metadata metadata) { m_data->metadata = metadata; }
 	void set_restore(std::function<bool(model1 &)> restore) { m_data->restore = std::move(restore); }
 	bool checkpoint_due() const
 	{
@@ -382,7 +429,16 @@ private:
 	{
 		try {
 			m_active = true;
-			m_machine.set_effects_recording(true);
+			m_machine.replay_sound_command_observers.emplace(this, [this](uint64_t number, int line, uint8_t value) {
+				if (!current(number)) return;
+				auto &commands = m_data->frames.back().sound_commands;
+				if (line < 0 || line >= model1::FRAME_LINES || commands.size() >= model1::FRAME_LINES ||
+					(!commands.empty() && line < commands.back().scanline)) {
+					m_error = "invalid replay sound command timing";
+					return;
+				}
+				if (grow(commands)) commands.push_back({uint16_t(line), value});
+			});
 			if (m_scenes) m_machine.set_scene_recording(true);
 			if (!m_simulation) return {};
 			m_machine.replay_link_observer = [this](uint64_t number, const m1comm &link) {
@@ -458,7 +514,7 @@ private:
 	const bool m_scenes;
 	const bool m_simulation;
 	size_t m_bytes = 0;
-	bool m_active = false, m_in_frame = false;
+	bool m_active = false, m_in_frame = false, m_sound_enabled = false;
 	std::string m_error;
 };
 
@@ -550,6 +606,7 @@ public:
 	std::string advance(size_t budget)
 	{
 		if (!m_started) return "replay has not started";
+		if (m_mode == mode::scenes) return seeking() ? show_scene(m_target) : std::string();
 		while (m_position < m_target && budget--) {
 			if (const auto error = replay_race_frame(m_machine, m_recording->frames[m_position]); !error.empty()) {
 				m_started = false;
@@ -579,10 +636,37 @@ public:
 	size_t position() const { return m_position; }
 	size_t target() const { return m_target; }
 	size_t length() const { return m_recording ? m_recording->frames.size() : 0; }
-	const std::vector<int16_t> &audio(size_t frame) const
+	std::string loading_error() const
 	{
-		static const std::vector<int16_t> empty;
-		return m_recording && frame < m_recording->frames.size() ? m_recording->frames[frame].audio : empty;
+		return m_recording && m_recording->loading_scenes ? m_recording->loading_scenes->error() : std::string();
+	}
+	std::string render_audio(size_t from, size_t to, std::vector<int16_t> &output) const
+	{
+		if (!m_recording || from > length() || to > length()) return "Replay audio position exceeds the recording";
+		if (m_recording->sound_checkpoints.empty()) return {};
+		const bool reverse = to < from;
+		try {
+			for (size_t cursor = from; cursor != to; reverse ? --cursor : ++cursor) {
+				const size_t frame = reverse ? cursor - 1 : cursor;
+				if (auto error = prepare_audio(frame); !error.empty()) {
+					m_sound.reset();
+					m_audio_cache.clear();
+					return error;
+				}
+				const auto &samples = m_audio_cache[frame - m_audio_cache_begin];
+				if (reverse) {
+					for (size_t sample = samples.size(); sample > 0; sample -= 2) {
+						output.push_back(samples[sample - 2]);
+						output.push_back(samples[sample - 1]);
+					}
+				} else output.insert(output.end(), samples.begin(), samples.end());
+			}
+			return {};
+		} catch (const std::exception &error) {
+			m_sound.reset();
+			m_audio_cache.clear();
+			return std::string("Could not regenerate replay audio: ") + error.what();
+		}
 	}
 	const std::array<int16_t, 8> *analog_input_at(double position) const
 	{
@@ -593,9 +677,58 @@ public:
 	}
 
 private:
+	std::string prepare_audio(size_t frame) const
+	{
+		constexpr size_t interval = race_recording::SOUND_CHECKPOINT_INTERVAL;
+		const size_t begin = frame / interval * interval;
+		if (m_audio_cache.empty() || m_audio_cache_begin != begin) {
+			m_audio_cache.clear();
+			const size_t checkpoint = begin / interval;
+			if (checkpoint >= m_recording->sound_checkpoints.size() ||
+				m_recording->sound_checkpoints[checkpoint].position != begin)
+				return "Replay sound checkpoint is unavailable";
+			if (!m_sound) m_sound = m_machine.make_sound_board();
+			if (auto error = m_sound->load_replay_state(m_recording->sound_checkpoints[checkpoint].state); !error.empty())
+				return error;
+			m_audio_cache_begin = begin;
+			m_audio_cache.reserve(interval);
+		}
+		std::vector<int16_t> discarded;
+		for (size_t i = m_audio_cache.size(); i <= frame - begin; ++i) {
+			const auto &recorded = m_recording->frames[begin + i];
+			if (!std::isfinite(recorded.music_volume) || recorded.music_volume < 0 || recorded.music_volume > 1 ||
+				!std::isfinite(recorded.effects_volume) || recorded.effects_volume < 0 || recorded.effects_volume > 1 ||
+				recorded.sound_commands.size() > model1::FRAME_LINES)
+				return "Invalid replay sound frame";
+			m_sound->set_volumes(recorded.music_volume, recorded.effects_volume);
+			std::vector<int16_t> samples;
+			size_t command = 0;
+			for (int line = 0; line < model1::FRAME_LINES; ++line) {
+				while (command < recorded.sound_commands.size() && recorded.sound_commands[command].scanline == line)
+					m_sound->rx_byte(recorded.sound_commands[command++].value);
+				discarded.clear();
+				m_sound->run(model1::SCANLINE_USEC, discarded, &samples);
+				while (m_sound->tx_pending()) m_sound->tx_byte();
+			}
+			if (command != recorded.sound_commands.size()) return "Invalid replay sound command timing";
+			m_audio_cache.push_back(std::move(samples));
+		}
+		return {};
+	}
+
 	std::string show_scene(size_t position)
 	{
-		const auto &scene = position ? m_recording->frames[position - 1].scene : m_recording->initial_scene;
+		auto scene = position ? m_recording->frames[position - 1].scene : m_recording->initial_scene;
+		if (position && m_recording->loading_scenes) {
+			if (auto error = m_recording->loading_scenes->get(position - 1, scene); !error.empty()) {
+				m_started = false;
+				return error;
+			}
+			if (!scene) {
+				m_target = position;
+				return {};
+			}
+		}
 		if (!scene) {
 			m_started = false;
 			return "replay scene is unavailable";
@@ -656,24 +789,14 @@ private:
 	mode m_mode;
 	size_t m_position = 0, m_target = 0;
 	bool m_started = false;
+	mutable std::unique_ptr<m1audio> m_sound;
+	mutable size_t m_audio_cache_begin = 0;
+	mutable std::vector<std::vector<int16_t>> m_audio_cache;
 };
 
 inline std::string append_audio(const race_player &player, size_t from, size_t to, std::vector<int16_t> &output)
 {
-	if (from > player.length() || to > player.length()) return "Replay audio position exceeds the recording";
-	const bool reverse = to < from;
-	for (size_t frame = from; frame != to; reverse ? --frame : ++frame) {
-		const auto &samples = player.audio(reverse ? frame - 1 : frame);
-		if (samples.size() % 2) return "Replay audio has an incomplete stereo sample";
-		if (reverse) {
-			// Reverse stereo frames without swapping the left and right channels.
-			for (size_t sample = samples.size(); sample > 0; sample -= 2) {
-				output.push_back(samples[sample - 2]);
-				output.push_back(samples[sample - 1]);
-			}
-		} else output.insert(output.end(), samples.begin(), samples.end());
-	}
-	return {};
+	return player.render_audio(from, to, output);
 }
 
 inline std::string toggle_pause(race_player &player, playback_clock &clock, bool &paused, uint64_t now)
@@ -722,6 +845,7 @@ inline std::string restart(race_player &player, playback_clock &clock, bool &pau
 
 inline std::string advance_seek(race_player &player, model1 &machine, size_t budget)
 {
+	if (player.scene_playback()) return player.advance(budget);
 	const size_t remaining = player.target() - player.position();
 	if (remaining > 2) {
 		machine.set_drawing(false);

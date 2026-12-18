@@ -18,6 +18,7 @@
 #include "background_saver.h"
 #include "input_replay.h"
 #include "race_replay.h"
+#include "race_replay_file.h"
 #include "free_cam_path.h"
 #include "frame_recorder.h"
 #include "local_link.h"
@@ -57,6 +58,8 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #include <string>
 #include <sstream>
 #include <fstream>
+#include <iomanip>
+#include <chrono>
 #include <algorithm>
 #include <atomic>
 #include <array>
@@ -381,6 +384,227 @@ bool completed_race_replay_available(game_host &game)
 	const auto recording = replay->race_recording(true);
 	return recording && !recording->frames.empty();
 }
+
+std::string replay_started_label(int64_t unix_seconds)
+{
+	using namespace std::chrono;
+	const sys_seconds instant{seconds{unix_seconds}};
+	const auto day = floor<days>(instant);
+	const year_month_day date{day};
+	if (!date.ok()) return "Unknown date";
+	const hh_mm_ss time{instant - day};
+	std::ostringstream label;
+	label << std::setfill('0') << std::setw(4) << int(date.year()) << '-'
+		<< std::setw(2) << unsigned(date.month()) << '-'
+		<< std::setw(2) << unsigned(date.day()) << ' '
+		<< std::setw(2) << time.hours().count() << ':'
+		<< std::setw(2) << time.minutes().count() << " UTC";
+	return label.str();
+}
+
+std::string replay_race_time(uint32_t ticks)
+{
+	const uint64_t centiseconds = (uint64_t(ticks) * 100 + 16) / 32;
+	const std::string fraction = std::to_string(centiseconds % 100);
+	return race_replay::time_label(centiseconds / 100) + "." +
+		(fraction.size() == 1 ? "0" : "") + fraction;
+}
+
+menu_page replay_result_page(game_menu &menu, const std::string &message, const char *title = "Replay")
+{
+	menu_page page{title, "", {}};
+	menu_item result{message};
+	result.info = true;
+	page.items.push_back(std::move(result));
+	page.items.push_back({"Back", "Return to the previous page.", {}, {}, [&menu] { menu.pop(); }});
+	return page;
+}
+
+void show_replay_result(game_menu &menu, const std::string &message)
+{
+	menu.push(replay_result_page(menu, message));
+}
+
+void show_replay_save_result(game_menu &menu, const std::string &message)
+{
+	if (!menu.is_open()) {
+		menu.toast(message, 8);
+	} else if (!menu.update_page(replay_result_page(menu, message, "Saving replay"))) {
+		show_replay_result(menu, message);
+	}
+}
+
+void poll_replay_load(game_menu &menu, race_replay_file::background_load &load,
+	const std::function<bool()> &can_play, std::shared_ptr<const race_replay::race_recording> &requested)
+{
+	race_replay_file::background_load::result result;
+	if (!load.poll(result)) return;
+	if (!result.error.empty()) {
+		const auto message = "Could not load replay: " + result.error;
+		if (!menu.update_page(replay_result_page(menu, message, "Loading replay"))) menu.toast(message, 8);
+		return;
+	}
+	if (!menu.update_page(replay_result_page(menu, "Replay loaded.", "Loading replay"))) {
+		menu.toast("Replay load finished. Select Play again to watch it.", 8);
+		return;
+	}
+	if (!can_play()) {
+		menu.update_page(replay_result_page(menu, "Saved replay playback is no longer available.", "Loading replay"));
+		return;
+	}
+	requested = std::move(result.recording);
+	menu.close();
+}
+
+class saved_replays_menu : public std::enable_shared_from_this<saved_replays_menu>
+{
+public:
+	saved_replays_menu(game_menu &menu, std::filesystem::path directory,
+		std::function<void(const std::filesystem::path &)> play,
+		std::function<bool()> last_available, std::function<void()> watch_last,
+		std::optional<menu_item> save)
+		: menu(menu), directory(std::move(directory)), play(std::move(play)),
+		  last_available(std::move(last_available)), watch_last(std::move(watch_last)), save(std::move(save)) {}
+
+	void refresh(std::optional<menu_item> save_item)
+	{
+		save = std::move(save_item);
+		if (catalog.valid()) return;
+		files.clear();
+		errors.clear();
+		catalog_error.clear();
+		try {
+			catalog = std::async(std::launch::async, [directory = directory] {
+				catalog_result result;
+				result.error = race_replay_file::list_files(directory, result.files, result.errors);
+				return result;
+			});
+		} catch (const std::exception &error) {
+			catalog_error = error.what();
+		}
+	}
+
+	void poll()
+	{
+		if (!catalog.valid() || catalog.wait_for(std::chrono::seconds(0)) != std::future_status::ready ||
+			!menu.page_visible("Replays")) return;
+		try {
+			auto result = catalog.get();
+			files = std::move(result.files);
+			errors = std::move(result.errors);
+			catalog_error = std::move(result.error);
+		} catch (const std::exception &error) {
+			catalog_error = error.what();
+		}
+		if (menu.is_open()) menu.update_page(page());
+	}
+
+	menu_page page()
+	{
+		auto self = shared_from_this();
+		menu_page page{"Replays", "Select a race to play it, or choose Delete to remove it.", {}};
+		if (last_available())
+			page.items.push_back({"Watch last race", "Watch the completed race from the beginning.",
+				{}, {}, [self] { self->watch_last(); }});
+		if (save) page.items.push_back(*save);
+		if (catalog.valid()) {
+			menu_item item{"Loading saved replays..."};
+			item.info = true;
+			page.items.push_back(std::move(item));
+			page.items.push_back(back_item(self));
+			return page;
+		}
+		if (!catalog_error.empty()) {
+			menu_item item{"Could not list saved replays: " + catalog_error};
+			item.info = true;
+			page.items.push_back(std::move(item));
+			page.items.push_back(back_item(self));
+			return page;
+		}
+		for (const auto &file : files) {
+			const auto &metadata = file.metadata;
+			static constexpr const char *courses[] = {"Beginner", "Medium", "Expert"};
+			static constexpr const char *difficulties[] = {"Easy", "Normal", "Hard", "Hardest"};
+			const std::string title = replay_started_label(metadata.race.started_unix_seconds) + "  " +
+				courses[metadata.race.course] + " / " + difficulties[metadata.race.difficulty];
+			const std::string details = "Best lap: " + replay_race_time(metadata.race.best_lap_ticks) +
+				"   Total: " + replay_race_time(metadata.race.total_ticks) +
+				"   Laps: " + std::to_string(metadata.race.laps) +
+				"   Cheats: " + (metadata.cheats_used ? "Used" : "None");
+			menu_item heading{title};
+			heading.info = true;
+			heading.heading = true;
+			page.items.push_back(std::move(heading));
+			menu_item detail{details};
+			detail.info = true;
+			detail.sub = true;
+			page.items.push_back(std::move(detail));
+			page.items.push_back({"Play", "Play this saved race.", {}, {}, [self, path = file.path] {
+				self->play(path);
+			}});
+			menu_item remove{"Delete", "Ask before permanently deleting this recording.", {}, {},
+				[self, path = file.path] { self->confirm_delete(path); }};
+			remove.sub = true;
+			remove.separated = true;
+			page.items.push_back(std::move(remove));
+		}
+		for (const auto &error : errors) {
+			menu_item item{"Unavailable: " + error};
+			item.info = true;
+			page.items.push_back(std::move(item));
+		}
+		if (files.empty() && errors.empty()) {
+			menu_item item{"No saved replays"};
+			item.info = true;
+			page.items.push_back(std::move(item));
+		}
+		page.items.push_back(back_item(self));
+		return page;
+	}
+
+private:
+	menu_item back_item(const std::shared_ptr<saved_replays_menu> &self)
+	{
+		return {"Back", "Return to the previous page.", {}, {}, [self] { self->menu.pop(); }};
+	}
+
+	void confirm_delete(const std::filesystem::path &path)
+	{
+		auto self = shared_from_this();
+		menu_page page{"Delete replay", "This permanently removes " + path.filename().string() + ".", {}};
+		page.items.push_back({"Cancel", "Keep this replay.", {}, {}, [self] { self->menu.pop(); }});
+		menu_item remove{"Delete permanently", "Permanently remove this replay from disk.", {}, {},
+			[self, path] {
+				if (const auto error = replay_file_store::remove(path); !error.empty()) {
+					show_replay_result(self->menu, "Could not delete replay: " + error);
+					return;
+				}
+				self->menu.toast("Replay deleted: " + path.filename().string());
+				self->menu.pop();
+				self->refresh(self->save);
+				self->menu.replace(self->page(), 0);
+			}};
+		remove.separated = true;
+		page.items.push_back(std::move(remove));
+		menu.push(std::move(page));
+	}
+
+	game_menu &menu;
+	std::filesystem::path directory;
+	std::function<void(const std::filesystem::path &)> play;
+	std::function<bool()> last_available;
+	std::function<void()> watch_last;
+	std::optional<menu_item> save;
+	struct catalog_result {
+		std::vector<race_replay_file::catalog_entry> files;
+		std::vector<std::string> errors;
+		std::string error;
+	};
+	std::future<catalog_result> catalog;
+	std::vector<race_replay_file::catalog_entry> files;
+	std::vector<std::string> errors;
+	std::string catalog_error;
+};
 
 menu_item quit_item(std::function<void()> action)
 {
@@ -2827,6 +3051,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	bool resume_requested = false;
 	bool prepare_pause_replay = false;
 	bool watch_replay_requested = false;
+	std::shared_ptr<const race_replay::race_recording> saved_replay_requested;
+	race_replay_file::background_save replay_save;
+	race_replay_file::background_load replay_load;
+	std::shared_ptr<saved_replays_menu> replays;
 	bool quit_race_requested = false;
 	bool restart_race_requested = false;
 	bool menu_plays_attract = false;
@@ -2874,14 +3102,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				prepare_pause_replay = true;
 				join_overlay.close();
 			}});
-		bool completed_replay = true;
-		for (int p = 0; p < cabinet_count; ++p)
-			completed_replay &= !cabinets[p]->replay_active && completed_race_replay_available(*cabinets[p]->game);
-		if (completed_replay && !racing)
-			page.items.push_back({"Watch replay", "Watch the completed race from the beginning.", {}, {}, [&] {
-				watch_replay_requested = true;
-				join_overlay.close();
-			}});
 		if (racing) {
 			page.items.push_back({"Settings", "Display, sound and controls.", {}, {}, [&] {
 				menu_page settings{"Settings", "", {}};
@@ -2909,6 +3129,47 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			[&] { join_overlay.push(controls_page()); }});
 		page.items.push_back({"Game", local_info->game_help, {}, {},
 			[&] { join_overlay.push(game_page()); }});
+		if (cabinets[0]->machine.title().name == "vr")
+			page.items.push_back({"Replays", "Browse saved Virtua Racing races and their results.", {}, {},
+				[&] {
+					const auto directory = std::filesystem::path(data_dir) / "replays";
+					std::optional<menu_item> save;
+					bool racing = false;
+					for (int p = 0; p < cabinet_count; ++p) racing |= cabinets[p]->game->in_active_race();
+					if (!racing && !cabinets[0]->replay_active && completed_race_replay_available(*cabinets[0]->game)) {
+						const auto recording = cabinets[0]->game->replay()->race_recording(true);
+						if (recording && recording->metadata)
+							save = menu_item{"Save replay", "Save the primary cabinet's completed race to disk.", {}, {}, [&, recording] {
+								const auto error = replay_save.start(cabinets[0]->machine, recording,
+									std::filesystem::path(data_dir) / "replays");
+								if (error.empty())
+									join_overlay.push(replay_result_page(join_overlay, "Saving replay in the background.", "Saving replay"));
+								else show_replay_result(join_overlay, "Could not save replay: " + error);
+							}};
+					}
+					if (!replays) replays = std::make_shared<saved_replays_menu>(join_overlay, directory,
+						[&](const std::filesystem::path &path) {
+							if (cabinet_count != 1 || network_cabinet.active() || lan.role() != LAN_OFF) {
+								show_replay_result(join_overlay, "Saved replay playback requires solo play.");
+								return;
+							}
+							if (const auto error = replay_load.start(cabinets[0]->machine, path); !error.empty()) {
+								show_replay_result(join_overlay, "Could not load replay: " + error);
+								return;
+							}
+							join_overlay.push(replay_result_page(join_overlay,
+								"Loading replay in the background.", "Loading replay"));
+						},
+						[&] {
+							for (int p = 0; p < cabinet_count; ++p)
+								if (cabinets[p]->replay_active || cabinets[p]->game->in_active_race() ||
+									!completed_race_replay_available(*cabinets[p]->game)) return false;
+							return true;
+						},
+						[&] { watch_replay_requested = true; join_overlay.close(); }, std::nullopt);
+					replays->refresh(std::move(save));
+					join_overlay.push(replays->page());
+				}});
 		if (cabinet_count == 1) {
 			for (auto &item : cabinets[0]->game->menu_items_after_controls())
 				page.items.push_back(std::move(item));
@@ -3450,7 +3711,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			else SDL_ResumeAudioStreamDevice(audio.get());
 		}
 	};
-	auto start_race_replays = [&](bool paused_view = false, bool completed_only = false) {
+	auto start_race_replays = [&](bool paused_view = false, bool completed_only = false,
+		std::shared_ptr<const race_replay::race_recording> saved = {}) {
 		for (int p = 0; p < cabinet_count; p++)
 			if (cabinets[p]->replay_active) {
 				if (paused_view) {
@@ -3467,6 +3729,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				if (join_overlay.ready()) join_overlay.toast("Replay closed; live race restored");
 				return;
 			}
+		if (saved && (cabinet_count != 1 || network_cabinet.active() || lan.role() != LAN_OFF)) {
+			if (join_overlay.ready()) join_overlay.toast("Saved replay playback requires solo play.");
+			return;
+		}
 		if (!cabinets[0]->game->replay()) {
 			if (join_overlay.ready()) join_overlay.toast("Race replay is only available in Virtua Racing");
 			return;
@@ -3483,8 +3749,11 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			for (int p = 0; p < cabinet_count; p++) {
 				auto &c = *cabinets[p];
 				if (!c.replay_session) c.replay_session = c.game->replay()->create_replay_session(c.machine);
-				error = c.replay_session->start(paused_view, instant, SDL_GetTicksNS(),
-					c.config.smooth_bg, c.config.aa == 0);
+				error = saved
+					? c.replay_session->start_recording(saved, false, SDL_GetTicksNS(),
+						c.config.smooth_bg, c.config.aa == 0)
+					: c.replay_session->start(paused_view, instant, SDL_GetTicksNS(),
+						c.config.smooth_bg, c.config.aa == 0);
 				if (!error.empty()) break;
 				c.replay_session->set_hud_visible(join_overlay.replay_inputs_enabled());
 				c.replay_machine = c.replay_session->machine();
@@ -3735,6 +4004,13 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	bool android_lan_active = false;
 #endif
 	while (running && (quit_after < 0 || frames < quit_after)) {
+		std::string replay_save_message;
+		if (replay_save.poll(replay_save_message)) show_replay_save_result(join_overlay, replay_save_message);
+		if (replays) replays->poll();
+		poll_replay_load(join_overlay, replay_load, [&] {
+			return cabinet_count == 1 && !network_cabinet.active() && lan.role() == LAN_OFF &&
+				!cabinets[0]->replay_active && !cabinets[0]->game->in_active_race();
+		}, saved_replay_requested);
 		if (controller_restart_pending) {
 			controller_restart_pending = false;
 			restart_solo_race(true);
@@ -4578,7 +4854,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			restart_solo_race(true);
 			if (audio) SDL_ResumeAudioStreamDevice(audio.get());
 		}
-		if (watch_replay_requested) {
+		if (saved_replay_requested) {
+			auto recording = std::move(saved_replay_requested);
+			start_race_replays(false, true, std::move(recording));
+		} else if (watch_replay_requested) {
 			watch_replay_requested = false;
 			start_race_replays(false, true);
 		}
@@ -7213,6 +7492,10 @@ int main(int argc, char **argv)
 	bool resume_requested = false;
 	bool prepare_pause_replay = false;
 	bool watch_replay_requested = false;
+	std::shared_ptr<const race_replay::race_recording> saved_replay_requested;
+	race_replay_file::background_save replay_save;
+	race_replay_file::background_load replay_load;
+	std::shared_ptr<saved_replays_menu> replays;
 	bool quit_race_requested = false;
 	bool restart_race_requested = false;
 	auto restart_race_item = [&] {
@@ -7251,11 +7534,6 @@ int main(int argc, char **argv)
 				prepare_pause_replay = true;
 				menu.close();
 			} });
-		if (!racing && completed_race_replay_available(game_part))
-			p.items.push_back({ "Watch replay", "Watch the completed race from the beginning.", {}, {}, [&] {
-				watch_replay_requested = true;
-				menu.close();
-			} });
 		if (racing) {
 			p.items.push_back({ "Settings", "Display, sound and controls.", {}, {}, [&] {
 				menu_page settings{ "Settings", "", {} };
@@ -7282,6 +7560,42 @@ int main(int argc, char **argv)
 		p.items.push_back({ "Game", !game_part.has_reset_game_menu() ? "Game settings." :
 							game_part.has_play_style() ? "Play style and reset." : "Reset the game.",
 							{}, {}, [&] { menu.push(game_page()); } });
+		if (m.title().name == "vr")
+			p.items.push_back({ "Replays", "Browse saved Virtua Racing races and their results.", {}, {},
+				[&] {
+					const auto directory = std::filesystem::path(game_ctx.data_dir) / "replays";
+					std::optional<menu_item> save;
+					if (!game_part.in_active_race() && completed_race_replay_available(game_part)) {
+						const auto recording = game_part.replay()->race_recording(true);
+						if (recording && recording->metadata)
+							save = menu_item{"Save replay", "Save the completed race to disk.", {}, {}, [&, recording] {
+								const auto error = replay_save.start(m, recording,
+									std::filesystem::path(game_ctx.data_dir) / "replays");
+								if (error.empty())
+									menu.push(replay_result_page(menu, "Saving replay in the background.", "Saving replay"));
+								else show_replay_result(menu, "Could not save replay: " + error);
+							}};
+					}
+					if (!replays) replays = std::make_shared<saved_replays_menu>(menu, directory,
+						[&](const std::filesystem::path &path) {
+							if (!game_ctx.race_replay_enabled || link_player) {
+								show_replay_result(menu, "Saved replay playback requires solo Virtua Racing.");
+								return;
+							}
+							if (const auto error = replay_load.start(m, path); !error.empty()) {
+								show_replay_result(menu, "Could not load replay: " + error);
+								return;
+							}
+							menu.push(replay_result_page(menu, "Loading replay in the background.", "Loading replay"));
+						},
+						[&] {
+							return !race_replay_active && !game_part.in_active_race() &&
+								completed_race_replay_available(game_part);
+						},
+						[&] { watch_replay_requested = true; menu.close(); }, std::nullopt);
+					replays->refresh(std::move(save));
+					menu.push(replays->page());
+				} });
 		for (menu_item &i : game_part.menu_items()) p.items.push_back(std::move(i));   // (the game's own pages)
 		p.items.push_back({ "Controls", "Each player's controller, keys and buttons.", {}, {}, [&] { menu.push(controls_page()); } });
 		for (menu_item &i : game_part.menu_items_after_controls()) p.items.push_back(std::move(i));
@@ -7521,7 +7835,8 @@ int main(int argc, char **argv)
 		}
 		menu.toast("Replay closed; live race restored");
 	};
-	auto start_race_replay = [&](bool paused_view = false, bool completed_only = false) {
+	auto start_race_replay = [&](bool paused_view = false, bool completed_only = false,
+		std::shared_ptr<const race_replay::race_recording> saved = {}) {
 		if (race_replay_active) {
 			if (paused_view) {
 				race_session->pause(SDL_GetTicksNS());
@@ -7537,12 +7852,19 @@ int main(int argc, char **argv)
 			menu.toast("Race replay is available only in a solo Virtua Racing game");
 			return;
 		}
+		if (saved && link_player) {
+			menu.toast("Saved replay playback requires solo Virtua Racing.");
+			return;
+		}
 		gt.wait();
 		paused_view = !completed_only && (paused_view || paused);
 		try {
 			if (!race_session) race_session = game_part.replay()->create_replay_session(m);
-			if (const auto error = race_session->start(paused_view, !completed_only, SDL_GetTicksNS(),
-				cfg.smooth_bg, cfg.aa == 0); !error.empty()) {
+			const auto error = saved
+				? race_session->start_recording(saved, false, SDL_GetTicksNS(), cfg.smooth_bg, cfg.aa == 0)
+				: race_session->start(paused_view, !completed_only, SDL_GetTicksNS(),
+					cfg.smooth_bg, cfg.aa == 0);
+			if (!error.empty()) {
 				menu.toast(error);
 				return;
 			}
@@ -7906,6 +8228,9 @@ int main(int argc, char **argv)
 	bool sustained_racing = false;
 #endif
 	while (running) {
+		std::string replay_save_message;
+		if (replay_save.poll(replay_save_message)) show_replay_save_result(menu, replay_save_message);
+		if (replays) replays->poll();
 		if (link.failed()) break;
 		if (controller_restart_pending) {
 			controller_restart_pending = false;
@@ -8046,6 +8371,10 @@ int main(int argc, char **argv)
 		}
 		SDL_Event e;
 		const bool menu_was_open = menu.is_open();
+		poll_replay_load(menu, replay_load, [&] {
+			gt.wait();
+			return game_ctx.race_replay_enabled && !link_player && !race_replay_active && !game_part.in_active_race();
+		}, saved_replay_requested);
 		bool pads_changed = false;
 #ifdef __ANDROID__
 		const SDL_JoystickID next_touch_pad = android_touch_update();
@@ -8368,7 +8697,10 @@ int main(int argc, char **argv)
 			restart_solo_race(false);
 			if (audio) SDL_ResumeAudioStreamDevice(audio.get());
 		}
-		if (watch_replay_requested) {
+		if (saved_replay_requested) {
+			auto recording = std::move(saved_replay_requested);
+			start_race_replay(false, true, std::move(recording));
+		} else if (watch_replay_requested) {
 			watch_replay_requested = false;
 			start_race_replay(false, true);
 		}
@@ -9266,6 +9598,7 @@ int main(int argc, char **argv)
 
 	}
 
+	replay_save.finish();
 	if (recorder.active()) {
 		if (!recorder.finish()) {
 			fprintf(stderr, "record: %s\n", recorder.error().c_str());

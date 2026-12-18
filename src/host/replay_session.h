@@ -33,6 +33,8 @@ public:
 	enum class camera_action { cycle, toggle_live, vr_view };
 	virtual ~replay_session() = default;
 	virtual std::string start(bool paused_view, bool allow_instant, uint64_t now, bool smooth_bg, bool edge_aa) = 0;
+	virtual std::string start_recording(std::shared_ptr<const race_replay::race_recording> recording,
+		bool paused_view, uint64_t now, bool smooth_bg, bool edge_aa) = 0;
 	virtual void stop() = 0;
 	virtual model1 *machine() const = 0;
 	virtual const race_replay::race_player *player() const = 0;

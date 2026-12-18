@@ -148,7 +148,14 @@ typedef enum
 	/* Convenience registers */
 	M68K_REG_PPC,		/* Previous value in the program counter */
 	M68K_REG_IR,		/* Instruction register */
-	M68K_REG_CPU_TYPE	/* Type of CPU being run */
+	M68K_REG_CPU_TYPE,	/* Type of CPU being run */
+	M68K_REG_STOPPED,
+	M68K_REG_INT_LEVEL,
+	M68K_REG_INSTR_MODE,
+	M68K_REG_RUN_MODE,
+	M68K_REG_RESET_CYCLES,
+	M68K_REG_VIRQ_STATE,
+	M68K_REG_NMI_PENDING
 } m68k_register_t;
 
 /* ======================================================================== */

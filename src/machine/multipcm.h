@@ -83,7 +83,7 @@ protected:
 		int32_t m_total_level_step = 0;
 		int32_t m_prev_sample = 0;
 		envelope_gen_t m_envelope_gen;
-		uint8_t m_lfo_frequency;
+		uint8_t m_lfo_frequency = 0;
 		lfo_t m_pitch_lfo; // Pitch lfo
 		uint8_t m_vibrato = 0;
 		lfo_t m_amplitude_lfo; // AM lfo
@@ -152,6 +152,43 @@ public:
 	explicit multipcm_device(uint32_t clock) : gew_pcm_device(clock, 28, 224) {}
 	void write(offs_t offset, uint8_t data);
 	uint8_t read();
+	template<typename Archive> void replay_state(Archive &ar)
+	{
+		ar(m_cur_slot, m_address);
+		if (m_cur_slot >= m_voices || m_address > 255) { ar.valid = false; return; }
+		for (uint32_t i = 0; i < m_voices && ar.valid; ++i) {
+			auto &s = m_slots[i];
+			auto &p = s.m_sample;
+			auto &e = s.m_envelope_gen;
+			uint8_t envelope = uint8_t(e.m_state);
+			ar(s.m_regs, s.m_playing, p.m_start, p.m_loop, p.m_end, p.m_attack_reg,
+				p.m_decay1_reg, p.m_decay2_reg, p.m_decay_level, p.m_release_reg,
+				p.m_key_rate_scale, p.m_lfo_vibrato_reg, p.m_lfo_amplitude_reg, p.m_format,
+				s.m_offset, s.m_octave, s.m_pitch, s.m_step, s.m_reverse, s.m_pan,
+				s.m_dsp_send, s.m_total_level, s.m_dest_total_level, s.m_total_level_step,
+				s.m_prev_sample, e.m_volume, envelope, e.m_reverb, e.step, e.m_attack_rate,
+				e.m_decay1_rate, e.m_decay2_rate, e.m_release_rate, e.m_decay_level,
+				s.m_lfo_frequency, s.m_pitch_lfo.m_phase, s.m_pitch_lfo.m_phase_step,
+				s.m_vibrato, s.m_amplitude_lfo.m_phase, s.m_amplitude_lfo.m_phase_step, s.m_tremolo);
+			if (envelope > uint8_t(state_t::RELEASE) || s.m_lfo_frequency > 7 || s.m_vibrato > 7 ||
+				s.m_tremolo > 7 || s.m_octave > 15 || s.m_pitch > 1023 || s.m_pan > 15 ||
+				s.m_dsp_send > 15 || s.m_prev_sample < -32768 || s.m_prev_sample > 32767 ||
+				(s.m_total_level_step != 0 && s.m_total_level_step != m_total_level_steps[0] &&
+					s.m_total_level_step != m_total_level_steps[1]) ||
+				s.m_total_level >> TL_SHIFT > 127 || s.m_dest_total_level > 127 ||
+				e.m_volume < 0 || e.m_volume >> EG_SHIFT > 1023 || e.m_decay_level < 0 ||
+				e.m_decay_level > 15) { ar.valid = false; return; }
+			for (int32_t rate : {e.m_attack_rate, e.m_decay1_rate, e.m_decay2_rate, e.m_release_rate})
+				if (rate < 0 || rate > (0x400 << EG_SHIFT)) { ar.valid = false; return; }
+			if constexpr (Archive::reading) {
+				e.m_state = state_t(envelope);
+				s.m_pitch_lfo.m_table = m_pitch_table.get();
+				s.m_pitch_lfo.m_scale = m_pitch_scale_tables[s.m_vibrato].get();
+				s.m_amplitude_lfo.m_table = m_amplitude_table.get();
+				s.m_amplitude_lfo.m_scale = m_amplitude_scale_tables[s.m_tremolo].get();
+			}
+		}
+	}
 
 private:
 	uint32_t m_cur_slot = 0;

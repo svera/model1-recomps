@@ -162,6 +162,15 @@ test-host-input-replay: $(BIN)/host_input_replay_test
 	$(BIN)/host_input_replay_test
 .PHONY: test-host-input-replay
 
+$(BIN)/replay_block_codec_test: $(OBJ)/tests/replay_block_codec_test.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
+$(BIN)/replay_fields_test: $(OBJ)/tests/replay_fields_test.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
+test-replay-block-codec: $(BIN)/replay_block_codec_test $(BIN)/replay_fields_test
+	$(BIN)/replay_block_codec_test
+	$(BIN)/replay_fields_test
+.PHONY: test-replay-block-codec
+
 test-host-gamepads: $(BIN)/host_gamepads_test
 	$(BIN)/host_gamepads_test
 $(BIN)/host_lan_test: $(OBJ)/tests/host_lan_test.o $(LAN_OBJ)

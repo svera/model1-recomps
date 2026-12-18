@@ -141,7 +141,8 @@ struct rival_paint_mapping {
 	std::map<std::pair<uint32_t, uint32_t>, std::shared_ptr<const std::vector<uint32_t>>> cache;
 };
 
-std::array<float, 12> record_pose(model1 &machine, uint32_t record, const std::array<int, 3> &angles,
+template <typename Reader>
+std::array<float, 12> record_pose(Reader &machine, uint32_t record, const std::array<int, 3> &angles,
 	float height, float local_height)
 {
 	glm::mat3 rotation(1);
@@ -298,8 +299,84 @@ int32_t replay_cockpit_rpm(model1 &machine, uint32_t owner)
 	return int32_t(std::clamp(rpm, 0.0f, 18000.0f));
 }
 
-std::vector<game::replay_camera_rig> replay_camera_rigs(model1 &machine)
+// List-time RAM inputs; camera tables and model descriptors remain in the installed ROMs.
+struct camera_input_range { uint32_t address, size; };
+constexpr std::array<camera_input_range, 9> camera_car_inputs{{
+	{0, 4}, {0x1e, 0x12}, {0x40, 4}, {0x4c, 10}, {0x56, 1},
+	{0x6c, 1}, {0x6e, 2}, {0xa6, 6}, {0x1b8, 2},
+}};
+constexpr std::array<camera_input_range, 6> camera_global_inputs{{
+	{0x501120, 4}, {0x501320, 4}, {0x50140a, 2}, {0x501934, 1},
+	{0x501b00, 48}, {0x40dc8b, 1},
+}};
+constexpr uint32_t camera_car_base = 0x400d00, camera_car_stride = 0x280, camera_car_count = 16;
+constexpr size_t camera_car_input_size = [] {
+	size_t size = 0;
+	for (const auto &range : camera_car_inputs) size += range.size;
+	return size;
+}();
+constexpr size_t camera_input_size = [] {
+	size_t size = camera_car_count * camera_car_input_size;
+	for (const auto &range : camera_global_inputs) size += range.size;
+	return size;
+}();
+
+std::vector<uint8_t> capture_replay_camera_inputs(model1 &machine)
 {
+	std::vector<uint8_t> inputs;
+	inputs.reserve(camera_input_size);
+	auto capture = [&](uint32_t base, const auto &ranges) {
+		for (const auto &range : ranges)
+			for (uint32_t i = 0; i < range.size; ++i) inputs.push_back(machine.read8(base + range.address + i));
+	};
+	for (uint32_t car = 0; car < camera_car_count; ++car)
+		capture(camera_car_base + car * camera_car_stride, camera_car_inputs);
+	capture(0, camera_global_inputs);
+	return inputs;
+}
+
+struct camera_input_reader {
+	model1 &machine;
+	const std::vector<uint8_t> *inputs;
+
+	uint8_t read8(uint32_t address) const
+	{
+		if (!inputs) return machine.read8(address);
+		size_t offset = 0;
+		auto find = [&](uint32_t relative, const auto &ranges) -> std::optional<uint8_t> {
+			for (const auto &range : ranges) {
+				if (relative >= range.address && relative - range.address < range.size)
+					return (*inputs)[offset + relative - range.address];
+				offset += range.size;
+			}
+			return std::nullopt;
+		};
+		if (address >= camera_car_base && address < camera_car_base + camera_car_count * camera_car_stride) {
+			const uint32_t relative = address - camera_car_base;
+			offset = (relative / camera_car_stride) * camera_car_input_size;
+			if (auto value = find(relative % camera_car_stride, camera_car_inputs)) return *value;
+		} else {
+			offset = camera_car_count * camera_car_input_size;
+			if (auto value = find(address, camera_global_inputs)) return *value;
+		}
+		fprintf(stderr, "VR replay camera input missing for address %06x\n", address);
+		std::abort();
+	}
+	uint16_t read16(uint32_t address) const
+	{
+		if (!inputs) return machine.read16(address);
+		return uint16_t(read8(address) | uint16_t(read8(address + 1)) << 8);
+	}
+	uint32_t read32(uint32_t address) const
+	{
+		if (!inputs) return machine.read32(address);
+		return uint32_t(read16(address)) | uint32_t(read16(address + 2)) << 16;
+	}
+};
+
+std::vector<game::replay_camera_rig> replay_camera_rigs(model1 &machine, const std::vector<uint8_t> *inputs = nullptr)
+{
+	camera_input_reader input{machine, inputs};
 	auto turn_values = [](const glm::mat3 &m) {
 		std::array<float, 9> t;
 		for (int c = 0; c < 3; c++)
@@ -308,14 +385,14 @@ std::vector<game::replay_camera_rig> replay_camera_rigs(model1 &machine)
 	};
 	std::vector<game::replay_camera_rig> rigs;
 	for (uint32_t car = 0x400d00; car <= 0x403280; car += 0x280) {
-		if (!(machine.read32(car) & 0x80000000)) continue;
-		auto angle = [&](uint32_t at) { return int16_t(machine.read16(car + at)); };
-		auto number = [&](uint32_t at) { return std::bit_cast<float>(machine.read32(car + at)); };
-		const bool player = car == machine.read32(0x501320);
+		if (!(input.read32(car) & 0x80000000)) continue;
+		auto angle = [&](uint32_t at) { return int16_t(input.read16(car + at)); };
+		auto number = [&](uint32_t at) { return std::bit_cast<float>(input.read32(car + at)); };
+		const bool player = car == input.read32(0x501320);
 		const float height = number(0x52);
 		tgp_matrix body;
 		body.rotate_y(int16_t(angle(0x4e) + (player ? 0 : angle(0x6e))));
-		if (player && machine.read8(car + 0x6c)) {
+		if (player && input.read8(car + 0x6c)) {
 			body.translate(0, 0, 0.7f);
 			body.rotate_y(angle(0x6e));
 			body.translate(0, 0, -0.7f);
@@ -323,21 +400,21 @@ std::vector<game::replay_camera_rig> replay_camera_rigs(model1 &machine)
 		body.translate(0, height, 0);
 		body.rotate_x(angle(0x4c));
 		body.rotate_z(angle(0x50));
-		const int drift_pitch = machine.read32(0x501120) & 0x40000a8 ? 0 : int(16384 * number(0x40));
+		const int drift_pitch = input.read32(0x501120) & 0x40000a8 ? 0 : int(16384 * number(0x40));
 		const int16_t pitch = int16_t(0x800 - angle(0x2a) - drift_pitch);
-		const int16_t sky_pitch = angle(machine.read8(car + 0x56) ? 0x2a : 0x4c);
-		const int sky_height = machine.read16(0x50140a) & 0x3ff;
+		const int16_t sky_pitch = angle(input.read8(car + 0x56) ? 0x2a : 0x4c);
+		const int sky_height = input.read16(0x50140a) & 0x3ff;
 		// Native views share a sky pitch; retain the player's already-written, pipelined height.
 		const float sky_y = player ? float(sky_height >= 512 ? sky_height - 1024 : sky_height) :
 			-384 * std::sin(sky_pitch * (2.0f * 3.14159265358979323846f / 65536.0f));
 		game::replay_camera_rig rig{car, {}};
 		rig.eye_turns.emplace();
 		if (!player) {
-			const auto world = record_pose(machine, car, {
+			const auto world = record_pose(input, car, {
 				int16_t(angle(0x4e) + angle(0x6e)), angle(0x4c), angle(0x50)
 			}, height, 0);
 			std::array<float, 12> camera;
-			for (int i = 0; i < 12; ++i) camera[i] = std::bit_cast<float>(machine.read32(0x501b00 + i * 4));
+			for (int i = 0; i < 12; ++i) camera[i] = std::bit_cast<float>(input.read32(0x501b00 + i * 4));
 			auto &anchor = rig.anchor.emplace();
 			for (int c = 0; c < 3; ++c)
 				for (int r = 0; r < 3; ++r)
@@ -346,7 +423,7 @@ std::vector<game::replay_camera_rig> replay_camera_rigs(model1 &machine)
 			for (int r = 0; r < 3; ++r)
 				anchor[9 + r] = camera[9 + r] + camera[r] * world[9] +
 					camera[3 + r] * world[10] + camera[6 + r] * world[11];
-			const uint32_t descriptor = machine.read32(car + 0xa8);
+			const uint32_t descriptor = input.read32(car + 0xa8);
 			rig.polygon = rom_word(machine, descriptor, 8);
 			rig.texture = rom_word(machine, descriptor + 4, 4);
 		}
@@ -375,7 +452,7 @@ std::vector<game::replay_camera_rig> replay_camera_rigs(model1 &machine)
 		}
 		const glm::vec3 origin(number(0x1e), number(0x22), number(0x26));
 		// FF0605 selects fixed cameras by course and the followed car's road section.
-		const uint32_t table = rom_word(machine, 0xfd59ad + machine.read8(0x501934) * 4, 4);
+		const uint32_t table = rom_word(machine, 0xfd59ad + input.read8(0x501934) * 4, 4);
 		uint32_t trackside = 0;
 		const int section = angle(0xa6);
 		for (int i = 0; i < machine.read8(table); ++i) {
@@ -430,7 +507,7 @@ std::vector<game::replay_camera_rig> replay_camera_rigs(model1 &machine)
 				rig.sky_scroll[index] = {sky_yaw / 32.0f,
 					-256 * std::sin((0x800 - pitch) / radians_to_native)};
 				const float zoom = rom_float(machine, 0xff9e26) * magnification;
-				rig.zoom[index] = {zoom * (machine.read8(0x40dc8b) == 1 ? 0.75f : 1.0f), zoom};
+				rig.zoom[index] = {zoom * (input.read8(0x40dc8b) == 1 ? 0.75f : 1.0f), zoom};
 				rig.cut[index] = entry;
 			}
 		}
@@ -735,6 +812,28 @@ bool single_player_cheats_available(model1 &machine)
 	return !machine.link() || machine.link_single_racer();
 }
 
+std::optional<completed_race_result> completed_race_result_for(model1 &machine)
+{
+	if (machine.read8(0x501138) != 0x19) return std::nullopt;
+	const uint32_t car = machine.read32(0x501320);
+	if (car < 0x400d00 || car > 0x403280 || (car - 0x400d00) % 0x280) return std::nullopt;
+	const uint8_t course = machine.read8(0x501934);
+	const uint8_t laps = machine.read8(0x5011a4);
+	const uint32_t total = machine.read32(0x501168);
+	if (course > 2 || !laps || laps > 20 || machine.read8(car + 0x70) != laps || !total)
+		return std::nullopt;
+	uint32_t best = UINT32_MAX;
+	uint64_t sum = 0;
+	for (uint32_t lap = 0; lap < laps; ++lap) {
+		const uint32_t ticks = machine.read32(0x501b80 + 4 * lap);
+		if (!ticks) return std::nullopt;
+		best = std::min(best, ticks);
+		sum += ticks;
+	}
+	if (sum > total) return std::nullopt;
+	return completed_race_result{course, laps, best, total};
+}
+
 gameplay_callbacks create_gameplay(model1 &machine)
 {
 	gameplay_callbacks callbacks;
@@ -868,6 +967,12 @@ gameplay_callbacks create_gameplay(model1 &machine)
 		return caller == 0xfefb46 || (machine.link() && caller == 0xfead29);
 	};
 	callbacks.replay_camera_rigs = [&machine] { return replay_camera_rigs(machine); };
+	callbacks.capture_replay_camera_inputs = [&machine] { return capture_replay_camera_inputs(machine); };
+	callbacks.replay_camera_rigs_from_inputs = [&machine](const std::vector<uint8_t> &inputs)
+		-> std::optional<std::vector<game::replay_camera_rig>> {
+		if (inputs.size() != camera_input_size) return std::nullopt;
+		return replay_camera_rigs(machine, &inputs);
+	};
 	callbacks.replay_sky = [state] { return state->replay_sky; };
 	callbacks.replay_recorded_hud = [&machine] {
 		const auto &camera = machine.replay_camera_override();

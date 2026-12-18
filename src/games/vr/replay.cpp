@@ -24,6 +24,21 @@ public:
 			const auto &error = source.race_recording_error();
 			return error.empty() ? "No race replay is available yet" : error;
 		}
+		return start_recording_data(std::move(data), paused_view, instant, now, smooth_bg, edge_aa);
+	}
+
+	std::string start_recording(std::shared_ptr<const race_replay::race_recording> data,
+		bool paused_view, uint64_t now, bool smooth_bg, bool edge_aa) override
+	{
+		if (viewer) return "replay is already active";
+		if (!data || data->frames.empty()) return "Saved replay is empty";
+		return start_recording_data(std::move(data), paused_view, false, now, smooth_bg, edge_aa);
+	}
+
+private:
+	std::string start_recording_data(std::shared_ptr<const race_replay::race_recording> data,
+		bool paused_view, bool instant, uint64_t now, bool smooth_bg, bool edge_aa)
+	{
 		try {
 			auto regions = live.copy_regions();
 			regions.replay_presentation = true;
@@ -59,6 +74,7 @@ public:
 		}
 	}
 
+public:
 	void stop() override
 	{
 		playback.reset();
@@ -181,6 +197,8 @@ public:
 		if (!playback) return "replay has not started";
 		if (!is_paused && playback_clock.direction() == direction) return {};
 		viewer->sync_replay_render_settings(live);
+		if (direction < 0 && playback->scene_playback() && playback->seeking())
+			if (auto error = playback->seek(playback->position()); !error.empty()) return error;
 		const bool automatic = boundary_hold || !is_paused;
 		auto error = race_replay::set_direction(*playback, playback_clock, is_paused, direction, now);
 		if (error.empty()) boundary_hold = is_paused && automatic;
@@ -227,13 +245,15 @@ public:
 	std::string update(uint64_t now, double refresh_hz, bool picture_due, bool suspended) override
 	{
 		if (!playback) return "replay has not started";
+		if (auto error = playback->loading_error(); !error.empty()) return "Could not load replay: " + error;
 		if (suspended) {
 			playback_clock.update(now, true);
 			return {};
 		}
 		std::string error;
 		const bool was_paused = is_paused;
-		if (playback_clock.direction() < 0 && !is_paused) {
+		if (playback_clock.direction() < 0 && !is_paused &&
+			!(playback->scene_playback() && playback->seeking())) {
 			if (picture_due) {
 				playback_clock.update(now, false, refresh_hz);
 				error = race_replay::rewind(*playback, *viewer, playback_clock, is_paused);

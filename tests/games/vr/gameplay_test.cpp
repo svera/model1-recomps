@@ -15,6 +15,36 @@
 #include <cstdlib>
 #include <cstring>
 
+static void completed_race_results()
+{
+	model1::regions regions;
+	regions.title = game::vr::ID;
+	model1 machine(std::move(regions));
+	constexpr uint32_t car = 0x400d00;
+	machine.write32(0x501320, car);
+	machine.write8(0x501934, 2);
+	machine.write8(0x5011a4, 3);
+	machine.write8(car + 0x70, 3);
+	machine.write32(0x501168, 91);
+	machine.write32(0x501b80, 31);
+	machine.write32(0x501b84, 30);
+	machine.write32(0x501b88, 29);
+	assert(!game::vr::completed_race_result_for(machine));
+	machine.write8(0x501138, 0x19);
+	const auto result = game::vr::completed_race_result_for(machine);
+	assert(result && result->course == 2 && result->laps == 3 &&
+		result->best_lap_ticks == 29 && result->total_ticks == 91);
+	machine.write8(car + 0x70, 2);
+	assert(!game::vr::completed_race_result_for(machine));
+	machine.write8(car + 0x70, 3);
+	machine.write32(0x501b84, 0);
+	assert(!game::vr::completed_race_result_for(machine));
+	machine.write32(0x501b84, 32);
+	assert(!game::vr::completed_race_result_for(machine));
+	machine.write32(0x501320, car + 1);
+	assert(!game::vr::completed_race_result_for(machine));
+}
+
 static void local_join_screens()
 {
 	model1::regions regions;
@@ -2005,6 +2035,7 @@ static void rom_qualifying(const char *dir, bool native)
 	machine.reset();
 	auto play = game::make_auto_play(game::id{ "vr" }, "qualifying", 12345, true);
 	uint32_t record = 0, time = 0, ranking_slot = 0;
+	std::optional<game::vr::completed_race_result> race_result;
 	for (int f = 1; f <= play->min_frames(); f++) {
 		const auto inputs = play->frame(f, machine);
 		for (size_t c = 0; c < inputs.analog.size(); c++)
@@ -2012,6 +2043,7 @@ static void rom_qualifying(const char *dir, bool native)
 		for (size_t c = 0; c < inputs.pressed.size(); c++)
 			machine.m_inputs[c] = uint8_t(~inputs.pressed[c]);
 		machine.run_frame();
+		if (auto result = game::vr::completed_race_result_for(machine)) race_result = result;
 		const auto bad = play->check(f, machine);
 		if (!bad.empty()) fprintf(stderr, "%s\n", bad.c_str());
 		assert(bad.empty());
@@ -2025,6 +2057,8 @@ static void rom_qualifying(const char *dir, bool native)
 	if (!bad.empty()) fprintf(stderr, "%s\n", bad.c_str());
 	assert(bad.empty());
 	assert(record >= 0x400000 && record <= 0x40ffe8 && time > 0);
+	assert(race_result && race_result->laps == 5 && race_result->course == 2);
+	assert(race_result->best_lap_ticks == 1318 && race_result->total_ticks == time);
 	assert(machine.read32(record + 0x14) == 0x004b4453);
 	assert(machine.program_rom() == rom);
 	if (native) {
@@ -2053,8 +2087,60 @@ static void rom_qualifying(const char *dir, bool native)
 		native ? "native" : "interpreter", time);
 }
 
+static void rom_grand_prix_result(const char *dir)
+{
+	model1 machine(load_regions(dir, game::vr::ID));
+	machine.set_drawing(false);
+	rec::hints map;
+	assert(map.read("assets/games/vr/vr_map.txt"));
+	rec::attach(machine.cpu(), "vr");
+	assert(rec::build_native(machine.program_rom(), map));
+	machine.run_cpu = [](int cycles) { rec::run(cycles); };
+	machine.reset();
+	auto play = game::make_auto_play(game::vr::ID, "qualifying", 12345, false);
+	assert(play);
+	std::vector<uint32_t> crossings;
+	for (int frame = 1; frame <= 100000; ++frame) {
+		if (frame == 5001) {
+			assert(game::vr::set_machine_setting(machine, game::vr::machine_setting::race_type, 1));
+			assert(game::vr::set_link_player(machine, 1));
+			machine.enable_link({}, false, true);
+			machine.reset();
+			rec::attach(machine.cpu(), "vr");
+			assert(machine.set_cheats(game::vr::EXTEND_TIME));
+		}
+		const auto inputs = play->frame(frame, machine);
+		for (size_t c = 0; c < inputs.analog.size(); ++c)
+			if (inputs.analog[c] >= 0) assert(machine.set_analog_input(c, uint8_t(inputs.analog[c])));
+		for (size_t c = 0; c < inputs.pressed.size(); ++c)
+			machine.m_inputs[c] = uint8_t(~inputs.pressed[c]);
+		machine.run_frame();
+		const uint32_t car = machine.read32(0x501320);
+		if (machine.read8(0x501138) == 0x14 && car >= 0x400000 && car < 0x40ff00 &&
+			machine.read8(car + 0x70) == crossings.size() + 1)
+			crossings.push_back(machine.read32(0x501168));
+		if (machine.read8(0x501138) == 0x19) {
+			assert(crossings.size() == 20);
+			uint32_t best = UINT32_MAX;
+			for (size_t lap = 0; lap < crossings.size(); ++lap) {
+				const uint32_t elapsed = crossings[lap] - (lap ? crossings[lap - 1] : 0);
+				assert(machine.read32(0x501b80 + uint32_t(lap) * 4) == elapsed);
+				best = std::min(best, elapsed);
+			}
+			const auto result = game::vr::completed_race_result_for(machine);
+			assert(result && result->laps == 20 && result->best_lap_ticks == best &&
+				result->total_ticks == machine.read32(0x501168));
+			printf("VR Grand Prix: %u laps, best %u, total %u ticks\n",
+				result->laps, result->best_lap_ticks, result->total_ticks);
+			return;
+		}
+	}
+	assert(false && "Grand Prix script did not finish");
+}
+
 int main(int argc, char **argv)
 {
+	completed_race_results();
 	model1::regions regions;
 	regions.title = game::id{ "vr" };
 	model1 machine(std::move(regions));
@@ -2125,6 +2211,8 @@ int main(int argc, char **argv)
 		rom_monitor(argv[1], std::string(argv[2]) == "--monitor-native");
 	else if (argc > 2 && (std::string(argv[2]) == "--qualifying" || std::string(argv[2]) == "--qualifying-native"))
 		rom_qualifying(argv[1], std::string(argv[2]) == "--qualifying-native");
+	else if (argc > 2 && std::string(argv[2]) == "--grand-prix-results")
+		rom_grand_prix_result(argv[1]);
 	else if (argc > 2 && std::string(argv[2]) == "--attract-menu")
 		rom_attract_menu(argv[1]);
 	else if (argc > 1) rom_draw_distance(argv[1], argc > 2 && std::string(argv[2]) == "--native");

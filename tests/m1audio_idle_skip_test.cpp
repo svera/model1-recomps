@@ -79,11 +79,29 @@ static result play(bool skip)
 		m1audio board(rom, pcm1, pcm2);
 		board.reset();
 		board.set_idle_skip(skip);
+		std::unique_ptr<m1audio> restored;
+		std::vector<int16_t> restored_out, expected_out;
 		for (int i = 0; i < 3000; i++) {
+			if (i == 1500) {
+				std::vector<uint8_t> state;
+				assert(board.save_replay_state(state).empty());
+				restored = std::make_unique<m1audio>(rom, pcm1, pcm2);
+				restored->reset();
+				assert(restored->load_replay_state(state).empty());
+				restored->set_idle_skip(skip);
+			}
 			if (i % 37 == 0) board.rx_byte(uint8_t(i));
+			if (restored && i % 37 == 0) restored->rx_byte(uint8_t(i));
+			const size_t before = r.out.size();
 			board.run(20 + (i * 7919) % 180, r.out);   // uneven slices, 20-200 us
 			while (board.tx_pending()) r.tx.push_back(board.tx_byte());
+			if (restored) {
+				restored->run(20 + (i * 7919) % 180, restored_out);
+				expected_out.insert(expected_out.end(), r.out.begin() + before, r.out.end());
+				while (restored->tx_pending()) restored->tx_byte();
+			}
 		}
+		assert(restored_out == expected_out);
 		r.skipped = board.idle_cycles_skipped();
 	}
 	return r;
@@ -186,11 +204,15 @@ static void vr_effects_with_roms(const char *dir)
 	};
 	auto rom = read("sndcpu.bin"), pcm1 = read("pcm1.bin"), pcm2 = read("pcm2.bin");
 	struct mix { std::vector<int16_t> live, effects; };
-	auto render = [&](int music, bool engine, int effect, bool filtered = true) {
+	auto render = [&](int music, bool engine, int effect, bool filtered = true, bool queued_replies = false,
+		bool pending_command = false) {
 		m1audio board(rom, pcm1, pcm2, filtered ? game::vr::make_replay_audio(rom)
 			: std::make_unique<second_pcm_effects>());
 		board.reset();
 		mix output;
+		std::unique_ptr<m1audio> restored;
+		mix regenerated;
+		size_t restored_start = 0;
 		auto command = [&](uint8_t cmd, uint8_t value) {
 			board.rx_byte(cmd);
 			board.rx_byte(value);
@@ -200,8 +222,40 @@ static void vr_effects_with_roms(const char *dir)
 			if (slice == 3000 && music) command(0xb0, uint8_t(music));
 			if (slice == 6000 && engine) command(0xc0, 0x40);
 			if (slice == 9000 && effect) command(0xb0, uint8_t(effect));
+			if (slice == 10000) {
+				std::vector<uint8_t> state;
+				if (pending_command) command(0xb0, 0x47);
+				if (queued_replies) {
+					while (board.tx_pending()) board.tx_byte();
+					board.write8(0xc20001, 0xa5);
+					std::vector<uint8_t> full_state;
+					assert(board.save_replay_state(full_state).empty());
+					{
+						m1audio full(rom, pcm1, pcm2, game::vr::make_replay_audio(rom));
+						full.reset();
+						assert(full.load_replay_state(full_state).empty());
+						assert(full.tx_pending() && full.tx_byte() == 0xa5 && !full.tx_pending());
+					}
+					assert(board.tx_pending() && board.tx_byte() == 0xa5);
+					for (int i = 0; i < 5000; ++i) board.write8(0xc20001, uint8_t(i));
+					assert(!board.save_replay_state(state).empty());
+				}
+				assert(board.save_replay_state(state, !queued_replies).empty());
+				restored = std::make_unique<m1audio>(rom, pcm1, pcm2, filtered ? game::vr::make_replay_audio(rom)
+					: std::make_unique<second_pcm_effects>());
+				restored->reset();
+				assert(!restored->load_replay_state(std::span(state).first(state.size() - 1)).empty());
+				assert(restored->load_replay_state(state).empty());
+				if (queued_replies) assert(board.tx_pending() && !restored->tx_pending());
+				restored_start = output.live.size();
+			}
 			board.run(63, output.live, &output.effects);
+			if (restored) restored->run(63, regenerated.live, &regenerated.effects);
 		}
+		assert(regenerated.live == std::vector<int16_t>(output.live.begin() + restored_start, output.live.end()));
+		assert(regenerated.effects == std::vector<int16_t>(output.effects.begin() + restored_start, output.effects.end()));
+		if (queued_replies)
+			for (int i = 0; i < 5000; ++i) assert(board.tx_pending() && board.tx_byte() == uint8_t(i));
 		return output;
 	};
 	auto audible = [](const std::vector<int16_t> &audio) {
@@ -217,6 +271,9 @@ static void vr_effects_with_roms(const char *dir)
 	assert(bass.effects != unfiltered_idle.effects);
 	const auto engine = render(1, true, 0), shared = render(11, false, 0x47);
 	assert(audible(engine.effects) && engine.effects != idle.effects);
+	const auto pending = render(1, true, 0, true, false, true);
+	const auto queued = render(1, true, 0, true, true, true);
+	assert(queued.live == pending.live && queued.effects == pending.effects);
 	assert(audible(shared.effects) && shared.effects != idle.effects);
 	const auto unfiltered = render(11, false, 0x47, false);
 	assert(shared.live == unfiltered.live);

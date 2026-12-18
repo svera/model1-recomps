@@ -1,4 +1,5 @@
 #include "m1audio.h"
+#include "../host/replay_fields.h"
 #include "../../third_party/ymfm/ymfm_opn.h"
 extern "C" {
 #include "../../third_party/musashi/m68k.h"
@@ -105,6 +106,111 @@ void m1audio::reset()
 	// without it the slice's last interpolation would often need a sample not produced yet.
 	m_dsb_buf.l.assign(DSB_LEAD, 0); m_dsb_buf.r.assign(DSB_LEAD, 0); m_dsb_buf.pos = 0;
 	find_idle_loops();
+}
+
+template<typename Archive> void m1audio::replay_state(Archive &ar, bool include_tx_queue)
+{
+	constexpr m68k_register_t registers[] = {
+		M68K_REG_D0, M68K_REG_D1, M68K_REG_D2, M68K_REG_D3, M68K_REG_D4, M68K_REG_D5, M68K_REG_D6, M68K_REG_D7,
+		M68K_REG_A0, M68K_REG_A1, M68K_REG_A2, M68K_REG_A3, M68K_REG_A4, M68K_REG_A5, M68K_REG_A6, M68K_REG_A7,
+		M68K_REG_PC, M68K_REG_SR, M68K_REG_USP, M68K_REG_ISP, M68K_REG_PREF_ADDR, M68K_REG_PREF_DATA,
+		M68K_REG_PPC, M68K_REG_IR, M68K_REG_STOPPED, M68K_REG_INT_LEVEL, M68K_REG_INSTR_MODE,
+		M68K_REG_RUN_MODE, M68K_REG_RESET_CYCLES, M68K_REG_VIRQ_STATE, M68K_REG_NMI_PENDING};
+	activate();
+	for (auto reg : registers) {
+		uint32_t value = 0;
+		if constexpr (!Archive::reading) value = m68k_get_reg(nullptr, reg);
+		ar(value);
+		if constexpr (Archive::reading) {
+			if (!ar.valid || (reg == M68K_REG_STOPPED && value > 3) ||
+				(reg == M68K_REG_INT_LEVEL && (value > 0x700 || (value & 0xff))) ||
+				(reg == M68K_REG_RESET_CYCLES && value > 1000) ||
+				(reg == M68K_REG_NMI_PENDING && value > 1)) { ar.valid = false; return; }
+			m68k_set_reg(reg, value);
+		}
+	}
+	ar.fixed(m_ram);
+	ar(m_bank1, m_bank2, m_music, m_effects, m_rx_latch, m_uart_mode_next, m_uart_cmd,
+		m_pcm_phase, m_ym_phase, m_out_phase, m_68k_carry, m_ym->timer);
+	if (m_bank1 > 3 || m_bank2 > 3 ||
+		!std::isfinite(m_music) || !std::isfinite(m_effects) || m_music < 0 || m_music > 1 ||
+		m_effects < 0 || m_effects > 1 || m_rx_latch < -1 || m_rx_latch > 255 ||
+		!std::isfinite(m_pcm_phase) || m_pcm_phase < 0 || m_pcm_phase >= 1 ||
+		!std::isfinite(m_ym_phase) || m_ym_phase < 0 || m_ym_phase >= 1 ||
+		!std::isfinite(m_out_phase) || m_out_phase < 0 || m_out_phase >= 1 ||
+		!std::isfinite(m_68k_carry) || std::abs(m_68k_carry) > 1000) { ar.valid = false; return; }
+	for (auto *queue : {&m_rx, &m_tx}) {
+		std::vector<uint8_t> bytes;
+		if constexpr (!Archive::reading)
+			if (queue != &m_tx || include_tx_queue) {
+				if (queue->size() > 4096) { ar.valid = false; return; }
+				bytes.assign(queue->begin(), queue->end());
+			}
+		ar(bytes);
+		if (bytes.size() > 4096) { ar.valid = false; return; }
+		if constexpr (Archive::reading) queue->assign(bytes.begin(), bytes.end());
+	}
+	m_pcm1.replay_state(ar);
+	m_pcm2.replay_state(ar);
+	for (auto *buffer : {&m_pcm_buf, &m_effects_buf, &m_ym_buf, &m_ym_effects_buf}) {
+		ar(buffer->l, buffer->r, buffer->pos);
+		if (buffer->l.size() != buffer->r.size() || buffer->l.size() > 1024 ||
+			!std::isfinite(buffer->pos) || buffer->pos < 0 || buffer->pos > 1024 ||
+			std::any_of(buffer->l.begin(), buffer->l.end(), [](float v) { return !std::isfinite(v) || std::abs(v) > 1e8; }) ||
+			std::any_of(buffer->r.begin(), buffer->r.end(), [](float v) { return !std::isfinite(v) || std::abs(v) > 1e8; }))
+			ar.valid = false;
+	}
+	std::vector<uint8_t> ym;
+	ymfm::ymfm_saved_state saved(ym, true);
+	m_ym->chip.save_restore(saved);
+	const size_t expected_ym = ym.size();
+	ar(ym);
+	if (ym.size() != expected_ym) { ar.valid = false; return; }
+	if constexpr (Archive::reading) {
+		if (!ar.valid) return;
+		ymfm::ymfm_saved_state restored(ym, false);
+		m_ym->chip.save_restore(restored);
+	}
+	auto route = m_effects_router ? m_effects_router->save_state() : std::vector<uint32_t>{};
+	ar(route);
+	if constexpr (Archive::reading)
+		if (m_effects_router ? !m_effects_router->load_state(route) : !route.empty()) ar.valid = false;
+}
+
+std::string m1audio::save_replay_state(std::vector<uint8_t> &out, bool include_tx_queue)
+{
+	if (m_dsb) return "replay sound snapshots do not support the Digital Sound Board";
+	try {
+		std::vector<uint8_t> bytes;
+		replay_fields::writer ar(bytes);
+		const uint32_t version = 1;
+		ar(version);
+		replay_state(ar, include_tx_queue);
+		if (!ar.valid || bytes.size() > MAX_STATE_BYTES) return "could not encode replay sound state";
+		out = std::move(bytes);
+		return {};
+	} catch (const std::bad_alloc &) {
+		return "could not allocate replay sound state";
+	}
+}
+
+std::string m1audio::load_replay_state(std::span<const uint8_t> bytes)
+{
+	if (m_dsb) return "replay sound snapshots do not support the Digital Sound Board";
+	if (bytes.size() > MAX_STATE_BYTES) return "replay sound state is too large";
+	try {
+		replay_fields::reader ar(bytes);
+		uint32_t version = 0;
+		ar(version);
+		if (!ar.valid || version != 1) return "unsupported replay sound state version";
+		replay_state(ar, true);
+		if (!ar.finished()) return "invalid replay sound state";
+		find_idle_loops();
+		m_slice = m_changes = 0;
+		return {};
+	} catch (const std::bad_alloc &) {
+		return "could not allocate replay sound state";
+	}
 }
 
 // ---- the sound program's busy loops ----

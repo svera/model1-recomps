@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <span>
+#include <vector>
 
 class audio_effects_router
 {
@@ -13,4 +14,6 @@ public:
 	// Bit n includes voice n of the selected MultiPCM in the effects mix.
 	virtual uint32_t pcm_mask(unsigned chip) const = 0;
 	virtual bool include_fm() const = 0;
+	virtual std::vector<uint32_t> save_state() const { return {}; }
+	virtual bool load_state(std::span<const uint32_t> state) { return state.empty(); }
 };

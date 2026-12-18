@@ -5,6 +5,7 @@
 #include "../../../src/rt/native.h"
 #include "../../../src/games/script.h"
 #include "../../../src/host/model1_lan.h"
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -338,7 +339,7 @@ struct delivery
 };
 
 static int asynchronous(const char *dir, bool impaired, bool grand_prix, int count, bool dropout,
-	bool results_compositor)
+	bool results_compositor, bool metadata_check)
 {
 	std::array<std::unique_ptr<model1>, 4> machines;
 	std::array<rec::context, 4> runtimes;
@@ -374,6 +375,9 @@ static int asynchronous(const char *dir, bool impaired, bool grand_prix, int cou
 	for (int p = 0; p < count; p++) next[p] = impaired ? p * 170000 : 0;
 	std::array<int, 4> previous{-1, -1, -1, -1}, races{}, race_frames{}, results{};
 	std::array<bool, 4> saw_results{};
+	std::array<bool, 4> checked_metadata{};
+	std::array<bool, 4> metadata_clock_extended{};
+	std::array<std::vector<uint32_t>, 4> lap_crossings;
 	int start_at = 2400, completed = 0;
 	int results_frames = 0, moving_results = 0, still_results = 0;
 	bool results_prepared = false, slide_changed_since_picture = false;
@@ -405,6 +409,7 @@ static int asynchronous(const char *dir, bool impaired, bool grand_prix, int cou
 			m.m_inputs[1] = uint8_t(~inputs.pressed[1]);
 			for (int channel = 0; channel < 3; channel++)
 				assert(m.set_analog_input(channel, uint8_t(inputs.analog[channel])));
+			if (metadata_check && p) assert(m.set_analog_input(1, 0x80));
 		}
 		for (int line = 0; line < model1::FRAME_LINES; line++) {
 			if (line == model1::FRAME_VBLANK && m.link()->ready() &&
@@ -439,6 +444,43 @@ static int asynchronous(const char *dir, bool impaired, bool grand_prix, int cou
 			return 1;
 		}
 		const int phase = m.work_ram()[0x1138];
+		if (metadata_check) {
+			// Give the scripted drivers enough time without changing their lap or elapsed-time counters.
+			if (phase == 0x14 && !metadata_clock_extended[p]) {
+				m.write32(0x50116c, 32000);
+				metadata_clock_extended[p] = true;
+			}
+			const uint32_t car = m.read32(0x501320);
+			if (phase == 0x14 && car >= 0x400d00 && car <= 0x403280 &&
+				m.read8(car + 0x70) == lap_crossings[p].size() + 1)
+				lap_crossings[p].push_back(m.read32(0x501168));
+			if (phase == 0x19 && !checked_metadata[p]) {
+				const auto result = game::vr::completed_race_result_for(m);
+				if (!result || lap_crossings[p].size() != 20) {
+					fprintf(stderr, "LAN metadata: cabinet %d did not finish with complete lap results\n", p + 1);
+					return 1;
+				}
+				uint32_t best = UINT32_MAX;
+				for (size_t lap = 0; lap < lap_crossings[p].size(); ++lap) {
+					const auto ticks = lap_crossings[p][lap] - (lap ? lap_crossings[p][lap - 1] : 0);
+					if (m.read32(0x501b80 + uint32_t(lap) * 4) != ticks) {
+						fprintf(stderr, "LAN metadata: cabinet %d lap %zu does not match the game clock\n", p + 1, lap + 1);
+						return 1;
+					}
+					best = std::min(best, ticks);
+				}
+				if (result->laps != 20 || result->best_lap_ticks != best ||
+					result->total_ticks != m.read32(0x501168)) return 1;
+				checked_metadata[p] = true;
+				fprintf(stderr, "LAN metadata: cabinet %d finished, best %u total %u ticks\n",
+					p + 1, result->best_lap_ticks, result->total_ticks);
+				if (p == 0) return 0;
+			}
+			if (p == 0 && phase == 0x1b && !checked_metadata[p]) {
+				fprintf(stderr, "LAN metadata: first cabinet did not finish\n");
+				return 1;
+			}
+		}
 		if (results_compositor && p == 0 && phase == 0x1b && !results_prepared) {
 			m.set_smooth(true);
 			m.set_drawing(true);
@@ -541,20 +583,25 @@ int main(int argc, char **argv)
 	network_group(3, true, true);
 	if (argc == 1) return 0;
 	if (argc < 3 || strcmp(argv[1], "--roms")) {
-		fprintf(stderr, "usage: vr_lan_test [--roms <regions> [--impaired] [--grand-prix] [--players 2|3|4] [--dropout] [--results-compositor]]\n");
+		fprintf(stderr, "usage: vr_lan_test [--roms <regions> [--impaired] [--grand-prix] [--players 2|3|4] [--dropout] [--results-compositor] [--metadata]]\n");
 		return 2;
 	}
 	bool impaired = false, grand_prix = false;
-	bool dropout = false, results_compositor = false;
+	bool dropout = false, results_compositor = false, metadata_check = false;
 	int count = 2;
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "--impaired")) impaired = true;
 		else if (!strcmp(argv[i], "--grand-prix")) grand_prix = true;
 		else if (!strcmp(argv[i], "--dropout")) dropout = true;
 		else if (!strcmp(argv[i], "--results-compositor")) results_compositor = true;
+		else if (!strcmp(argv[i], "--metadata")) metadata_check = true;
 		else if (!strcmp(argv[i], "--players") && i + 1 < argc) count = atoi(argv[++i]);
 		else return 2;
 	}
 	if (count < 2 || count > 4 || (dropout && count < 3)) return 2;
-	return asynchronous(argv[2], impaired, grand_prix, count, dropout, results_compositor);
+	if (metadata_check && (!grand_prix || impaired || dropout || results_compositor)) {
+		fprintf(stderr, "LAN metadata check requires an unimpaired Grand Prix without dropout or compositor checks\n");
+		return 2;
+	}
+	return asynchronous(argv[2], impaired, grand_prix, count, dropout, results_compositor, metadata_check);
 }

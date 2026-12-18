@@ -34,6 +34,9 @@
 #define TGP_FUNCTION(name) void name()
 enum { MAT_STACK_SIZE = 32 };
 
+namespace replay_blocks { class builder; struct archive; }
+namespace replay_pages { class encoder; }
+
 class model1 : public v60_bus
 {
 	friend struct model1_sky_test;
@@ -72,6 +75,7 @@ public:
 		std::array<std::vector<uint8_t>, 2> render_camera_follow;
 		std::array<std::optional<uint32_t>, 2> render_camera_targets;
 		std::array<std::vector<game::replay_camera_rig>, 2> render_camera_rigs;
+		std::array<std::vector<uint8_t>, 2> render_camera_inputs;
 		std::array<lightparam_t, 256> render_lightparams{};
 		std::vector<uint32_t> poly_ram, copro_ram;
 		segas24_tile::memory_state tile_memory;
@@ -160,6 +164,18 @@ public:
 	// In-memory presentation only: no CPU/device state and no simulation verification.
 	std::string capture_render_scene(std::shared_ptr<const render_scene> &previous, size_t &allocated);
 	std::string load_render_scene(const render_scene &scene);
+	// Portable-format prototypes; decoding is intended for an isolated presentation machine.
+	std::string encode_replay_scene(const render_scene &scene, replay_blocks::builder &builder, size_t &record,
+		replay_pages::encoder *compressed = nullptr);
+	std::string decode_replay_scene(const replay_blocks::archive &archive, size_t record,
+		std::shared_ptr<const render_scene> &scene, size_t &allocated);
+	struct shared_scene_encoder;
+	struct shared_scene_decoder;
+	std::shared_ptr<shared_scene_encoder> make_shared_scene_encoder(replay_blocks::builder &builder);
+	std::shared_ptr<shared_scene_decoder> make_shared_scene_decoder(const replay_blocks::archive &archive);
+	std::string encode_shared_scene(const render_scene &scene, shared_scene_encoder &encoder, size_t &record);
+	std::string decode_shared_scene(shared_scene_decoder &decoder, size_t record,
+		std::shared_ptr<const render_scene> &scene, size_t &allocated);
 	static size_t render_scene_3d_records(const render_scene &scene);
 	bool recorded_scene_has_model(uint32_t polygon) const;
 	void set_scene_recording(bool on) { m_scene_recording = on; }
@@ -169,6 +185,7 @@ public:
 	bool trace_simulation_phases = false;
 #endif
 	static constexpr int FRAME_LINES = 424, FRAME_VBLANK = 384;
+	static constexpr double SCANLINE_USEC = 656.0 / 16.0;
 	// One scanline, including begin/end-of-frame work at the boundaries.
 	void run_scanline();
 	int scanline() const { return m_scanline; }
@@ -178,6 +195,7 @@ public:
 	std::function<void(uint64_t, const m1comm &)> replay_link_observer;
 	std::function<std::optional<uint8_t>(uint64_t, int)> replay_sound_reply;
 	std::function<void(uint64_t, int, uint8_t)> replay_sound_observer;
+	std::map<const void *, std::function<void(uint64_t, int, uint8_t)>> replay_sound_command_observers;
 	void enable_link(m1comm::exchange transfer, bool external_clock = false, bool single_racer = false)
 	{
 		m_comm = std::make_unique<m1comm>(std::move(transfer));
@@ -454,6 +472,7 @@ public:
 	// Sound: the board runs alongside when enabled; its output (stereo, m1audio::OUT_RATE)
 	// collects here until the host takes it.
 	void enable_sound();
+	std::unique_ptr<m1audio> make_sound_board();
 	void set_volumes(float music, float effects);   // music / effects and voices, 1 = as the cabinet
 	m1audio *audio() { return m_audio.get(); }
 	std::vector<int16_t> m_audio_out;
@@ -594,6 +613,7 @@ private:
 		bool still = false;
 		std::array<float, 12> camera{};              // (video_traits::records) the camera as the list was written
 		std::vector<game::replay_camera_rig> replay_camera_rigs;
+		std::vector<uint8_t> replay_camera_inputs;
 		bool has_camera = false;
 		// (records) the camera's turn smoothed (blend_by_records): its rotation (a quaternion, w x y
 		// z) and turn a list (a rotation vector); 0: none, 1: from the camera as it is, 2: filtered
@@ -710,6 +730,9 @@ private:
 	void retain_culled_records(logic_frame &frame, const logic_frame &previous);
 	void record_frame(bool capture_empty = true);
 	template <typename Archive> void archive_render_scene(Archive &archive);
+	struct replay_fields_schema;
+	std::string encode_replay_fields(std::vector<uint8_t> &bytes, std::vector<size_t> *sections = nullptr);
+	std::string decode_replay_fields(std::span<const uint8_t> bytes);
 	void draw_capture();
 	bool smooth_matrix(uint32_t poly_adr, float *out);
 	void smooth_extra(size_t n, const std::array<float, 12> &local, float *out) const;
@@ -983,6 +1006,7 @@ private:
 	std::vector<uint8_t> m_list_camera_follow[2];
 	std::vector<game::record_visibility> m_list_visibility[2];
 	std::vector<game::replay_camera_rig> m_list_replay_camera_rigs[2];
+	std::vector<uint8_t> m_list_replay_camera_inputs[2];
 	uint64_t m_list_visibility_frame[2] = { ~0ull, ~0ull };
 	std::map<uint32_t, std::vector<game::render_object>> m_list_extra[2];
 	std::array<float, 12> m_list_camera[2]{};
