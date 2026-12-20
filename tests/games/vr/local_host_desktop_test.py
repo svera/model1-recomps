@@ -61,6 +61,32 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         print("VR Game pages: settings directly precede Back; changes restart and preserve local players")
         sys.exit(0)
 
+    if sys.argv[5:] == ["--single-filtered-composition"]:
+        script = data / "single-cabinet.script"
+        script.write_text("wait 100\npress 0 01 6\nwait 46\npress 0 10 6\nwait 200\npress 0 10 6\nwait 10000\n",
+                          encoding="utf-8")
+        for show_fps in (False, True):
+            (data / "settings.ini").write_text(
+                f"renderer_3d = 0\nscreen_filter = 2\ncrt_colours = 1\nshow_fps = {int(show_fps)}\n",
+                encoding="utf-8")
+            single_env = dict(env, SDL_RENDER_DRIVER="gpu", SDL_AUDIO_DRIVER="dummy", M1_SCRIPT=str(script),
+                              M1_WINDOW="640x480", M1_QUIT_AFTER="6300",
+                              M1_EVENTS_AT="10:Tab,6000:status,6002:esc,6004:Down,6006:Return,"
+                                           "6010:status,6012:esc,6014:status,6016:esc,6018:f4,6020:status,6040:close")
+            single_env.pop("M1_NO_GPU_RENDERER", None)
+            single = subprocess.run([str(vr), str(data), "--scale", "1"], env=single_env,
+                                    capture_output=True, text=True, timeout=120)
+            assert single.returncode == 0, single.stderr
+            states = re.findall(r"single cabinet: status phase=([0-9a-f]+) frame=(\d+) menu=(\d+) paused=(\d+) replay=(\d+)",
+                                single.stderr)
+            assert len(states) == 4 and [row[2:] for row in states[1:]] == [
+                ("0", "1", "1"), ("1", "1", "1"), ("0", "1", "1")
+            ], single.stderr
+            assert "CRT colours, brightness and gamma: not on this renderer" not in single.stderr, single.stderr
+            assert "unsupported ROM font character" not in single.stderr, single.stderr
+        print("VR single-cabinet replay: filtered toast, FPS and menu transitions passed")
+        sys.exit(0)
+
     if sys.argv[5:] in (["--single-quit-race"], ["--single-restart-race"]):
         restart = sys.argv[5] == "--single-restart-race"
         env["SDL_AUDIO_DRIVER"] = "dummy"
@@ -169,16 +195,16 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         audio = [int(value) for value in re.findall(r"two cabinets: audio paused=(-?\d+)", output)]
         assert audio == [0, 1, 1, 0], output
 
-        paused = run(
+        unpaused = run(
             bootstrap, frames=100000,
             timed_events="100:status,200:p,300:escape,500:status,900:status,"
                          "1000:escape,1200:status,1300:close")
         states = [(int(frame), int(mode), phase, int(menu)) for frame, mode, phase, menu in re.findall(
-            r"two cabinets: status frame=(\d+) cabinets=1 mode=(\d+) phase=([0-9a-f]+).*menu=(\d+)", paused)]
-        assert len(states) == 4 and states[0][1:3] == (18, "03"), paused
-        assert states[1][3] == states[2][3] == 1 and states[1][0] == states[2][0], paused
-        assert states[3][3] == 0 and states[3][0] > states[2][0], paused
-        print("VR attract menu: real mode-byte collision keeps running; explicit pause stays paused")
+            r"two cabinets: status frame=(\d+) cabinets=1 mode=(\d+) phase=([0-9a-f]+).*menu=(\d+)", unpaused)]
+        assert len(states) == 4 and states[0][1:3] == (18, "03"), unpaused
+        assert [state[3] for state in states] == [0, 1, 1, 0], unpaused
+        assert all(states[i + 1][0] > states[i][0] for i in range(3)), unpaused
+        print("VR attract menu: mode-byte collision keeps running and ignores pause")
         sys.exit(0)
 
     if sys.argv[5:] == ["--attract-menu"]:
@@ -200,13 +226,33 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         assert [row[0] for row in audio] == [0, 1, 1, 1, 0], attract
         assert all(row[1] == 0 for row in audio[1:4]), attract
 
-        paused = run(
+        unpaused = run(
             "10:tab,600:up-tab", frames=100000,
             timed_events="200:p,300:escape,500:status,1500:status,"
                          "1600:escape,1800:status,1900:close")
-        frames = [int(frame) for frame in re.findall(r"two cabinets: status frame=(\d+)", paused)]
-        assert len(frames) == 3 and frames[0] == frames[1] and frames[2] > frames[1], paused
-        print("VR attract menu: dismissal restores audio; simulation continues silently; explicit pause stays paused")
+        frames = [int(frame) for frame in re.findall(r"two cabinets: status frame=(\d+)", unpaused)]
+        assert len(frames) == 3 and frames[0] < frames[1] < frames[2], unpaused
+        print("VR attract menu: dismissal restores audio; simulation continues and ignores pause")
+        sys.exit(0)
+
+    if sys.argv[5:] == ["--single-attract-no-pause"]:
+        script = data / "single-attract.script"
+        script.write_text("wait 100000\n", encoding="utf-8")
+        single_env = dict(env, SDL_AUDIO_DRIVER="dummy", SDL_VIDEODRIVER="dummy", M1_SCRIPT=str(script),
+                          M1_QUIT_AFTER="850",
+                          M1_EVENTS_AT="10:tab,600:up-tab,700:status,702:p,720:status,722:p,740:status,"
+                                       "742:escape,760:status,762:escape,780:status,800:close")
+        single = subprocess.run([str(vr), str(data), "--scale", "1"], env=single_env,
+                                capture_output=True, text=True, timeout=120)
+        assert single.returncode == 0, single.stderr
+        states = re.findall(r"single cabinet: status phase=([0-9a-f]+) frame=(\d+) menu=(\d+) paused=(\d+) replay=(\d+)",
+                            single.stderr)
+        assert len(states) == 5 and all(row[0] in ("03", "07") for row in states), single.stderr
+        assert [row[2:] for row in states] == [
+            ("0", "0", "0"), ("0", "0", "0"), ("0", "0", "0"), ("1", "0", "0"), ("0", "0", "0")
+        ], single.stderr
+        assert all(int(states[i + 1][1]) > int(states[i][1]) for i in range(4)), single.stderr
+        print("VR single-cabinet attract: pause ignored and menu leaves simulation running")
         sys.exit(0)
 
     if sys.argv[5:] == ["--background-filter"]:

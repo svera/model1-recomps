@@ -1,6 +1,6 @@
 // Shared Model 1 runner: boots a title on the interpreter and writes frames as PNGs.
 //   model1run [--game vf|vr] [--scenario NAME] <regions dir> <frames> [every N] [outdir]
-// M1_CHAR_RAM_DUMP writes character RAM after the run; M1_VR_LANGUAGE selects VR's EEPROM language.
+// M1_CHAR_RAM_DUMP and M1_PALETTE_RAM_DUMP write RAM after the run; M1_VR_LANGUAGE selects VR's language.
 #include "../src/host/regions.h"
 #include "../src/host/png.h"
 #include "../src/host/backgrounds.h"
@@ -54,7 +54,8 @@ static void dump_ring(int)
 	_exit(1);
 }
 
-static bool dump_char_ram(model1 &machine, const char *path)
+template<typename ReadWord>
+static bool dump_words(const char *path, uint32_t word_count, ReadWord read_word)
 {
 	FILE *out = fopen(path, "wb");
 	if (!out) {
@@ -62,10 +63,10 @@ static bool dump_char_ram(model1 &machine, const char *path)
 		return false;
 	}
 	uint8_t bytes[8192];
-	for (uint32_t first = 0; first < 0x40000; first += sizeof(bytes) / 2) {
-		const uint32_t count = std::min<uint32_t>(sizeof(bytes) / 2, 0x40000 - first);
+	for (uint32_t first = 0; first < word_count; first += sizeof(bytes) / 2) {
+		const uint32_t count = std::min<uint32_t>(sizeof(bytes) / 2, word_count - first);
 		for (uint32_t i = 0; i < count; i++) {
-			const uint16_t word = machine.char_word(first + i);
+			const uint16_t word = read_word(first + i);
 			bytes[i * 2] = uint8_t(word >> 8);
 			bytes[i * 2 + 1] = uint8_t(word);
 		}
@@ -282,7 +283,10 @@ int main(int argc, char **argv)
 		}
 	}
 	if (const char *path = getenv("M1_CHAR_RAM_DUMP")) {
-		if (!dump_char_ram(m, path)) return 1;
+		if (!dump_words(path, 0x40000, [&](uint32_t i) { return m.char_word(i); })) return 1;
+	}
+	if (const char *path = getenv("M1_PALETTE_RAM_DUMP")) {
+		if (!dump_words(path, 0x1000, [&](uint32_t i) { return m.palette_word(i); })) return 1;
 	}
 	if (raw) fclose(raw);
 	if (profile_frames) {

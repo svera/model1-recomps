@@ -3981,6 +3981,86 @@ static void solo_race_type_with_roms(const char *dir, bool native)
 
 int main(int argc, char **argv)
 {
+	if (argc == 3 && std::string(argv[2]) == "--menu-title-font") {
+		model1 machine(load_regions(argv[1], game::vr::ID));
+		auto host = make_game_host();
+		bool pc_mode = true;
+		host_context context{.machine = machine, .pc_mode = pc_mode};
+		host->start(context);
+		const auto titles = host->menu_titles();
+		assert(titles.paused.width == 106 && titles.paused.height == 24);
+		assert(titles.menu.width == 70 && titles.menu.height == 24);
+		for (char c : {'A', 'Z', '<', '>'}) {
+			const auto &image = titles.options[c - 0x20];
+			assert(image.width == 8 && image.height == 16 && image.rgba.size() == 8 * 16 * 4);
+			bool ink = false;
+			for (size_t i = 3; i < image.rgba.size(); i += 4) ink |= image.rgba[i] != 0;
+			assert(ink);
+		}
+		bool black = false, colored = false;
+		for (int c = 0x20; c <= 0x5f; ++c) {
+			const auto &option = titles.options[c - 0x20].rgba;
+			for (size_t i = 0; i < option.size(); i += 4) {
+				if (!option[i + 3]) continue;
+				if (option[i] || option[i + 1] || option[i + 2]) colored = true;
+				else black = true;
+			}
+		}
+		assert(!black && colored);
+		for (const char c : std::string("0123456789:<>")) {
+			const auto &option = titles.options[c - 0x20].rgba;
+			const auto &outlined = titles.replay_options[c - 0x20];
+			assert(outlined.width == 8 && outlined.height == 16 && outlined.rgba.size() == option.size());
+			bool outline = false;
+			for (size_t i = 0; i < option.size(); i += 4) {
+				assert(std::equal(option.begin() + i, option.begin() + i + 3, outlined.rgba.begin() + i));
+				if (outlined.rgba[i + 3] && !outlined.rgba[i] && !outlined.rgba[i + 1] && !outlined.rgba[i + 2]) {
+					assert(!option[i + 3]);
+					outline = true;
+				} else assert(option[i + 3] == outlined.rgba[i + 3]);
+			}
+			assert(outline);
+		}
+		const auto &option_a = titles.options['A' - 0x20].rgba;
+		for (size_t i = 0; i < option_a.size(); i += 4)
+			if (option_a[i + 3])
+				assert(option_a[i] == 255 && option_a[i + 1] == 239 && option_a[i + 2] == 66);
+		bool heading_yellow = false;
+		for (size_t i = 0; i < titles.paused.rgba.size(); i += 4)
+			heading_yellow |= titles.paused.rgba[i + 3] && titles.paused.rgba[i] == 255 &&
+				titles.paused.rgba[i + 1] == 239 && titles.paused.rgba[i + 2] == 66;
+		assert(heading_yellow);
+		assert(titles.options['a' - 0x20].rgba.empty());
+		assert(titles.options['`' - 0x20].rgba.empty());
+		for (char c : {'A', 'a', 'Z', 'z'}) {
+			const auto &image = titles.descriptions[c - 0x20];
+			assert(image.width == 8 && image.height == 8 && image.rgba.size() == 8 * 8 * 4);
+			bool ink = false;
+			for (size_t i = 3; i < image.rgba.size(); i += 4) ink |= image.rgba[i] != 0;
+			assert(ink);
+		}
+		assert(titles.descriptions['A' - 0x20].rgba != titles.descriptions['a' - 0x20].rgba);
+		black = colored = false;
+		const auto &description_a = titles.descriptions['A' - 0x20].rgba;
+		for (size_t i = 0; i < description_a.size(); i += 4) {
+			if (!description_a[i + 3]) continue;
+			if (description_a[i] || description_a[i + 1] || description_a[i + 2]) colored = true;
+			else black = true;
+		}
+		assert(black && colored);
+		for (const auto *image : {&titles.paused, &titles.menu}) {
+			assert(image->rgba.size() == size_t(image->width * image->height * 4));
+			for (int c = 0; c < (image->width + 2) / 18; c++) {
+				bool ink = false;
+				for (int y = 0; y < image->height; y++)
+					for (int x = c * 18; x < c * 18 + 16; x++)
+						ink |= image->rgba[(size_t(y) * image->width + x) * 4 + 3] != 0;
+				assert(ink);
+			}
+		}
+		puts("VR menu title font: both ROM captions decoded");
+		return 0;
+	}
 	if ((argc == 3 || argc == 4) && std::string(argv[2]) == "--solo-race-type") {
 		solo_race_type_with_roms(argv[1], argc == 4 && std::string(argv[3]) == "--native");
 		return 0;

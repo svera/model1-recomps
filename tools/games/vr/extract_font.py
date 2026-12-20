@@ -12,16 +12,41 @@ import struct
 import zlib
 
 WORD_COUNT = 0x40000
+PALETTE_WORD_COUNT = 0x1000
 ASCII_8X8 = range(0x20, 0x7f)
 FONT_CODES_8X16 = range(0x20, 0x100)
 FONT_8X16_BASE = (0x83 << 7) - 0x40
+FONT_CODES_2X3 = range(0x20, 0x85)
+RANKING_GLYPH_TABLE = 0x2f2456
 
 
-def read_words(path):
+def read_words(path, count=WORD_COUNT):
     data = pathlib.Path(path).read_bytes()
-    if len(data) != WORD_COUNT * 2:
-        raise ValueError(f"{path}: expected {WORD_COUNT * 2} bytes, got {len(data)}")
-    return struct.unpack(f">{WORD_COUNT}H", data)
+    if len(data) != count * 2:
+        raise ValueError(f"{path}: expected {count * 2} bytes, got {len(data)}")
+    return struct.unpack(f">{count}H", data)
+
+
+def read_ranking_table(path):
+    with pathlib.Path(path).open("rb") as source:
+        source.seek(RANKING_GLYPH_TABLE)
+        data = source.read(64 * 6)
+    if len(data) != 64 * 6:
+        raise ValueError(f"{path}: missing VR ranking glyph table at 0x{RANKING_GLYPH_TABLE:x}")
+    return data
+
+
+def palette_rgba(palette, tile_code, pen, palette_line_bits=0):
+    if pen == 0:
+        return (0, 0, 0, 0)
+    line = ((tile_code >> 7) | palette_line_bits) & 0xff
+    color = palette[line * 16 + pen]
+    channels = []
+    for shift in (0, 5, 10):
+        value = (color >> shift) & 31
+        value = (value << 3) | (value >> 2)
+        channels.append(value if color & 0x8000 else value >> 1)
+    return (*channels, 255)
 
 
 def tile_pixels(words, code):
@@ -48,7 +73,7 @@ def compose_tiles(words, codes, columns, rows):
     return pixels
 
 
-def make_glyph(words, codepoint, codes, columns, rows, source_code=None, ink_pens=(1,)):
+def make_glyph(words, codepoint, codes, columns, rows, source_code=None):
     width, height = columns * 8, rows * 8
     pixels = compose_tiles(words, codes, columns, rows)
     return {
@@ -61,7 +86,6 @@ def make_glyph(words, codepoint, codes, columns, rows, source_code=None, ink_pen
         "bearing_y": height,
         "tile_codes": codes,
         "source_code": source_code,
-        "ink_pens": ink_pens,
         "pixels": pixels,
     }
 
@@ -71,36 +95,41 @@ def png_chunk(kind, data):
             struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff))
 
 
-def write_png(path, glyphs, width, height):
+def write_png(path, glyphs, width, height, palette, palette_line_bits, pen_indices=False):
     columns = 16
     rows = math.ceil(len(glyphs) / columns)
     padding = 1
     cell_width, cell_height = width + padding * 2, height + padding * 2
     image_width, image_height = columns * cell_width, rows * cell_height
-    rgba = bytearray(image_width * image_height * 4)
+    channels = 1 if pen_indices else 4
+    pixels = bytearray(image_width * image_height * channels)
     for index, glyph in enumerate(glyphs):
         ox = (index % columns) * cell_width + padding
         oy = (index // columns) * cell_height + padding
         for y, row in enumerate(glyph["pixels"]):
             for x, pen in enumerate(row):
-                if pen in glyph["ink_pens"]:
-                    pixel = ((oy + y) * image_width + ox + x) * 4
-                    rgba[pixel:pixel + 4] = b"\xff\xff\xff\xff"
+                pixel = ((oy + y) * image_width + ox + x) * channels
+                if pen_indices:
+                    pixels[pixel] = pen
+                else:
+                    tile = glyph["tile_codes"][(y // 8) * (width // 8) + x // 8]
+                    pixels[pixel:pixel + 4] = bytes(palette_rgba(palette, tile, pen, palette_line_bits))
 
     scanlines = bytearray()
-    stride = image_width * 4
+    stride = image_width * channels
     for y in range(image_height):
         scanlines.append(0)
-        scanlines.extend(rgba[y * stride:(y + 1) * stride])
+        scanlines.extend(pixels[y * stride:(y + 1) * stride])
     data = (b"\x89PNG\r\n\x1a\n" +
-            png_chunk(b"IHDR", struct.pack(">2I5B", image_width, image_height, 8, 6, 0, 0, 0)) +
+            png_chunk(b"IHDR", struct.pack(">2I5B", image_width, image_height, 8,
+                                            0 if pen_indices else 6, 0, 0, 0)) +
             png_chunk(b"IDAT", zlib.compress(scanlines)) +
             png_chunk(b"IEND", b""))
     pathlib.Path(path).write_bytes(data)
     return image_width, image_height, cell_width, cell_height
 
 
-def write_metadata(path, font_name, glyphs, atlas):
+def write_metadata(path, font_name, glyphs, atlas, palette, palette_line_bits):
     image_width, image_height, cell_width, cell_height = atlas
     metadata = {
         "font": font_name,
@@ -113,70 +142,41 @@ def write_metadata(path, font_name, glyphs, atlas):
             "cell_width": cell_width,
             "cell_height": cell_height,
             "padding": 1,
+            "color_mode": "captured_palette",
+            "pen_indices_file": pathlib.Path(path).with_suffix(".pens.png").name,
+            "palette_line_bits": palette_line_bits,
         },
         "glyphs": [],
     }
+    lines = sorted({((tile >> 7) | palette_line_bits) & 0xff
+                    for glyph in glyphs for tile in glyph["tile_codes"]})
+    metadata["palettes"] = {str(line): list(palette[line * 16:(line + 1) * 16]) for line in lines}
     for index, glyph in enumerate(glyphs):
         record = {
             key: glyph[key] for key in
             ("codepoint", "character", "width", "height", "advance", "bearing_x", "bearing_y", "tile_codes")
         }
-        record["foreground_pens"] = list(glyph["ink_pens"])
+        record["foreground_pens"] = list(range(1, 16))
         if glyph["source_code"] is not None:
             record["source_code"] = glyph["source_code"]
         record.update({
             "atlas_x": (index % 16) * cell_width + 1,
             "atlas_y": (index // 16) * cell_height + 1,
-            "blank": not any(pen in glyph["ink_pens"] for row in glyph["pixels"] for pen in row),
+            "blank": not any(pen for row in glyph["pixels"] for pen in row),
         })
         metadata["glyphs"].append(record)
     pathlib.Path(path).write_text(json.dumps(metadata, indent=2, ensure_ascii=True) + "\n")
 
 
-def write_bdf(path, glyphs, width, height):
-    lines = [
-        "STARTFONT 2.1",
-        f"FONT -Model1-VR-{width}x{height}-medium-r-normal--{height}-75-75-75-c-80-ISO10646-1",
-        f"SIZE {height} 72 72",
-        f"FONTBOUNDINGBOX {width} {height} 0 0",
-        "STARTPROPERTIES 4",
-        f'FONT_ASCENT {height}',
-        "FONT_DESCENT 0",
-        "CHARSET_REGISTRY \"ISO10646\"",
-        "CHARSET_ENCODING \"1\"",
-        "ENDPROPERTIES",
-        f"CHARS {len(glyphs)}",
-    ]
-    for glyph in glyphs:
-        codepoint = glyph["codepoint"]
-        lines.extend([
-            f"STARTCHAR U+{codepoint:04X}",
-            f"ENCODING {codepoint}",
-            f"SWIDTH {round(width * 1000 / height)} 0",
-            f"DWIDTH {width} 0",
-            f"BBX {width} {height} 0 0",
-            "BITMAP",
-        ])
-        for row in glyph["pixels"]:
-            packed = bytearray((width + 7) // 8)
-            for x, pen in enumerate(row):
-                if pen in glyph["ink_pens"]:
-                    packed[x // 8] |= 1 << (7 - x % 8)
-            lines.append(packed.hex().upper())
-        lines.append("ENDCHAR")
-    lines.append("ENDFONT")
-    pathlib.Path(path).write_text("\n".join(lines) + "\n")
-
-
-def export_font(out_dir, name, glyphs, width, height):
+def export_font(out_dir, name, glyphs, width, height, palette, palette_line_bits=0):
     stem = f"vr-{name}"
     png_path = out_dir / f"{stem}.png"
     json_path = out_dir / f"{stem}.json"
-    bdf_path = out_dir / f"{stem}.bdf"
-    atlas = write_png(png_path, glyphs, width, height)
-    write_metadata(json_path, name, glyphs, atlas)
-    write_bdf(bdf_path, glyphs, width, height)
-    return png_path, json_path, bdf_path
+    pens_path = out_dir / f"{stem}.pens.png"
+    atlas = write_png(png_path, glyphs, width, height, palette, palette_line_bits)
+    write_png(pens_path, glyphs, width, height, palette, palette_line_bits, pen_indices=True)
+    write_metadata(json_path, name, glyphs, atlas, palette, palette_line_bits)
+    return png_path, pens_path, json_path
 
 
 def make_font_sets(words):
@@ -193,39 +193,65 @@ def make_font_sets(words):
             source_code=source_code if codepoint >= 0xe000 else None
         ))
 
-    large_symbols = []
-    for digit in range(10):
-        codepoint = ord("0") + digit
-        first = (0x8400 + (digit + 0x10) * 6) & 0x3fff
-        large_symbols.append(make_glyph(
-            words, codepoint, [first + i for i in range(6)], 2, 3, ink_pens=tuple(range(1, 16))
-        ))
-    for source_code in (0x83, 0x84):
-        codepoint = 0xe000 + source_code
-        first = ((source_code - 0x20) * 6 + (8 << 7)) & 0x3fff
-        large_symbols.append(make_glyph(
-            words, codepoint, [first + i for i in range(6)], 2, 3, source_code=source_code,
-            ink_pens=tuple(range(1, 16))
-        ))
+    bank2_8x16 = [
+        make_glyph(words, codepoint, [codepoint * 2 + 0xc0, codepoint * 2 + 0xc1], 1, 2)
+        for codepoint in range(0x20, 0x60)
+    ]
+
+    large_fonts = []
+    for selector in (8, 0xd):
+        glyphs = []
+        for source_code in FONT_CODES_2X3:
+            is_ascii = source_code < 0x60 or 0x61 <= source_code <= 0x7a
+            codepoint = source_code if is_ascii else 0xe000 + source_code
+            first = (selector << 7) + (source_code - 0x20) * 6
+            glyphs.append(make_glyph(
+                words, codepoint, [first + i for i in range(6)], 2, 3,
+                source_code=source_code if not is_ascii else None
+            ))
+        large_fonts.append(glyphs)
     return [
         ("8x8", ascii_8x8, 8, 8),
         ("8x16", ascii_8x16, 8, 16),
-        ("2x3", large_symbols, 16, 24),
+        ("8x16-bank2", bank2_8x16, 8, 16),
+        ("2x3", large_fonts[0], 16, 24),
+        ("2x3-bankd", large_fonts[1], 16, 24),
     ]
+
+
+def make_ranking_font(words, table):
+    glyphs = []
+    for source_code in range(0x20, 0x60):
+        mapped = (source_code in (0x20, 0x22, 0x27, 0x2d, 0x2e, 0x2f) or
+                  0x30 <= source_code <= 0x39 or 0x41 <= source_code <= 0x5a)
+        codepoint = source_code if mapped else 0xe000 + source_code
+        offset = (source_code & 0x3f) * 6
+        tiles = [0x200 | code for code in table[offset:offset + 6]]
+        glyphs.append(make_glyph(words, codepoint, tiles, 2, 3, source_code=source_code))
+    return glyphs
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("char_ram", help="big-endian 0x40000-word character RAM dump")
     parser.add_argument("output_dir", type=pathlib.Path)
+    parser.add_argument("--palette-ram", required=True, help="big-endian 0x1000-word tile palette RAM dump")
+    parser.add_argument("--maincpu", help="VR maincpu.bin with the ranking glyph table")
     args = parser.parse_args()
     try:
         words = read_words(args.char_ram)
+        palette = read_words(args.palette_ram, PALETTE_WORD_COUNT)
+        ranking_table = read_ranking_table(args.maincpu) if args.maincpu else None
     except (OSError, ValueError) as error:
         parser.error(str(error))
     args.output_dir.mkdir(parents=True, exist_ok=True)
     for name, glyphs, width, height in make_font_sets(words):
-        output = export_font(args.output_dir, name, glyphs, width, height)
+        output = export_font(args.output_dir, name, glyphs, width, height, palette,
+                             palette_line_bits=0x80 if name == "8x16" else 0)
+        print("wrote " + ", ".join(str(path) for path in output))
+    if ranking_table is not None:
+        output = export_font(args.output_dir, "ranking-2x3", make_ranking_font(words, ranking_table), 16, 24,
+                             palette)
         print("wrote " + ", ".join(str(path) for path in output))
 
 

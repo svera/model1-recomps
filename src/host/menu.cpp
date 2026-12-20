@@ -1,5 +1,6 @@
 #include "menu.h"
 #include "cabinet_display.h"
+#include "menu_pixel_font.h"
 #include <limits>
 #include <RmlUi/Core.h>
 #include "RmlUi_Platform_SDL.h"
@@ -8,17 +9,53 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
+#include <charconv>
+#include <unordered_set>
+#include <utility>
 
 namespace {
 
 class menu_renderer final : public RenderInterface_SDL
 {
 public:
-	menu_renderer(SDL_Renderer *renderer, menu_image image)
-		: RenderInterface_SDL(renderer), image(std::move(image)) {}
+	menu_renderer(SDL_Renderer *renderer, menu_image image, menu_title_images titles)
+		: RenderInterface_SDL(renderer), image(std::move(image)), titles(std::move(titles)) {}
 
 	Rml::TextureHandle LoadTexture(Rml::Vector2i &dimensions, const Rml::String &source) override
 	{
+		const menu_image *title = nullptr;
+		if (source.ends_with("/menu-title-paused.rom")) title = &titles.paused;
+		else if (source.ends_with("/menu-title-menu.rom")) title = &titles.menu;
+		else {
+			const size_t slash = source.find_last_of("/\\");
+			const std::string_view name(source.data() + (slash == std::string::npos ? 0 : slash + 1),
+				source.size() - (slash == std::string::npos ? 0 : slash + 1));
+			const std::string_view prefix = name.starts_with("menu-replay-glyph-") ? "menu-replay-glyph-" :
+				name.starts_with("menu-small-glyph-") ? "menu-small-glyph-" :
+				name.starts_with("menu-glyph-") ? "menu-glyph-" : "";
+			if (!prefix.empty() && name.ends_with(".rom")) {
+				const auto number = name.substr(prefix.size(), name.size() - prefix.size() - 4);
+				int code = 0;
+				const auto parsed = std::from_chars(number.data(), number.data() + number.size(), code);
+				const auto &glyphs = prefix == "menu-small-glyph-" ? titles.descriptions :
+					prefix == "menu-replay-glyph-" ? titles.replay_options : titles.options;
+				if (parsed.ec == std::errc{} && parsed.ptr == number.data() + number.size() &&
+					code >= 0x20 && code <= 0x7e && !glyphs[code - 0x20].rgba.empty())
+					title = &glyphs[code - 0x20];
+			}
+		}
+		if (title) {
+			dimensions = {title->width, title->height};
+			const auto texture = GenerateTexture({title->rgba.data(), title->rgba.size()}, dimensions);
+			if (!texture)
+				fprintf(stderr, "menu: could not create title texture: %s\n", SDL_GetError());
+			else {
+				pixel_font_textures.insert(texture);
+				if (!SDL_SetTextureScaleMode(reinterpret_cast<SDL_Texture *>(texture), SDL_SCALEMODE_NEAREST))
+					fprintf(stderr, "menu: could not set title texture scaling: %s\n", SDL_GetError());
+			}
+			return texture;
+		}
 		if (source.ends_with("/replay-wheel.rom")) {
 			dimensions = {image.width, image.height};
 			const auto texture = GenerateTexture({image.rgba.data(), image.rgba.size()}, dimensions);
@@ -37,8 +74,58 @@ public:
 		return RenderInterface_SDL::LoadTexture(dimensions, source);
 	}
 
+	void RenderGeometry(Rml::CompiledGeometryHandle geometry, Rml::Vector2f translation, Rml::TextureHandle texture) override
+	{
+		if (pixel_font_textures.contains(texture)) {
+			if (transform_active) {
+				if (!transform_invertible) {
+					fprintf(stderr, "menu: non-invertible pixel font transform\n");
+					return;
+				}
+				const auto point = pixel_transform * Rml::Vector4f(translation.x, translation.y, 0, 1);
+				if (point.w == 0) {
+					fprintf(stderr, "menu: invalid pixel font transform\n");
+					return;
+				}
+				const auto snapped = pixel_inverse * Rml::Vector4f(
+					std::round(point.x / point.w) * point.w, std::round(point.y / point.w) * point.w, point.z, point.w);
+				if (snapped.w == 0) {
+					fprintf(stderr, "menu: invalid inverse pixel font transform\n");
+					return;
+				}
+				translation = {snapped.x / snapped.w, snapped.y / snapped.w};
+			} else {
+				translation = {std::round(translation.x), std::round(translation.y)};
+			}
+		}
+		RenderInterface_SDL::RenderGeometry(geometry, translation, texture);
+	}
+
+	void SetTransform(const Rml::Matrix4f *transform) override
+	{
+		RenderInterface_SDL::SetTransform(transform);
+		transform_active = transform != nullptr;
+		if (transform) {
+			pixel_transform = *transform;
+			pixel_inverse = *transform;
+			transform_invertible = pixel_inverse.Invert();
+		}
+	}
+
+	void ReleaseTexture(Rml::TextureHandle texture) override
+	{
+		pixel_font_textures.erase(texture);
+		RenderInterface_SDL::ReleaseTexture(texture);
+	}
+
 private:
 	menu_image image;
+	menu_title_images titles;
+	std::unordered_set<Rml::TextureHandle> pixel_font_textures;
+	Rml::Matrix4f pixel_transform;
+	Rml::Matrix4f pixel_inverse;
+	bool transform_active = false;
+	bool transform_invertible = false;
 };
 
 std::string escape(const std::string &s)
@@ -51,6 +138,75 @@ std::string escape(const std::string &s)
 		else o += c;
 	}
 	return o;
+}
+
+enum class rom_font { option, replay_option, description, hint };
+constexpr size_t hint_glyph_advance_dp = 9;
+
+float game_font_width_scale(float dp_ratio)
+{
+	// The arcade's 496-pixel-wide picture fills a 512-by-384 display.
+	return dp_ratio * (720.0f / 384.0f) * (512.0f / 496.0f);
+}
+
+std::string rom_text(const std::string &text, bool enabled, rom_font font, bool *used_rom = nullptr)
+{
+	const bool description = font == rom_font::description || font == rom_font::hint;
+	if (used_rom) *used_rom = false;
+	if (!enabled) return escape(text);
+	for (unsigned char c : text) {
+		if (c < 0x20 || c == '\\' || c == '`' ||
+			(description ? c > 0x7e : (c > 0x5f && (c < 'a' || c > 'z')))) {
+			fprintf(stderr, "menu: text contains unsupported ROM font character 0x%02x; using standard font\n", c);
+			return escape(text);
+		}
+	}
+	if (used_rom) *used_rom = true;
+	std::string rml;
+	const std::string_view glyph_class = font == rom_font::hint ? "rom-hint-glyph" :
+		description ? "rom-description-glyph" : "rom-option-glyph";
+	const std::string_view glyph_prefix = description ? "menu-small-glyph-" :
+		font == rom_font::replay_option ? "menu-replay-glyph-" : "menu-glyph-";
+	for (size_t i = 0; i < text.size();) {
+		if (text[i] == ' ') {
+			rml += "<img class=\"" + std::string(glyph_class) + "\" src=\"" +
+				std::string(glyph_prefix) + "32.rom\" alt=\" \" />";
+			++i;
+			continue;
+		}
+		const size_t end = text.find(' ', i);
+		const size_t word_end = end == std::string::npos ? text.size() : end;
+		// Match the glyph width and margin in menu.rcss so words wrap as units.
+		const size_t glyph_advance_dp = font == rom_font::hint ? hint_glyph_advance_dp : description ? 13 : 14;
+		const std::string_view word_class = font == rom_font::hint ? "rom-hint-word" :
+			description ? "rom-description-word" : "rom-option-text-word";
+		rml += "<span class=\"rom-option-word " + std::string(word_class) + "\" style=\"width: " +
+			std::to_string((word_end - i) * glyph_advance_dp) + "dp;\">";
+		for (; i < word_end; ++i) {
+			const unsigned char c = static_cast<unsigned char>(text[i]);
+			const unsigned char glyph = !description && c >= 'a' && c <= 'z' ? c - ('a' - 'A') : c;
+			rml += "<img class=\"" + std::string(glyph_class) +
+				std::string(!description && c == ',' ? " comma" : "") +
+				"\" src=\"" + std::string(glyph_prefix) + std::to_string(glyph) +
+				".rom\" alt=\"&#" + std::to_string(c) + ";\" />";
+		}
+		rml += "</span>";
+	}
+	return rml;
+}
+
+void set_option_border(Rml::Element *row, bool bordered)
+{
+	if (!row) return;
+	Rml::ElementList glyphs;
+	row->GetElementsByClassName(glyphs, "rom-option-glyph");
+	const std::string_view from = bordered ? "menu-glyph-" : "menu-replay-glyph-";
+	const std::string_view to = bordered ? "menu-replay-glyph-" : "menu-glyph-";
+	for (auto *glyph : glyphs) {
+		const auto source = glyph->GetAttribute<Rml::String>("src", "");
+		if (source.starts_with(from))
+			glyph->SetAttribute("src", std::string(to) + source.substr(from.size()));
+	}
 }
 
 int first_selectable(const menu_page &p)
@@ -131,8 +287,10 @@ struct menu_listener : Rml::EventListener
 		if (ev.GetId() == Rml::EventId::Click) {
 			const menu_item &it = menu->m_stack.back().items[i];
 			Rml::Element *t = ev.GetTargetElement();
+			bool back = false;
+			for (; t && t != e; t = t->GetParentNode()) back |= t->IsClassSet("back");
 			if (it.activate) menu->activate();
-			else if (it.change) menu->click_change(t && t->IsClassSet("back") ? -1 : +1);   // (the "<" steps back)
+			else if (it.change) menu->click_change(back ? -1 : +1);   // (the "<" steps back)
 		}
 	}
 };
@@ -146,9 +304,19 @@ struct game_menu::impl
 	Rml::Context *ctx = nullptr;
 	Rml::ElementDocument *doc = nullptr;
 	Rml::ElementDocument *overlay = nullptr;   // drawn over the game, menu or not (the FPS)
+	bool rom_titles = false;
+	bool rom_options = false;
+	bool rom_replay_options = false;
+	bool rom_descriptions = false;
 	SDL_FRect overlay_viewport{};
 	float overlay_scale = 0;
 	bool rows_dirty = true;
+	bool rom_layout_dirty = true;
+	float rom_layout_ratio = 0;
+	bool replay_layout_dirty = true;
+	float replay_layout_ratio = 0;
+	float replay_layout_scale = 0;
+	std::string replay_speed, replay_elapsed, replay_duration;
 	menu_listener listener;
 };
 
@@ -169,7 +337,9 @@ void game_menu::set_fps(const std::string &text)
 {
 	if (!m->overlay || text == m_fps) return;
 	m_fps = text;
-	if (Rml::Element *e = m->overlay->GetElementById("fps")) e->SetInnerRML(escape(text));
+	if (Rml::Element *e = m->overlay->GetElementById("fps"))
+		e->SetInnerRML(rom_text(text, m->rom_options, rom_font::option));
+	m->replay_layout_dirty = true;
 	show_overlay();
 }
 
@@ -199,6 +369,11 @@ bool game_menu::set_notice(const std::string &text, bool over_menu, notice_style
 	auto *element = m->overlay->GetElementById("notice");
 	if (!element) return false;
 	if (text == m_notice && over_menu == m_notice_over_menu && style == m_notice_style) return true;
+	if (m_notice_style == notice_style::progress && style != notice_style::progress) {
+		element->RemoveProperty(Rml::PropertyId::Height);
+		element->RemoveProperty(Rml::PropertyId::Left);
+		element->RemoveProperty(Rml::PropertyId::Right);
+	}
 	m_notice = text;
 	m_notice_over_menu = over_menu;
 	m_notice_style = style;
@@ -219,6 +394,9 @@ bool game_menu::set_replay_progress(double fraction, const std::string &speed, c
 		notice->SetClass("progress", true);
 		notice->SetInnerRML("<div id=\"replay-elapsed\"></div><div id=\"replay-track\"><div id=\"replay-fill\"></div>"
 			"<div id=\"replay-marker\"></div></div><div id=\"replay-duration\"></div>");
+		m->replay_speed.clear();
+		m->replay_elapsed.clear();
+		m->replay_duration.clear();
 	}
 	auto *fill = notice->GetElementById("replay-fill");
 	auto *marker = notice->GetElementById("replay-marker");
@@ -228,11 +406,23 @@ bool game_menu::set_replay_progress(double fraction, const std::string &speed, c
 	const Rml::Property position(float(fraction * 100), Rml::Unit::PERCENT);
 	fill->SetProperty(Rml::PropertyId::Width, position);
 	marker->SetProperty(Rml::PropertyId::Left, position);
-	const auto label = escape(speed), time = escape(duration);
-	if (marker->GetInnerRML() != label) marker->SetInnerRML(label);
-	if (total->GetInnerRML() != time) total->SetInnerRML(time);
-	const auto elapsed_time = escape(elapsed);
-	if (current->GetInnerRML() != elapsed_time) current->SetInnerRML(elapsed_time);
+	if (m->replay_speed != speed) {
+		marker->SetInnerRML(rom_text(speed, m->rom_options, rom_font::option));
+		m->replay_speed = speed;
+		m->replay_layout_dirty = true;
+	}
+	if (m->replay_duration != duration) {
+		total->SetInnerRML(rom_text(duration, m->rom_options,
+			m->rom_replay_options ? rom_font::replay_option : rom_font::option));
+		m->replay_duration = duration;
+		m->replay_layout_dirty = true;
+	}
+	if (m->replay_elapsed != elapsed) {
+		current->SetInnerRML(rom_text(elapsed, m->rom_options,
+			m->rom_replay_options ? rom_font::replay_option : rom_font::option));
+		m->replay_elapsed = elapsed;
+		m->replay_layout_dirty = true;
+	}
 	m_notice = duration;
 	m_notice_over_menu = false;
 	m_notice_style = notice_style::progress;
@@ -292,8 +482,9 @@ void game_menu::toast(const std::string &text, double seconds, toast_side side)
 	if (!m->overlay) return;
 	if (Rml::Element *e = m->overlay->GetElementById("toast")) {
 		e->SetClass("left", side == toast_side::left);
-		e->SetInnerRML(text.empty() ? "" : "<span>" + escape(text) + "</span>");
+		e->SetInnerRML(text.empty() ? "" : "<span>" + rom_text(text, m->rom_options, rom_font::option) + "</span>");
 	}
+	m->replay_layout_dirty = true;
 	m_toast_until = 0;
 	m_toast_wait = text.empty() ? 0 : seconds;   // (counted from when it can be seen: render)
 	show_overlay();
@@ -302,11 +493,27 @@ void game_menu::toast(const std::string &text, double seconds, toast_side side)
 void game_menu::set_footer(const std::string &text)
 {
 	if (m->doc)
-		if (Rml::Element *e = m->doc->GetElementById("ver")) e->SetInnerRML(escape(text));
+		if (Rml::Element *e = m->doc->GetElementById("ver")) {
+			if (!m->rom_descriptions) {
+				e->SetInnerRML(escape(text));
+				return;
+			}
+			std::string rml;
+			size_t start = 0;
+			const std::string_view separator = "\xc2\xb7";
+			for (size_t pos; (pos = text.find(separator, start)) != std::string::npos;) {
+				rml += rom_text(text.substr(start, pos - start), true, rom_font::hint);
+				rml += "<span class=\"rom-version-separator\">&#183;</span>";
+				start = pos + separator.size();
+			}
+			rml += rom_text(text.substr(start), true, rom_font::hint);
+			e->SetInnerRML(rml);
+			m->rom_layout_dirty = true;
+		}
 }
 
 bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &assets,
-	menu_image replay_wheel)
+	menu_image replay_wheel, menu_title_images titles)
 {
 	m->win = win;
 	m->ren = ren;
@@ -318,7 +525,48 @@ bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &asse
 		fprintf(stderr, "menu: invalid replay wheel artwork\n");
 		return false;
 	}
-	m->gfx = std::make_unique<menu_renderer>(ren, std::move(replay_wheel));
+	const auto valid_image = [](const menu_image &image) {
+		return image.width > 0 && image.height > 0 && image.rgba.size() % 4 == 0 &&
+			size_t(image.width) * size_t(image.height) == image.rgba.size() / 4;
+	};
+	m->rom_titles = !titles.paused.rgba.empty() || !titles.menu.rgba.empty();
+	if (m->rom_titles && (!valid_image(titles.paused) || !valid_image(titles.menu))) {
+		fprintf(stderr, "menu: invalid ROM title artwork\n");
+		return false;
+	}
+	m->rom_options = std::any_of(titles.options.begin(), titles.options.end(),
+		[](const menu_image &image) { return !image.rgba.empty(); });
+	if (m->rom_options)
+		for (int c = 0x20; c <= 0x5f; c++)
+			if (!valid_image(titles.options[c - 0x20]) ||
+				titles.options[c - 0x20].width != 8 || titles.options[c - 0x20].height != 16) {
+				fprintf(stderr, "menu: invalid ROM option glyph 0x%02x\n", c);
+				return false;
+			}
+	m->rom_replay_options = std::any_of(titles.replay_options.begin(), titles.replay_options.end(),
+		[](const menu_image &image) { return !image.rgba.empty(); });
+	if (m->rom_replay_options) {
+		if (!m->rom_options) {
+			fprintf(stderr, "menu: replay glyphs require ROM option glyphs\n");
+			return false;
+		}
+		for (int c = 0x20; c <= 0x5f; c++)
+			if (!valid_image(titles.replay_options[c - 0x20]) ||
+				titles.replay_options[c - 0x20].width != 8 || titles.replay_options[c - 0x20].height != 16) {
+				fprintf(stderr, "menu: invalid ROM replay glyph 0x%02x\n", c);
+				return false;
+			}
+	}
+	m->rom_descriptions = std::any_of(titles.descriptions.begin(), titles.descriptions.end(),
+		[](const menu_image &image) { return !image.rgba.empty(); });
+	if (m->rom_descriptions)
+		for (int c = 0x20; c <= 0x7e; c++)
+			if (!valid_image(titles.descriptions[c - 0x20]) ||
+				titles.descriptions[c - 0x20].width != 8 || titles.descriptions[c - 0x20].height != 8) {
+				fprintf(stderr, "menu: invalid ROM description glyph 0x%02x\n", c);
+				return false;
+			}
+	m->gfx = std::make_unique<menu_renderer>(ren, std::move(replay_wheel), std::move(titles));
 	Rml::SetSystemInterface(m->sys.get());
 	Rml::SetRenderInterface(m->gfx.get());
 	if (!Rml::Initialise()) return false;
@@ -330,10 +578,49 @@ bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &asse
 	if (!m->ctx) return false;
 	m->doc = m->ctx->LoadDocument(assets + "/ui/menu.rml");
 	if (!m->doc) return false;
+	m->doc->SetClass("rom-titles", m->rom_titles);
+	m->doc->SetClass("rom-options", m->rom_options);
+	if (m->rom_descriptions) {
+		std::string hint;
+		struct binding_text { const char *first, *second, *action; };
+		for (const binding_text binding : {
+			binding_text{"Arrows", "D-pad", "choose"},
+			binding_text{"Left Right", "", "change"},
+			binding_text{"Enter", "A", "select"},
+			binding_text{"Esc", "B", "back"}
+		}) {
+			const std::string text = std::string(binding.first) +
+				(*binding.second ? std::string(" / ") + binding.second : "") + " " + binding.action;
+			hint += "<span class=\"binding\" style=\"width: " +
+				std::to_string(text.size() * hint_glyph_advance_dp) + "dp;\">" +
+				"<span class=\"key\">" + rom_text(binding.first, true, rom_font::hint) + "</span>" +
+				(*binding.second ? rom_text(" / ", true, rom_font::hint) +
+					"<span class=\"key\">" + rom_text(binding.second, true, rom_font::hint) + "</span>" : "") +
+				rom_text(std::string(" ") + binding.action, true, rom_font::hint) + "</span>";
+		}
+		m->doc->SetClass("rom-hint", true);
+		m->doc->GetElementById("hint")->SetInnerRML(hint);
+	}
 	m->overlay = m->ctx->LoadDocument(assets + "/ui/overlay.rml");   // optional
 	if (m->overlay && !m->overlay->GetElementById("game-overlay")) {
 		fprintf(stderr, "menu: missing game overlay viewport element\n");
 		return false;
+	}
+	if (m->overlay && (m->rom_options || m->rom_descriptions)) {
+		m->overlay->SetClass("rom-replay", true);
+		if (m->rom_descriptions) {
+			for (const auto &[id, text] : {
+				std::pair{"replay-accelerator", "ACC"}, std::pair{"replay-brake", "BRK"}
+			}) {
+				auto *pedal = m->overlay->GetElementById(id);
+				auto *label = pedal ? pedal->QuerySelector(".replay-pedal-label") : nullptr;
+				if (!label) {
+					fprintf(stderr, "menu: missing replay pedal label for %s\n", id);
+					return false;
+				}
+				label->SetInnerRML(rom_text(text, true, rom_font::hint));
+			}
+		}
 	}
 	if (m->overlay && rom_inputs) {
 		auto *panel = m->overlay->GetElementById("replay-inputs");
@@ -363,7 +650,10 @@ void game_menu::open(menu_page root, bool paused)
 		else toast("");
 	}
 	if (!ready()) return;
-	m->doc->GetElementById("title")->SetInnerRML(paused ? "PAUSED" : "MENU");
+	m->doc->GetElementById("title")->SetInnerRML(m->rom_titles ?
+		(paused ? "<img class=\"rom-title paused-title\" src=\"menu-title-paused.rom\" alt=\"PAUSED\" />" :
+			"<img class=\"rom-title menu-title\" src=\"menu-title-menu.rom\" alt=\"MENU\" />") :
+		(paused ? "PAUSED" : "MENU"));
 	m_stack = { std::move(root) };
 	m_sel_stack.clear();
 	m_sel = first_selectable(m_stack.back());
@@ -426,19 +716,24 @@ void game_menu::build()
 	const menu_page &p = m_stack.back();
 	std::string crumb;
 	for (size_t i = 1; i < m_stack.size(); i++) crumb += (i > 1 ? "  /  " : "") + m_stack[i].name;
-	m->doc->GetElementById("crumb")->SetInnerRML(escape(crumb));
+	m->doc->GetElementById("crumb")->SetInnerRML(rom_text(crumb, m->rom_descriptions, rom_font::description));
 	std::string rml;
 	for (size_t i = 0; i < p.items.size(); i++) {
 		const menu_item &it = p.items[i];
+		const auto font = m->rom_replay_options && int(i) != m_sel ? rom_font::replay_option : rom_font::option;
 		rml += "<div class=\"row" + std::string(it.info ? " info" : "") + (it.heading ? " heading" : "") + (it.sub ? " sub" : "") +
 			   (it.separated ? " separated" : "") + (it.value ? " with-value" : "") + (int(i) == m_sel ? " selected" : "") +
-			   "\" id=\"r" + std::to_string(i) + "\"><span class=\"label\">" + escape(it.label) + "</span>";
+			   "\" id=\"r" + std::to_string(i) + "\"><span class=\"label\">" +
+			   rom_text(it.label, m->rom_options && !it.info, font) + "</span>";
 		if (it.value) {
 			rml += "<span class=\"value\">";
 			const bool arrows = it.change && !(m_capture && int(i) == m_sel);   // (not while it's being typed into)
-			if (arrows) rml += "<span class=\"arrow back\">&lt;&nbsp;&nbsp;</span>";
-			rml += escape(it.value());
-			if (arrows) rml += "<span class=\"arrow\">&nbsp;&nbsp;&gt;</span>";
+			const bool rom_arrows = m->rom_options && !it.info;
+			if (arrows) rml += "<span class=\"arrow back\">" +
+				(rom_arrows ? rom_text("<", true, font) : "&lt;") + "&nbsp;&nbsp;</span>";
+			rml += rom_text(it.value(), m->rom_options && !it.info, font);
+			if (arrows) rml += "<span class=\"arrow\">&nbsp;&nbsp;" +
+				(rom_arrows ? rom_text(">", true, font) : "&gt;") + "</span>";
 			rml += "</span>";
 		}
 		rml += "</div>";
@@ -448,14 +743,15 @@ void game_menu::build()
 	m->doc->GetElementById("rows")->SetInnerRML(rml);
 	m->rows_dirty = true;
 	m_pointer_moved = false;   // (new rows under a pointer at rest)
-	scroll_to_selected();
 	show_help();
+	scroll_to_selected();
 }
 
 // Long pages scroll inside #rows: keep the selected row in view.
 void game_menu::scroll_to_selected()
 {
 	if (auto *e = m->doc->GetElementById("r" + std::to_string(m_sel))) {
+		if (!update_rom_font_layout()) return;
 		m->doc->UpdateDocument();
 		e->ScrollIntoView({Rml::ScrollAlignment::Nearest});
 	}
@@ -467,6 +763,7 @@ void game_menu::capture(std::string prompt, std::function<bool(const SDL_Event &
 	m_capture = std::move(on_event);
 	m_capture_cancel = std::move(on_cancel);
 	show_help();
+	scroll_to_selected();
 }
 
 bool game_menu::capture_text(std::string prompt, std::function<bool(const SDL_Event &)> on_event, std::function<void()> on_cancel)
@@ -489,24 +786,198 @@ void game_menu::stop_text_capture()
 
 void game_menu::show_help()
 {
+	auto *note = m->doc->GetElementById("note");
+	m->rom_layout_dirty = true;
+	bool used_rom = false;
 	if (m_capture) {
-		m->doc->GetElementById("note")->SetInnerRML("<span class=\"key\">" + escape(m_capture_prompt) + "</span>");
+		const std::string text = rom_text(m_capture_prompt, m->rom_descriptions, rom_font::description, &used_rom);
+		note->SetClass("rom-description", used_rom);
+		note->SetInnerRML("<span class=\"key\">" + text + "</span>");
 		return;
 	}
 	const menu_page &p = m_stack.back();
 	const std::string &h = m_sel < int(p.items.size()) && !p.items[m_sel].help.empty() ? p.items[m_sel].help : p.note;
-	m->doc->GetElementById("note")->SetInnerRML(escape(h));
+	const std::string text = rom_text(h, m->rom_descriptions, rom_font::description, &used_rom);
+	note->SetClass("rom-description", used_rom);
+	note->SetInnerRML(text);
+}
+
+bool game_menu::update_rom_font_layout()
+{
+	if (!m->rom_titles && !m->rom_options && !m->rom_descriptions) return true;
+	const float ratio = m->ctx->GetDensityIndependentPixelRatio();
+	if (!m->rom_layout_dirty && m->rom_layout_ratio == ratio) return true;
+	const auto metrics = menu_pixel_font_gaps(ratio);
+	const float game_scale = ratio * (720.0f / 384.0f);
+	const float game_width_scale = game_font_width_scale(ratio);
+	const auto set_length = [](Rml::Element *element, const char *name, float value) {
+		return element->SetProperty(name, std::to_string(value) + "px");
+	};
+	if (m->rom_layout_ratio != ratio &&
+		(!set_length(m->doc, "--rom-title-height", 24 * game_scale) ||
+		 !set_length(m->doc, "--rom-option-width", 8 * game_width_scale) ||
+		 !set_length(m->doc, "--rom-option-height", 16 * game_scale) ||
+		 !set_length(m->doc, "--rom-option-gap", metrics.option_gap) ||
+		 !set_length(m->doc, "--rom-description-width", 8 * game_width_scale) ||
+		 !set_length(m->doc, "--rom-description-height", 8 * game_scale) ||
+		 !set_length(m->doc, "--rom-description-gap", metrics.description_gap) ||
+		 !set_length(m->doc, "--rom-hint-width", 8 * game_width_scale) ||
+		 !set_length(m->doc, "--rom-hint-height", 8 * game_scale))) {
+		fprintf(stderr, "menu: could not set pixel font dimensions\n");
+		return false;
+	}
+	if (m_open && m->rom_titles) {
+		auto *title = m->doc->GetElementById("title")->GetFirstChild();
+		Rml::Vector2f dimensions;
+		float intrinsic_ratio = 0;
+		if (!title || !title->GetIntrinsicDimensions(dimensions, intrinsic_ratio) ||
+			!set_length(title, "width", intrinsic_ratio * 24 * game_width_scale)) {
+			fprintf(stderr, "menu: could not size ROM title\n");
+			return false;
+		}
+	}
+	Rml::ElementList words;
+	m->doc->GetElementsByClassName(words, "rom-option-word");
+	for (auto *word : words) {
+		const float advance = 8 * game_width_scale +
+			(word->IsClassSet("rom-hint-word") ? 0 :
+			 word->IsClassSet("rom-description-word") ? metrics.description_gap : metrics.option_gap);
+		if (!set_length(word, "width", word->GetNumChildren() * advance)) {
+			fprintf(stderr, "menu: could not set pixel font word width\n");
+			return false;
+		}
+	}
+	if (m->rom_descriptions) {
+		Rml::ElementList bindings;
+		m->doc->GetElementsByClassName(bindings, "binding");
+		for (auto *binding : bindings) {
+			Rml::ElementList glyphs;
+			binding->GetElementsByClassName(glyphs, "rom-hint-glyph");
+			if (!set_length(binding, "width", glyphs.size() * 8 * game_width_scale)) {
+				fprintf(stderr, "menu: could not set pixel font binding width\n");
+				return false;
+			}
+		}
+	}
+	m->rom_layout_ratio = ratio;
+	m->rom_layout_dirty = false;
+	return true;
+}
+
+bool game_menu::update_replay_font_layout(float dp_ratio, float overlay_scale)
+{
+	if (!m->overlay || (!m->rom_options && !m->rom_descriptions)) return true;
+	if (!m->replay_layout_dirty && m->replay_layout_ratio == dp_ratio && m->replay_layout_scale == overlay_scale)
+		return true;
+	const auto metrics = menu_pixel_font_gaps(dp_ratio * overlay_scale);
+	const float viewport_width = m->overlay_viewport.w / overlay_scale;
+	const float max_progress_width = std::max(0.0f, viewport_width - 48 * dp_ratio);
+	const float option_width = 8 * game_font_width_scale(dp_ratio);
+	const float option_height = 16 * dp_ratio * (720.0f / 384.0f);
+	const float option_gap = metrics.option_gap / overlay_scale;
+	const float small_width = 8 * game_font_width_scale(dp_ratio);
+	const float small_height = 8 * dp_ratio * (720.0f / 384.0f);
+	const auto progress_widths = [&] {
+		const float advance = option_width + option_gap;
+		const float time = std::max(80 * dp_ratio,
+			float(std::max(m->replay_elapsed.size(), m->replay_duration.size())) * advance + 4 * dp_ratio);
+		const float marker = std::max(64 * dp_ratio, float(m->replay_speed.size()) * advance + 4 * dp_ratio);
+		return std::pair{time, marker};
+	};
+	const auto set_length = [](Rml::Element *element, const char *name, float value) {
+		return element && element->SetProperty(name, std::to_string(value) + "px");
+	};
+	if (!set_length(m->overlay, "--replay-option-width", option_width) ||
+		!set_length(m->overlay, "--replay-option-height", option_height) ||
+		!set_length(m->overlay, "--replay-option-gap", option_gap) ||
+		!set_length(m->overlay, "--replay-small-width", small_width) ||
+		!set_length(m->overlay, "--replay-small-height", small_height)) {
+		fprintf(stderr, "menu: could not set replay pixel font dimensions\n");
+		return false;
+	}
+	Rml::ElementList words;
+	m->overlay->GetElementsByClassName(words, "rom-option-word");
+	for (auto *word : words) {
+		const float advance = word->IsClassSet("rom-hint-word") ? small_width : option_width + option_gap;
+		if (!set_length(word, "width", word->GetNumChildren() * advance)) {
+			fprintf(stderr, "menu: could not set replay pixel font word width\n");
+			return false;
+		}
+	}
+	if (m->rom_descriptions) {
+		auto *inputs = m->overlay->GetElementById("replay-inputs");
+		auto *accelerator = m->overlay->GetElementById("replay-accelerator");
+		auto *brake = m->overlay->GetElementById("replay-brake");
+		const float label_width = 3 * small_width;
+		const float accelerator_left = 116 * dp_ratio + std::max(34 * dp_ratio, label_width + 4 * dp_ratio);
+		if (!set_length(inputs, "width", accelerator_left + 30 * dp_ratio) ||
+			!set_length(accelerator, "left", accelerator_left)) {
+			fprintf(stderr, "menu: could not position replay pedals\n");
+			return false;
+		}
+		for (auto *pedal : {accelerator, brake}) {
+			auto *label = pedal ? pedal->QuerySelector(".replay-pedal-label") : nullptr;
+			if (!set_length(label, "width", label_width) ||
+				!set_length(label, "margin-left", (30 * dp_ratio - label_width) / 2)) {
+				fprintf(stderr, "menu: could not position replay pedal labels\n");
+				return false;
+			}
+		}
+	}
+	if (m->rom_options && m_notice_style == notice_style::progress) {
+		auto *notice = m->overlay->GetElementById("notice");
+		auto *track = notice ? notice->GetElementById("replay-track") : nullptr;
+		auto *marker = notice ? notice->GetElementById("replay-marker") : nullptr;
+		auto *elapsed = notice ? notice->GetElementById("replay-elapsed") : nullptr;
+		auto *duration = notice ? notice->GetElementById("replay-duration") : nullptr;
+		const auto [time_width, marker_width] = progress_widths();
+		const float height = std::max(26 * dp_ratio, option_height + 2 * dp_ratio);
+		const float desired_inset = time_width + std::max(40 * dp_ratio, marker_width / 2 + 4 * dp_ratio);
+		const float minimum_width = 2 * desired_inset + 16 * dp_ratio;
+		const float progress_width = std::min(max_progress_width, std::max(viewport_width * 0.7f, minimum_width));
+		const bool stacked = progress_width < minimum_width;
+		const float margin = (viewport_width - progress_width) / 2;
+		const float marker_offset = height / 2 - 2 * dp_ratio;
+		const float track_top = (stacked ? 2 * height : 0) + marker_offset;
+		const float max_inset = std::max(0.0f, (progress_width - 1 / overlay_scale) / 2);
+		const float inset = std::min(max_inset, stacked ? marker_width / 2 + 4 * dp_ratio : desired_inset);
+		if (!set_length(notice, "height", stacked ? 3 * height : height) ||
+			!set_length(notice, "left", margin) || !set_length(notice, "right", margin) ||
+			!set_length(track, "left", inset) || !set_length(track, "right", inset) ||
+			!set_length(track, "top", track_top) ||
+			!set_length(marker, "top", -marker_offset) || !set_length(marker, "width", marker_width) ||
+			!set_length(marker, "height", height) || !set_length(marker, "line-height", height) ||
+			!set_length(marker, "margin-left", -marker_width / 2) ||
+			!set_length(elapsed, "top", 0) || !set_length(elapsed, "width", time_width) || !set_length(elapsed, "height", height) ||
+			!set_length(elapsed, "line-height", height) ||
+			!set_length(duration, "top", stacked ? height : 0) ||
+			!set_length(duration, "width", time_width) || !set_length(duration, "height", height) ||
+			!set_length(duration, "line-height", height)) {
+			fprintf(stderr, "menu: could not position replay progress text\n");
+			return false;
+		}
+	}
+	m->replay_layout_ratio = dp_ratio;
+	m->replay_layout_scale = overlay_scale;
+	m->replay_layout_dirty = false;
+	return true;
 }
 
 void game_menu::select(int i, bool scroll)
 {
 	const menu_page &p = m_stack.back();
 	if (i < 0 || i >= int(p.items.size()) || p.items[i].info || i == m_sel) return;
-	if (auto *old = m->doc->GetElementById("r" + std::to_string(m_sel))) old->SetClass("selected", false);
+	if (auto *old = m->doc->GetElementById("r" + std::to_string(m_sel))) {
+		old->SetClass("selected", false);
+		if (m->rom_replay_options) set_option_border(old, true);
+	}
 	m_sel = i;
-	if (auto *e = m->doc->GetElementById("r" + std::to_string(m_sel))) e->SetClass("selected", true);
-	if (scroll) scroll_to_selected();
+	if (auto *e = m->doc->GetElementById("r" + std::to_string(m_sel))) {
+		e->SetClass("selected", true);
+		if (m->rom_replay_options) set_option_border(e, false);
+	}
 	show_help();
+	if (scroll) scroll_to_selected();
 }
 
 void game_menu::move(int d)
@@ -686,9 +1157,11 @@ bool game_menu::handle_event(const SDL_Event &e)
 	}
 }
 
-void game_menu::render(const SDL_FRect *game_viewport)
+void game_menu::render(const SDL_FRect *game_viewport, render_layer layer)
 {
 	if (!m->ctx) return;   // (no menu: its files weren't found)
+	if (layer == render_layer::effects && (m_open || (m_fps.empty() && !toast_visible() &&
+		(!m_replay_inputs_enabled || (m_notice_style != notice_style::progress && !m_replay_inputs_visible))))) return;
 	if (m_toast_wait > 0 && !m_open) { m_toast_until = SDL_GetTicks() + uint64_t(m_toast_wait * 1000); m_toast_wait = 0; show_overlay(); }
 	if (m_toast_until && SDL_GetTicks() >= m_toast_until) toast("");
 	const bool visible_notice = !m_notice.empty() &&
@@ -765,23 +1238,30 @@ void game_menu::render(const SDL_FRect *game_viewport)
 			return;
 		}
 		const auto px = [](float value) { return Rml::Property(value, Rml::Unit::PX); };
+		char scale_text[32];
+		std::snprintf(scale_text, sizeof(scale_text), "%.9g", double(overlay_scale));
 		if (!overlay->SetProperty(Rml::PropertyId::Left, px(overlay_viewport.x)) ||
 			!overlay->SetProperty(Rml::PropertyId::Top, px(overlay_viewport.y)) ||
 			!overlay->SetProperty(Rml::PropertyId::Width, px(overlay_viewport.w / overlay_scale)) ||
 			!overlay->SetProperty(Rml::PropertyId::Height, px(overlay_viewport.h / overlay_scale)) ||
-			!overlay->SetProperty("transform", "scale(" + std::to_string(overlay_scale) + ")")) {
+			!overlay->SetProperty("transform", "scale(" + std::string(scale_text) + ")")) {
 			fprintf(stderr, "menu: could not position the game overlay\n");
 			restore_presentation();
 			return;
 		}
 		m->overlay_viewport = overlay_viewport;
 		m->overlay_scale = overlay_scale;
+		m->replay_layout_dirty = true;
 	}
 	const Rml::Vector2i size(area.width, area.height);
 	const float dp_ratio = float(area.height) / 720.0f;
 	const bool resized = m->ctx->GetDimensions() != size || m->ctx->GetDensityIndependentPixelRatio() != dp_ratio;
 	m->ctx->SetDimensions(size);
 	m->ctx->SetDensityIndependentPixelRatio(dp_ratio);
+	if (!update_rom_font_layout() || !update_replay_font_layout(dp_ratio, overlay_scale)) {
+		restore_presentation();
+		return;
+	}
 	m->ctx->Update();
 	if (m_open) {
 		auto *panel = m->doc->GetElementById("panel");
@@ -793,7 +1273,9 @@ void game_menu::render(const SDL_FRect *game_viewport)
 			return;
 		}
 		if (m->rows_dirty || resized) {
-			auto text_width = [](auto &&self, Rml::Element *element) -> float {
+			const auto metrics = menu_pixel_font_gaps(dp_ratio);
+			const float game_width_scale = game_font_width_scale(dp_ratio);
+			auto text_width = [&metrics, game_width_scale](auto &&self, Rml::Element *element) -> float {
 				if (element->GetTagName() == "#text") {
 					auto *text = static_cast<Rml::ElementText *>(element);
 					Rml::String line;
@@ -802,6 +1284,8 @@ void game_menu::render(const SDL_FRect *game_viewport)
 					text->GenerateLine(line, length, width, 0, std::numeric_limits<float>::max(), 0, false, true, false);
 					return width;
 				}
+				if (element->IsClassSet("rom-option-glyph"))
+					return 8 * game_width_scale + metrics.option_gap;
 				float width = 0;
 				for (int i = 0; i < element->GetNumChildren(); ++i)
 					width += self(self, element->GetChild(i));
@@ -869,12 +1353,9 @@ void game_menu::render(const SDL_FRect *game_viewport)
 		}
 		const SDL_FRect left{float(area.picture_left), float(area.top),
 			float(area.left - area.picture_left), float(area.height)};
-		const SDL_FRect right{float(area.left + area.width), float(area.top),
-			float(area.picture_left + area.picture_width - area.left - area.width), float(area.height)};
-		// Continue the two endpoints of menu.rcss's shade gradient beyond the center display.
+		// Continue the starting colour of menu.rcss's shade beyond the center display.
 		const bool drawn = SDL_SetRenderDrawBlendMode(m->ren, SDL_BLENDMODE_BLEND) &&
-			SDL_SetRenderDrawColor(m->ren, 0x04, 0x08, 0x18, 0xf2) && SDL_RenderFillRect(m->ren, &left) &&
-			SDL_SetRenderDrawColor(m->ren, 0x04, 0x08, 0x18, 0x50) && SDL_RenderFillRect(m->ren, &right);
+			SDL_SetRenderDrawColor(m->ren, 0x04, 0x08, 0x18, 0xc0) && SDL_RenderFillRect(m->ren, &left);
 		if (!drawn) fprintf(stderr, "menu: draw background: %s\n", SDL_GetError());
 		const bool color_restored = SDL_SetRenderDrawColor(m->ren, r, g, b, a);
 		const bool blend_restored = SDL_SetRenderDrawBlendMode(m->ren, blend);
@@ -895,8 +1376,28 @@ void game_menu::render(const SDL_FRect *game_viewport)
 		restore_presentation();
 		return;
 	}
+	if (m->overlay && layer != render_layer::all) {
+		const auto hide = [&](const char *id) {
+			auto *element = m->overlay->GetElementById(id);
+			return element && element->SetProperty("visibility", "hidden");
+		};
+		const bool hidden = layer == render_layer::effects
+			? (m_notice_style == notice_style::progress || hide("notice"))
+			: hide("fps") && hide("toast") && hide("replay-inputs") &&
+				(m_notice_style != notice_style::progress || hide("notice"));
+		if (!hidden) {
+			fprintf(stderr, "menu: could not separate replay overlay\n");
+			show_overlay();
+			if (!SDL_SetRenderViewport(m->ren, viewport_set ? &previous_viewport : nullptr))
+				fprintf(stderr, "menu: restore viewport: %s\n", SDL_GetError());
+			restore_presentation();
+			return;
+		}
+		m->ctx->Update();
+	}
 	m->ctx->Render();
 	m->gfx->EndFrame();
+	if (m->overlay && layer != render_layer::all) show_overlay();
 	if (!SDL_SetRenderViewport(m->ren, viewport_set ? &previous_viewport : nullptr))
 		fprintf(stderr, "menu: restore viewport: %s\n", SDL_GetError());
 	restore_presentation();
