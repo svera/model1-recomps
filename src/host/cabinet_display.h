@@ -11,9 +11,45 @@ inline SDL_FRect screen_filter_rect(SDL_FRect picture)
 	return {x, y, std::round(picture.x + picture.w) - x, std::round(picture.y + picture.h) - y};
 }
 
-inline Uint64 next_cabinet_picture(Uint64 deadline, Uint64 now, int fps)
+inline double refresh_paced_elapsed(double elapsed, double refresh_hz, double &pass_avg,
+	double &even_real, double &even_shown)
+{
+	pass_avg = pass_avg > 0 ? pass_avg + (elapsed - pass_avg) * 0.05 : elapsed;
+	const double per = pass_avg * refresh_hz, whole = std::round(per);
+	if (refresh_hz <= 0 || elapsed > 0.5 || whole < 1 || std::fabs(per - whole) >= 0.12) {
+		even_real = even_shown = 0;
+		return elapsed;
+	}
+	const double unit = 1 / refresh_hz, step = std::max(1.0, std::round(elapsed * refresh_hz)) * unit;
+	even_real += elapsed;
+	const double behind = even_real - even_shown;
+	const double result = std::max(0.0, std::fabs(behind - step) > 2 * unit ?
+		behind : step + (behind - step) * 0.1);
+	even_shown += result;
+	if (even_shown > 1e6) { even_real -= even_shown; even_shown = 0; }
+	return result;
+}
+
+inline Uint64 next_cabinet_picture(Uint64 deadline, Uint64 now, int fps, double refresh_hz = 0)
 {
 	const Uint64 period = 1000000000ull / fps;
+	if (refresh_hz > 0) {
+		const double refresh_period = 1e9 / refresh_hz;
+		const double picture_refreshes = period / refresh_period;
+		const double whole_refreshes = std::round(picture_refreshes);
+		// When the display is faster than the configured cap, interpolate a picture each refresh.
+		if (refresh_hz > fps || std::fabs(picture_refreshes - whole_refreshes) < 0.02) {
+			const Uint64 refresh_period_ns = Uint64(std::llround(refresh_period));
+			const Uint64 refreshes = refresh_hz > fps ? 1 : Uint64(std::max(1.0, whole_refreshes));
+			const Uint64 refresh_aligned_period = refresh_period_ns * refreshes;
+			if (!deadline) {
+				const Uint64 first = now + refresh_aligned_period;
+				return ((first + refresh_period_ns / 2) / refresh_period_ns) * refresh_period_ns;
+			}
+			if (now < deadline) return deadline;
+			return deadline + refresh_aligned_period;
+		}
+	}
 	if (!deadline) return now + period;
 	if (now < deadline) return deadline;
 	return deadline + ((now - deadline) / period + 1) * period;

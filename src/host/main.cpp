@@ -2965,6 +2965,9 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	std::array<bool, 5> replay_picture_due{};
 	double replay_screen_hz = 0;
 	uint64_t replay_screen_hz_checked = 0;
+	double cabinet_screen_hz = 0;
+	uint64_t cabinet_screen_hz_checked = 0;
+	double cabinet_pass_avg = 0, cabinet_even_real = 0, cabinet_even_shown = 0;
 	int frames = 0;
 	bool perf_enabled = cabinets[0]->config.timings || getenv("M1_PERF") != nullptr;
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
@@ -4670,13 +4673,38 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		const double elapsed = std::min(0.1, double(now - last) / 1e9);
 		if (audio && !replay_active() && !set_audio_playback_speed(audio.get(), 1)) return 1;
 		last = now;
-		if (paused) frame_clock.reset();
+		if (paused) {
+			frame_clock.reset();
+			cabinet_pass_avg = cabinet_even_real = cabinet_even_shown = 0;
+		}
 		else if ((fast_forward && !menu_plays_attract) || lan_booting) {
 			frame_clock.reset();
+			cabinet_pass_avg = cabinet_even_real = cabinet_even_shown = 0;
 			frame_clock.update(4.0 / FRAME_HZ);
 		} else {
 			const double frame_bytes = double(m1audio::OUT_RATE) / FRAME_HZ * 2 * sizeof(int16_t);
-			frame_clock.update(elapsed, audio && !menu_plays_attract ? SDL_GetAudioStreamQueued(audio.get()) / frame_bytes : -1);
+			double paced_elapsed = elapsed;
+			if (now - cabinet_screen_hz_checked > 1000000000ull) {
+				cabinet_screen_hz_checked = now;
+				if (const SDL_DisplayMode *mode =
+					SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(cabinets[0]->display->window)))
+					cabinet_screen_hz = mode ? mode->refresh_rate : 0;
+			}
+			int cabinet_vsync = 0;
+			const bool cabinet_visible = !hidden &&
+				!(SDL_GetWindowFlags(cabinets[0]->display->window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED));
+			const bool cabinet_vsync_on = SDL_GetRenderVSync(cabinets[0]->display->renderer, &cabinet_vsync) &&
+				cabinet_vsync != 0;
+			const bool cabinet_smooth = cabinet_count > 0 &&
+				std::all_of(cabinets.begin(), cabinets.begin() + cabinet_count,
+					[](const auto &cabinet) { return cabinet && cabinet->machine.smooth() && !cabinet->replay_active; });
+			static const bool cabinet_no_even = getenv("M1_NO_EVEN_PACE") != nullptr;
+			const double cabinet_refresh_hz = !cabinet_no_even && cabinet_visible && cabinet_vsync_on &&
+				cabinet_smooth ? cabinet_screen_hz : 0;
+			paced_elapsed = refresh_paced_elapsed(paced_elapsed, cabinet_refresh_hz, cabinet_pass_avg,
+				cabinet_even_real, cabinet_even_shown);
+			frame_clock.update(paced_elapsed,
+				audio && !menu_plays_attract ? SDL_GetAudioStreamQueued(audio.get()) / frame_bytes : -1);
 		}
 		bool lan_waiting = false;
 		while (frame_clock.due() && (quit_after < 0 || frames < quit_after)) {
@@ -5025,7 +5053,14 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				picture_now < next_picture[p];
 			if (picture_waiting && (c.texture || c.composed) && !shape_changed && !hud_changed && !replay_hud_changed &&
 				!shot_due && !screenshot_pending) continue;
-			next_picture[p] = next_cabinet_picture(next_picture[p], picture_now, c.config.fps);
+			int live_vsync = 0;
+			static const bool live_no_even = getenv("M1_NO_EVEN_PACE") != nullptr;
+			const bool live_visible = !hidden &&
+				!(SDL_GetWindowFlags(c.display->window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED));
+			const double live_refresh_hz = !live_no_even && live_visible && cabinet_screen_hz > 0 &&
+				SDL_GetRenderVSync(c.display->renderer, &live_vsync) && live_vsync != 0 &&
+				c.machine.smooth() && !c.replay_active ? cabinet_screen_hz : 0;
+			next_picture[p] = next_cabinet_picture(next_picture[p], picture_now, c.config.fps, live_refresh_hz);
 			if (lan_booting) {
 				updated[p] = true;
 				continue;
