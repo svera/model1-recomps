@@ -30,6 +30,17 @@ inline double refresh_paced_elapsed(double elapsed, double refresh_hz, double &p
 	return result;
 }
 
+inline double measured_refresh_hz(double pass_avg, double nominal_hz)
+{
+	// Nominal mode is not the actual app cadence (for example, G-Sync or a 60 Hz base fed by
+	// frame generation). Preserve it only when the pass average is a stable whole refresh count.
+	if (pass_avg <= 0 || nominal_hz <= 0) return 0;
+	const double per = pass_avg * nominal_hz, whole = std::round(per);
+	if (whole < 1 || std::fabs(per - whole) >= 0.12) return 0;
+	const double measured = 1 / pass_avg;
+	return measured >= nominal_hz / 8 && measured <= 360 ? measured : 0;
+}
+
 inline Uint64 next_cabinet_picture(Uint64 deadline, Uint64 now, int fps, double refresh_hz = 0)
 {
 	const Uint64 period = 1000000000ull / fps;

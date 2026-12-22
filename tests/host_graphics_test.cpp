@@ -159,6 +159,7 @@ static void split_screen_checks()
 			total += refresh_paced_elapsed(elapsed, refresh_hz, pass_avg, even_real, even_shown);
 		}
 		assert(std::fabs(total - 600.0 / refresh_hz) < 0.02);
+		assert(std::fabs(measured_refresh_hz(pass_avg, refresh_hz) - refresh_hz) < 0.5);
 		const Uint64 refresh = Uint64(std::llround(1e9 / refresh_hz));
 		const Uint64 start = 1000000000ull;
 		Uint64 deadline = next_cabinet_picture(0, start, 120, refresh_hz);
@@ -170,6 +171,44 @@ static void split_screen_checks()
 		const Uint64 picture = next_cabinet_picture(deadline, deadline + 1, 120, refresh_hz);
 		assert(picture > deadline);
 		assert(picture - deadline == picture_period);
+	}
+	double gsync_pass_avg = 0, gsync_even_real = 0, gsync_even_shown = 0;
+	for (int i = 0; i < 600; i++) {
+		const double elapsed = i % 2 ? 1.0 / 120.0 : 1.0 / 119.88;
+		refresh_paced_elapsed(elapsed, 120.0, gsync_pass_avg, gsync_even_real, gsync_even_shown);
+	}
+	assert(std::fabs(measured_refresh_hz(gsync_pass_avg, 120.0) - 119.94) < 0.5);
+	assert(std::fabs(measured_refresh_hz(1.0 / 60.0, 120.0) - 60.0) < 0.001);
+	assert(measured_refresh_hz(0.25, 120.0) == 0);
+	struct refresh_case { double nominal_hz, actual_hz; int fps; };
+	for (const auto scenario : {
+		refresh_case{60, 60, 60}, refresh_case{60, 59.94, 60},
+		refresh_case{120, 120, 120}, refresh_case{120, 119.88, 120},
+		refresh_case{120, 120, 60}, refresh_case{120, 60, 60},
+		refresh_case{120, 60, 120}, refresh_case{144, 144, 120},
+		refresh_case{144, 143.85, 120}, refresh_case{165, 165, 120},
+		refresh_case{240, 240, 120}
+	}) {
+		double pass_avg = 0, even_real = 0, even_shown = 0;
+		for (int i = 0; i < 600; i++) {
+			const int jitter_ns = (i * 7919 % 7 - 3) * 100000;
+			refresh_paced_elapsed(1 / scenario.actual_hz + jitter_ns / 1e9,
+				scenario.nominal_hz, pass_avg, even_real, even_shown);
+		}
+		const double observed_hz = measured_refresh_hz(pass_avg, scenario.nominal_hz);
+		assert(observed_hz > 0);
+		assert(std::fabs(observed_hz - scenario.actual_hz) < 0.5);
+		const int passes = int(std::lround(observed_hz * 10));
+		const Uint64 start = 1000000000ull;
+		Uint64 deadline = 0;
+		int pictures = 0;
+		for (int pass = 0; pass < passes; pass++) {
+			const Uint64 now = start + Uint64(std::llround(pass * 1e9 / observed_hz));
+			if (deadline && now < deadline) continue;
+			pictures++;
+			deadline = next_cabinet_picture(deadline, now, scenario.fps, observed_hz);
+		}
+		assert(std::abs(pictures - passes) <= 1);
 	}
 	for (const auto size : {SDL_Point{120, 80}, SDL_Point{101, 81}, SDL_Point{1, 1}}) {
 		auto *surface = SDL_CreateSurface(size.x, size.y, SDL_PIXELFORMAT_XRGB8888);
