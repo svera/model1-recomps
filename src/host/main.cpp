@@ -1241,7 +1241,7 @@ struct local_cabinet
 };
 
 int run_two_cabinets(model1::regions regions, const std::string &data_dir, const std::string &assets,
-					 int arg_scale, int arg_aspect, bool interp, cabinet_layout layout, int fullscreen)
+					 int arg_scale, int arg_aspect, bool interp, cabinet_layout layout, int fullscreen, bool bitmap_fonts)
 {
 	constexpr int monitor_slot = 4;
 	std::array<std::unique_ptr<local_cabinet>, 5> cabinets;
@@ -2056,7 +2056,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	game_menu join_overlay;
 	if (on_demand) {
 		if (!join_overlay.init(cabinets[0]->display->window, cabinets[0]->display->renderer, assets,
-			cabinets[0]->game->replay_wheel_image(), cabinets[0]->game->menu_titles())) {
+			cabinets[0]->game->replay_wheel_image(),
+			bitmap_fonts ? cabinets[0]->game->menu_titles() : menu_title_images{})) {
 			fprintf(stderr, "two cabinets: could not initialize join overlay from %s\n", assets.c_str());
 			return 1;
 		}
@@ -5668,6 +5669,7 @@ int main(int argc, char **argv)
 	}
 	// the command line wins over settings.ini, which is found in the data directory
 	int arg_scale = 0, arg_aspect = -1, arg_full = -1;
+	bool bitmap_fonts = true;
 #ifdef M1_NATIVE
 	bool interp = false;
 #else
@@ -5687,6 +5689,13 @@ int main(int argc, char **argv)
 	for (int i = 1; i < argc; i++) {
 		std::string a = argv[i];
 		if (a == "--scale" && i + 1 < argc) arg_scale = atoi(argv[++i]);
+		else if (a == "--ui-font") {
+			if (++i == argc || (strcmp(argv[i], "bitmap") && strcmp(argv[i], "ttf"))) {
+				fprintf(stderr, "--ui-font needs bitmap or ttf\n");
+				return 2;
+			}
+			bitmap_fonts = !strcmp(argv[i], "bitmap");
+		}
 		else if (a == "--split-screen" || a == "--local-multiplayer") split_screen = true;
 		else if (a == "--split-layout") {
 			if (++i == argc || (strcmp(argv[i], "side-by-side") && strcmp(argv[i], "top-bottom"))) {
@@ -5890,7 +5899,7 @@ int main(int argc, char **argv)
 	if (local_pair_mode) {
 #ifdef M1_NATIVE
 		return run_two_cabinets(std::move(game), dir, find_assets(), arg_scale, arg_aspect, interp,
-			(split_screen || automatic_local_multiplayer) ? layout : cabinet_layout::windows, arg_full);
+			(split_screen || automatic_local_multiplayer) ? layout : cabinet_layout::windows, arg_full, bitmap_fonts);
 #else
 		fprintf(stderr, "two-cabinet modes require the native host build\n");
 		return 2;
@@ -6888,7 +6897,8 @@ int main(int argc, char **argv)
 
 	// ---- the menu (Esc, or View on a pad) ----
 	game_menu menu;
-	if (!menu.init(win, ren, find_assets(), game_part.replay_wheel_image(), game_part.menu_titles()))
+	if (!menu.init(win, ren, find_assets(), game_part.replay_wheel_image(),
+		bitmap_fonts ? game_part.menu_titles() : menu_title_images{}))
 		fprintf(stderr, "menu: couldn't load assets/ui (the game runs without it)\n");
 	menu.set_footer(host_display_app_name() + " " + M1_VERSION + (*M1_DATE ? std::string(" \u00b7 ") + M1_DATE : ""));
 	// a new scale or shape reallocates the picture: draw it again at once when the game is stopped

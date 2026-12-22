@@ -338,7 +338,8 @@ void game_menu::set_fps(const std::string &text)
 	if (!m->overlay || text == m_fps) return;
 	m_fps = text;
 	if (Rml::Element *e = m->overlay->GetElementById("fps"))
-		e->SetInnerRML(rom_text(text, m->rom_options, rom_font::option));
+		e->SetInnerRML(rom_text(text, m->rom_options,
+			m->rom_replay_options ? rom_font::replay_option : rom_font::option));
 	m->replay_layout_dirty = true;
 	show_overlay();
 }
@@ -580,27 +581,6 @@ bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &asse
 	if (!m->doc) return false;
 	m->doc->SetClass("rom-titles", m->rom_titles);
 	m->doc->SetClass("rom-options", m->rom_options);
-	if (m->rom_descriptions) {
-		std::string hint;
-		struct binding_text { const char *first, *second, *action; };
-		for (const binding_text binding : {
-			binding_text{"Arrows", "D-pad", "choose"},
-			binding_text{"Left Right", "", "change"},
-			binding_text{"Enter", "A", "select"},
-			binding_text{"Esc", "B", "back"}
-		}) {
-			const std::string text = std::string(binding.first) +
-				(*binding.second ? std::string(" / ") + binding.second : "") + " " + binding.action;
-			hint += "<span class=\"binding\" style=\"width: " +
-				std::to_string(text.size() * hint_glyph_advance_dp) + "dp;\">" +
-				"<span class=\"key\">" + rom_text(binding.first, true, rom_font::hint) + "</span>" +
-				(*binding.second ? rom_text(" / ", true, rom_font::hint) +
-					"<span class=\"key\">" + rom_text(binding.second, true, rom_font::hint) + "</span>" : "") +
-				rom_text(std::string(" ") + binding.action, true, rom_font::hint) + "</span>";
-		}
-		m->doc->SetClass("rom-hint", true);
-		m->doc->GetElementById("hint")->SetInnerRML(hint);
-	}
 	m->overlay = m->ctx->LoadDocument(assets + "/ui/overlay.rml");   // optional
 	if (m->overlay && !m->overlay->GetElementById("game-overlay")) {
 		fprintf(stderr, "menu: missing game overlay viewport element\n");
@@ -845,18 +825,6 @@ bool game_menu::update_rom_font_layout()
 		if (!set_length(word, "width", word->GetNumChildren() * advance)) {
 			fprintf(stderr, "menu: could not set pixel font word width\n");
 			return false;
-		}
-	}
-	if (m->rom_descriptions) {
-		Rml::ElementList bindings;
-		m->doc->GetElementsByClassName(bindings, "binding");
-		for (auto *binding : bindings) {
-			Rml::ElementList glyphs;
-			binding->GetElementsByClassName(glyphs, "rom-hint-glyph");
-			if (!set_length(binding, "width", glyphs.size() * 8 * game_width_scale)) {
-				fprintf(stderr, "menu: could not set pixel font binding width\n");
-				return false;
-			}
 		}
 	}
 	m->rom_layout_ratio = ratio;
@@ -1326,7 +1294,7 @@ void game_menu::render(const SDL_FRect *game_viewport, render_layer layer)
 			auto *notice = m->overlay->GetElementById("notice");
 			const float bottom = notice && !m_notice.empty() && m_notice_style == notice_style::notification
 				? overlay_viewport.y + overlay_viewport.h / overlay_scale - notice->GetAbsoluteOffset().y + 8 * dp_ratio
-				: 40 * dp_ratio;
+				: overlay_viewport.h / overlay_scale * (16.0f / 384.0f);
 			toast->SetProperty(Rml::PropertyId::Bottom, Rml::Property(bottom, Rml::Unit::PX));
 			m->ctx->Update();
 		}

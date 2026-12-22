@@ -2,7 +2,7 @@
 <head>
 	<title>Overlay</title>
 	<style>
-		/* drawn over the game: the frames per second, small, at the top right (Display > Show FPS) */
+		/* drawn over the game: the frames per second, left of the lap times (Display > Show FPS) */
 		body { width: 100%; height: 100%; font-family: "Barlow Condensed"; pointer-events: none; }
 		#game-overlay {
 			position: absolute;
@@ -14,17 +14,15 @@
 		}
 		#fps {
 			position: absolute;
-			right: 18dp;
-			top: 12dp;
+			right: 20%;
+			top: 3.125%;
 			font-size: 22dp;
 			font-weight: 600;
 			color: #ffd23f;
 			font-effect: outline(2dp #0b1430);
 		}
-		/* Android: below the status bar (the battery), and larger on a phone's screen */
+		/* Android: larger on a phone's screen */
 		body.android #fps {
-			right: 28dp;
-			top: 52dp;
 			font-size: 34dp;
 			font-effect: outline(3dp #0b1430);
 		}
@@ -32,7 +30,7 @@
 		#toast, #notice.notification {
 			position: absolute;
 			right: 24dp;
-			bottom: 40dp;
+			bottom: 4.166667%;
 			max-width: 560dp;
 		}
 		#toast > span, #notice.notification > span {
@@ -51,7 +49,7 @@
 			position: absolute;
 			left: 5%;
 			width: 90%;
-			bottom: 12dp;
+			bottom: 4.166667%;
 			text-align: center;
 		}
 		#notice > span {
@@ -76,7 +74,7 @@
 			left: 24dp;
 			right: 24dp;
 			width: auto;
-			bottom: 2dp;
+			bottom: 4.166667%;
 			height: 26dp;
 			font-size: 24dp;
 			font-weight: 600;

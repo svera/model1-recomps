@@ -43,7 +43,7 @@ is not established; an application displaying Japanese strings must translate VR
 using the recorded `source_code` values.
 
 The VR app uses the 16x24 font for PAUSED and MENU headings, the uppercase 8x16 font for selectable
-menu labels and values, and the 8x8 font for help text, breadcrumbs, bottom instructions and the
+menu labels and values, and the 8x8 font for help text, breadcrumbs and the
 version caption, directly from the player's ROM at startup. They do not require these exported files.
 Menu and overlay glyphs follow the game's 384-line display scale and arcade pixel aspect ratio,
 using nearest sampling; non-integer display scales can make individual pixels uneven.
@@ -51,7 +51,7 @@ Informational rows and strings containing unsupported characters keep the regula
 caption's middle-dot separator also uses the regular font because it is not in the 8x8 bank.
 Option glyphs omit the ROM's black pixels and use the heading's main yellow for their ink in both
 selection states. Selected options are darkened for contrast on the matching yellow highlight.
-Replay elapsed and total time glyphs keep the ROM's black outline.
+FPS counter and replay elapsed and total time glyphs keep the ROM's black outline.
 Other menu fonts retain their original ROM colors.
 
 Use your local ROM archive; no ROM or extracted font assets are committed:

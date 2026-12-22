@@ -1093,10 +1093,7 @@ static void menu_title_checks(SDL_Window *window, SDL_Renderer *renderer)
 		assert(menu.init(window, renderer, "assets", {}, std::move(titles)));
 		auto *doc = Rml::GetContext("menu")->GetDocument(0);
 		assert(doc->GetElementById("shade"));
-		auto *hint = doc->GetElementById("hint");
-		assert(hint->GetNumChildren() == 4);
-		assert(hint->GetChild(0)->GetInnerRML().find("menu-small-glyph-65.rom") != std::string::npos);
-		assert(hint->GetChild(3)->GetInnerRML().find("menu-small-glyph-98.rom") != std::string::npos);
+		assert(!doc->GetElementById("hint"));
 		menu.set_footer("Version 1 \xc2\xb7 Dec 18");
 		auto *version = doc->GetElementById("ver");
 		assert(version->GetInnerRML().find("menu-small-glyph-86.rom") != std::string::npos);
@@ -1145,6 +1142,8 @@ static void menu_title_checks(SDL_Window *window, SDL_Renderer *renderer)
 		assert(menu.handle_event(key) && changed);
 		menu.set_footer("Agjpqy");
 		menu.render();
+		assert(version->QuerySelector(".rom-hint-glyph")->GetProperty<Rml::Colourb>("image-color") ==
+			version->GetProperty<Rml::Colourb>("color"));
 		for (const auto &[element, word_class] : {
 			std::pair{doc->GetElementById("note"), "rom-description-word"},
 			std::pair{version, "rom-hint-word"}
@@ -1251,19 +1250,34 @@ static void menu_title_checks(SDL_Window *window, SDL_Renderer *renderer)
 	{
 		game_menu menu;
 		assert(menu.init(window, renderer, "assets"));
-		auto *title = Rml::GetContext("menu")->GetDocument(0)->GetElementById("title");
-		auto *hint = Rml::GetContext("menu")->GetDocument(0)->GetElementById("hint");
+		auto *doc = Rml::GetContext("menu")->GetDocument(0);
+		auto *overlay = Rml::GetContext("menu")->GetDocument(1);
+		auto *title = doc->GetElementById("title");
+		assert(!doc->GetElementById("hint"));
 		menu.set_footer("Version 1 \xc2\xb7 Dec 18");
 		auto *version = Rml::GetContext("menu")->GetDocument(0)->GetElementById("ver");
 		assert(version->GetInnerRML().find("Version 1") != std::string::npos);
 		assert(version->GetInnerRML().find("menu-small-glyph-") == std::string::npos);
-		assert(hint->GetInnerRML().find("Arrows") != std::string::npos);
-		assert(hint->GetInnerRML().find("menu-small-glyph-") == std::string::npos);
 		menu.open({"Test", "", {}}, true);
 		assert(title->GetInnerRML() == "PAUSED");
 		menu.close();
-		menu.open({"Test", "", {}}, false);
+		menu.open({"Test", "", {{"Display", "Quality settings", [] { return "On"; }, [](int) {}}}}, false);
 		assert(title->GetInnerRML() == "MENU");
+		menu.set_fps("60 FPS");
+		menu.toast("Free camera on");
+		assert(menu.set_replay_progress(0.5, "2x", "0:30", "1:00"));
+		assert(menu.set_replay_inputs(0.5f, 0.75f, 0.25f));
+		menu.render();
+		assert(!doc->IsClassSet("rom-options") && !doc->IsClassSet("rom-titles"));
+		assert(!overlay->IsClassSet("rom-replay"));
+		assert(!doc->QuerySelector(".rom-option-glyph"));
+		assert(!overlay->QuerySelector(".rom-option-glyph") && !overlay->QuerySelector(".rom-hint-glyph"));
+		assert(doc->GetElementById("r0")->GetInnerRML().find("Display") != std::string::npos);
+		assert(overlay->GetElementById("fps")->GetInnerRML() == "60 FPS");
+		assert(overlay->GetElementById("fps")->GetProperty<Rml::Colourb>("color") == Rml::Colourb(255, 210, 63, 255));
+		assert(overlay->GetElementById("toast")->GetFirstChild()->GetProperty<Rml::Colourb>("background-color").alpha == 0);
+		assert(overlay->GetElementById("replay-marker")->GetInnerRML() == "2x");
+		assert(overlay->GetElementById("replay-elapsed")->GetInnerRML() == "0:30");
 	}
 	{
 		game_menu menu;
@@ -1297,18 +1311,6 @@ static void pixel_font_layout_checks(SDL_Window *window, SDL_Renderer *renderer)
 	assert(menu.set_replay_progress(0, "1x", "0:00", "1:00"));
 	assert(ctx->GetDocument(1)->GetElementById("replay-elapsed")->GetInnerRML().find("menu-glyph-48.rom") != std::string::npos);
 	assert(menu.set_notice("", false));
-	auto *hint = doc->GetElementById("hint");
-	assert(hint && hint->GetNumChildren() == 4);
-	for (int i = 0; i < hint->GetNumChildren(); ++i) {
-		Rml::ElementList keys;
-		hint->GetChild(i)->GetElementsByClassName(keys, "key");
-		assert(keys.size() == (i == 1 ? 1u : 2u));
-	}
-	assert(hint->GetChild(0)->GetInnerRML().find("menu-small-glyph-99.rom") != std::string::npos);
-	Rml::ElementList first_keys;
-	hint->GetChild(0)->GetElementsByClassName(first_keys, "key");
-	for (auto *key : first_keys)
-		assert(key->GetInnerRML().find("menu-small-glyph-99.rom") == std::string::npos);
 	menu.set_footer("Version 1");
 	menu.open({"Test", "Help text", {
 		{"Sound", "", {}, {}, [] {}},
@@ -1341,10 +1343,6 @@ static void pixel_font_layout_checks(SDL_Window *window, SDL_Renderer *renderer)
 		auto *word = doc->QuerySelector(".rom-option-text-word");
 		assert(word && std::fabs(word->GetProperty("width")->Get<float>() -
 			word->GetNumChildren() * (8 * game_width_scale + metrics.option_gap)) < 0.01f);
-		auto *binding = doc->QuerySelector(".binding");
-		Rml::ElementList glyphs;
-		binding->GetElementsByClassName(glyphs, "rom-hint-glyph");
-		assert(std::fabs(binding->GetProperty("width")->Get<float>() - glyphs.size() * 8 * game_width_scale) < 0.01f);
 	}
 	SDL_Event key{};
 	key.type = SDL_EVENT_KEY_DOWN;
@@ -1427,7 +1425,7 @@ static void replay_rom_control_checks(SDL_Window *window, SDL_Renderer *renderer
 	auto *toast = overlay->GetElementById("toast");
 	assert(accelerator && brake);
 	menu.set_fps("60 FPS");
-	assert(menu.fps_visible() && fps->GetInnerRML().find("menu-glyph-54.rom") != std::string::npos);
+	assert(menu.fps_visible() && fps->GetInnerRML().find("menu-replay-glyph-54.rom") != std::string::npos);
 	menu.toast("Free camera on (WASD, Q/E, arrow keys; R resets)", 4, game_menu::toast_side::left);
 	assert(menu.toast_visible() && toast->IsClassSet("left"));
 	assert(toast->GetInnerRML().find("menu-glyph-70.rom") != std::string::npos);

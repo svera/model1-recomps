@@ -184,22 +184,9 @@ scrollbarvertical sliderbar { width: 100%; min-height: 28dp; background-color: #
 
 #panel > #footer-spacer { flex: 1 1 0; }
 
-#hint {
-	margin-top: 6dp;
-	line-height: 26dp;
-	font-size: 22dp;
-	font-weight: 500;
-	color: #8fa3d6;
-}
-
-#hint .binding { display: inline-block; margin-right: 12dp; white-space: nowrap; }
-.rom-hint #hint .binding { margin-right: 15dp; }
-.rom-hint #hint .rom-hint-glyph { image-color: #8fa3d6; }
-.rom-hint #hint .key .rom-hint-glyph { image-color: #dfe7fb; }
-
 .key { color: #dfe7fb; }
 
-/* the version and date, small, under the hint */
+/* the version and date at the bottom */
 #ver {
 	margin-top: 2dp;
 	line-height: 24dp;
@@ -207,6 +194,7 @@ scrollbarvertical sliderbar { width: 100%; min-height: 28dp; background-color: #
 	font-weight: 500;
 	color: #8fa3d6;
 }
+#ver .rom-hint-glyph { image-color: #8fa3d6; }
 .rom-version-separator { display: inline-block; width: 9dp; font-size: 12dp; text-align: center; vertical-align: middle; }
 
 @media (max-aspect-ratio: 4/5) {
