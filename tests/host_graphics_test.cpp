@@ -159,6 +159,7 @@ static void split_screen_checks()
 			total += refresh_paced_elapsed(elapsed, refresh_hz, pass_avg, even_real, even_shown);
 		}
 		assert(std::fabs(total - 600.0 / refresh_hz) < 0.02);
+		assert(std::fabs(measured_refresh_hz(pass_avg, refresh_hz) - refresh_hz) < 0.5);
 		const Uint64 refresh = Uint64(std::llround(1e9 / refresh_hz));
 		const Uint64 start = 1000000000ull;
 		Uint64 deadline = next_cabinet_picture(0, start, 120, refresh_hz);
@@ -171,6 +172,14 @@ static void split_screen_checks()
 		assert(picture > deadline);
 		assert(picture - deadline == picture_period);
 	}
+	double gsync_pass_avg = 0, gsync_even_real = 0, gsync_even_shown = 0;
+	for (int i = 0; i < 600; i++) {
+		const double elapsed = i % 2 ? 1.0 / 120.0 : 1.0 / 119.88;
+		refresh_paced_elapsed(elapsed, 120.0, gsync_pass_avg, gsync_even_real, gsync_even_shown);
+	}
+	assert(std::fabs(measured_refresh_hz(gsync_pass_avg, 120.0) - 119.94) < 0.5);
+	assert(std::fabs(measured_refresh_hz(1.0 / 60.0, 120.0) - 60.0) < 0.001);
+	assert(measured_refresh_hz(0.25, 120.0) == 0);
 	for (const auto size : {SDL_Point{120, 80}, SDL_Point{101, 81}, SDL_Point{1, 1}}) {
 		auto *surface = SDL_CreateSurface(size.x, size.y, SDL_PIXELFORMAT_XRGB8888);
 		assert(surface);
