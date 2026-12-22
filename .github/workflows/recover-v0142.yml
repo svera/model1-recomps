@@ -1,0 +1,75 @@
+name: Recover v0.14.2 release
+
+on:
+  push:
+    branches: [vr-release-recovery-v0142]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      M1_VERSION: v0.14.2
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check out the original release
+        uses: actions/checkout@v7
+        with:
+          ref: v0.14.2
+          fetch-depth: 0
+
+      - name: Verify the release commit
+        run: test "$(git rev-parse HEAD)" = eb93fa7e0d631a81afd179c6c540c3d33976f1f2
+
+      - name: Install Windows cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+
+      - name: Build Windows packages
+        run: tools/win/package.sh vr swa wingwar
+
+      - name: Check Windows runtime dependencies
+        run: |
+          for binary in build/win/sdl/bin/SDL3.dll build/win/{vr,swa,wingwar}/*/*.exe; do
+            x86_64-w64-mingw32-objdump -p "$binary" > "$RUNNER_TEMP/pe-imports"
+            if grep -iE 'DLL Name: (libgcc_s_seh-1|libstdc\+\+-6|libwinpthread-1)\.dll' "$RUNNER_TEMP/pe-imports"; then
+              echo "Missing MinGW runtime dependency in package: $binary" >&2
+              exit 1
+            fi
+          done
+
+      - name: Download successful packages from the original run
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51014428160
+          pattern: release-*
+          merge-multiple: true
+          path: packages
+
+      - name: Verify and attach release assets
+        run: |
+          assets=(
+            packages/vr/VirtuaRacingRefueled-mac.zip
+            build/win/vr/VirtuaRacingRefueled-windows.zip
+            packages/vr/VirtuaRacingRefueled-linux.tar.gz
+            packages/swa/StarWarsArcadeRecomp-mac.zip
+            build/win/swa/StarWarsArcadeRecomp-windows.zip
+            packages/swa/StarWarsArcadeRecomp-linux.tar.gz
+            packages/wingwar/WingWarRecomp-mac.zip
+            build/win/wingwar/WingWarRecomp-windows.zip
+            packages/wingwar/WingWarRecomp-linux.tar.gz
+            packages/VirtuaRacingRefueled-android.apk
+            packages/StarWarsArcadeRecomp-android.apk
+            packages/WingWarRecomp-android.apk
+          )
+          for asset in "${assets[@]}"; do test -s "$asset"; done
+          gh release upload v0.14.2 "${assets[@]}"
