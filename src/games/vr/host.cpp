@@ -8,6 +8,7 @@
 #include "link.h"
 #include "romset.h"
 #include "replay.h"
+#include "rankings.h"
 #include "../../machine/linked_pair.h"
 #include <optional>
 #include <charconv>
@@ -339,6 +340,31 @@ public:
 		apply_raytrace(context.machine);
 	}
 
+	std::vector<std::string> additional_save_names() const override
+	{
+		return {"rankings-normal.sav", "rankings-grand-prix.sav"};
+	}
+
+	bool load_additional_save(const std::string &name, std::span<const uint8_t> bytes) override
+	{
+		const auto names = additional_save_names();
+		for (size_t i = 0; i < names.size(); ++i)
+			if (name == names[i]) return ranking_data.load(int(i), bytes);
+		return false;
+	}
+
+	std::vector<game_save> additional_saves() override
+	{
+		if (!ctx || ctx->replay) return {};
+		ranking_data.capture(ctx->machine.nvram());
+		std::vector<game_save> saves;
+		const auto names = additional_save_names();
+		for (int i = 0; i < 2; ++i)
+			if (auto bytes = ranking_data.saved(i); !bytes.empty())
+				saves.push_back({names[i], std::move(bytes)});
+		return saves;
+	}
+
 	std::vector<menu_item> menu_items_after_controls() override
 	{
 		return { { "Cheats", "Optional single-player cheats.", {}, {},
@@ -550,6 +576,10 @@ public:
 
 	void after_frame() override
 	{
+		if (ctx && !ctx->replay && ctx->machine.past_boot()) {
+			prepare_rankings();
+			ranking_data.capture(ctx->machine.nvram());
+		}
 		finish_recorded_frame();
 		// 0x13 is a brief transition between the grid countdown and racing.
 		const uint8_t phase = ctx ? ctx->machine.work_ram()[0x1138] : 0;
@@ -613,10 +643,20 @@ public:
 	void before_boot() override
 	{
 		apply_cabinet_role();
+		prepare_rankings();
+	}
+
+	bool before_restart() override
+	{
+		prepare_rankings();
+		return false;
 	}
 
 	bool booted() override
 	{
+		prepare_rankings();
+		if (ctx && !ctx->replay && ctx->machine.past_boot())
+			ranking_data.capture(ctx->machine.nvram());
 		if (!recording_complete) clear_recording();
 		race_snapshot.reset();
 		race_gameplay.reset();
@@ -632,7 +672,8 @@ public:
 			default_blue_pending = false;
 			if (color_changed) ctx->settings_changed();
 		}
-		const bool machine_changed = monitor_changed || link_changed || color_changed;
+		const bool machine_changed = monitor_changed || link_changed || color_changed ||
+			(!ctx->replay && ctx->machine.past_boot() && ranking_data.pending());
 		const int now = coin_setting(ctx->machine);
 		if (now < 0) return machine_changed;
 		if (ctx->pc_mode) {
@@ -841,6 +882,13 @@ private:
 		return changed;
 	}
 
+	void prepare_rankings()
+	{
+		if (!ctx || ctx->replay) return;
+		const int race = machine_setting_value(ctx->machine, machine_setting::race_type);
+		if (race >= 0) ranking_data.prepare(ctx->machine.nvram(), race);
+	}
+
 	bool apply_language()
 	{
 		const bool changed = language_before && *language_before != language_choice;
@@ -863,6 +911,7 @@ private:
 	}
 
 	host_context *ctx = nullptr;
+	rankings ranking_data;
 	bool extended = true;
 	bool lod = false;
 	bool rival_player_model = false;

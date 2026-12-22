@@ -19,6 +19,12 @@
 
 using settings_map = std::map<std::string, std::string>;
 
+struct game_save
+{
+	std::string name;
+	std::vector<uint8_t> data;
+};
+
 struct local_multiplayer_info
 {
 	bool live_monitor = false;
@@ -169,6 +175,9 @@ public:
 	virtual std::string save_sidecar() const { return {}; }
 	virtual void load_sidecar(const std::string &) {}
 	virtual uint32_t save_sidecar_version() const { return 0; }
+	virtual std::vector<std::string> additional_save_names() const { return {}; }
+	virtual bool load_additional_save(const std::string &, std::span<const uint8_t>) { return false; }
+	virtual std::vector<game_save> additional_saves() { return {}; }
 
 	// M1_TRACE's six columns of the game's own state (VF: the fighters' health, rounds, the fight's
 	// state); zeros when the game has none

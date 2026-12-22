@@ -4,6 +4,7 @@
 #include "../../../src/games/vr/gameplay.h"
 #include "../../../src/games/vr/link.h"
 #include "../../../src/games/vr/replay.h"
+#include "../../../src/games/vr/rankings.h"
 #include "../../../src/host/race_replay.h"
 #include "../../../src/games/script.h"
 #include "../../../src/host/regions.h"
@@ -3979,8 +3980,139 @@ static void solo_race_type_with_roms(const char *dir, bool native)
 	}
 }
 
+static void separate_rankings(const char *dir)
+{
+	model1 machine(load_regions(dir, game::vr::ID));
+	machine.set_drawing(false);
+	bool pc_mode = true;
+	host_context context{.machine = machine, .pc_mode = pc_mode};
+	context.standalone_cabinet = true;
+	context.settings_changed = [] {};
+	auto host = make_game_host();
+	host->start(context);
+	const auto boot = [&] {
+		host->before_boot();
+		for (int attempt = 0; attempt < 4; ++attempt) {
+			machine.reset();
+			machine.forget_camera();
+			for (int f = 0; f < 900 && !machine.past_boot(); ++f) machine.run_frame();
+			assert(machine.past_boot());
+			if (!host->booted()) return;
+		}
+		assert(false && "VR ranking settings did not settle");
+	};
+	const auto switch_mode = [&] {
+		auto items = host->game_menu_items();
+		auto race = std::find_if(items.begin(), items.end(),
+			[](const menu_item &item) { return item.label == "Race type"; });
+		assert(race != items.end());
+		race->change(1);
+		assert(host->menu_closed() == game_host::restart::game);
+		host->before_restart();
+		boot();
+	};
+	const auto snapshot = [&] {
+		return std::vector<uint8_t>(machine.nvram().begin() + 0xe000, machine.nvram().begin() + 0xe6c0);
+	};
+	boot();
+	const auto defaults = machine.nvram();
+	{
+		auto legacy = defaults;
+		game::vr::rankings migrated;
+		migrated.prepare(legacy, 1);
+		assert(migrated.pending() && legacy[0xe6d0] == 0);
+		assert(!migrated.saved(0).empty() && migrated.saved(1).empty());
+		legacy = defaults; // Simulate the ROM initializing the missing Grand Prix table.
+		migrated.capture(legacy);
+		assert(!migrated.pending() && !migrated.saved(1).empty());
+		migrated.prepare(legacy, 0);
+		assert(std::equal(legacy.begin() + 0xe000, legacy.begin() + 0xe6c0,
+			defaults.begin() + 0xe000));
+		auto corrupt = defaults;
+		std::fill(corrupt.begin() + 0xe6c0, corrupt.begin() + 0xe6c4, 0);
+		game::vr::rankings recovery;
+		assert(recovery.load(0, migrated.saved(0)));
+		recovery.prepare(corrupt, 0);
+		assert(!recovery.pending() && std::equal(corrupt.begin() + 0xe6c0,
+			corrupt.begin() + 0xe6c4, defaults.begin() + 0xe6c0));
+	}
+	const uint32_t normal_default_time = machine.read32(0x40e004);
+	machine.write32(0x40e004, 1234);
+	machine.write32(0x40e014, 0x004d524e);
+	const auto normal = snapshot();
+	const auto unrelated = machine.nvram()[0xe6c8];
+	switch_mode();
+	assert(game::vr::machine_setting_value(machine, game::vr::machine_setting::race_type) == 1);
+	assert(machine.read32(0x40e004) == normal_default_time * 4 &&
+		machine.nvram()[0xe6c8] == unrelated);
+	for (size_t entry = 0xe000; entry < 0xe6c0; entry += 0x18)
+		for (size_t field : {size_t(4), size_t(0x10)}) {
+			const size_t offset = entry + field;
+			const uint32_t original = uint32_t(defaults[offset]) | uint32_t(defaults[offset + 1]) << 8 |
+				uint32_t(defaults[offset + 2]) << 16 | uint32_t(defaults[offset + 3]) << 24;
+			assert(machine.read32(0x400000 + offset) == original * 4);
+		}
+	const auto cpu = machine.cpu().save_state();
+	machine.write32(0x501174, 2);
+	machine.write8(0x501934, 0);
+	machine.write32(0x501168, 30000);
+	machine.write32(0x501320, 0x400d00);
+	machine.write32(0x500100, 0xfe0000);
+	machine.cpu().set_reg(31, 0x500100);
+	machine.cpu().pc_ref() = 0xfc40ce;
+	for (int i = 0; i < 1000 && machine.cpu().pc() != 0xfe0000; ++i) machine.cpu().step();
+	assert(machine.cpu().pc() == 0xfe0000 && (machine.read32(0x5018fc) & 1));
+	const auto slot = machine.read32(0x501918);
+	const auto record = machine.read32(slot);
+	assert(machine.read32(record + 4) == 30000);
+	machine.write32(record + 0x14, 0x00505847);
+	machine.cpu().load_state(cpu);
+	const auto grand_prix = snapshot();
+	switch_mode();
+	assert(snapshot() == normal && machine.nvram()[0xe6c8] == unrelated);
+	auto saves = host->additional_saves();
+	assert(saves.size() == 2);
+	auto restored = make_game_host();
+	restored->start(context);
+	for (const auto &save : saves) assert(restored->load_additional_save(save.name, save.data));
+	assert(!restored->load_additional_save(saves[0].name, std::span<const uint8_t>()));
+	assert(!restored->load_additional_save("unknown", saves[0].data));
+	auto invalid = saves[0].data;
+	std::fill(invalid.begin() + 0x6c0, invalid.begin() + 0x6c4, 0);
+	assert(!restored->load_additional_save(saves[0].name, invalid));
+	host = std::move(restored);
+	boot();
+	assert(snapshot() == normal);
+	switch_mode();
+	assert(snapshot() == grand_prix && machine.nvram()[0xe6c8] == unrelated);
+	auto reopened = make_game_host();
+	reopened->start(context);
+	for (const auto &save : saves) assert(reopened->load_additional_save(save.name, save.data));
+	host = std::move(reopened);
+	machine.nvram()[0xe6d0] = 0;
+	boot();
+	assert(snapshot() == grand_prix);
+	auto lan = host->lan_settings();
+	assert(lan.size() == 3);
+	lan[1] = 0;
+	assert(host->apply_lan_settings(lan));
+	host->before_restart();
+	boot();
+	assert(snapshot() == normal);
+	lan[1] = 1;
+	assert(host->apply_lan_settings(lan));
+	host->before_restart();
+	boot();
+	assert(snapshot() == grand_prix);
+	puts("VR rankings: Normal and Grand Prix defaults, switching and reload passed");
+}
+
 int main(int argc, char **argv)
 {
+	if (argc == 3 && std::string(argv[2]) == "--rankings") {
+		separate_rankings(argv[1]);
+		return 0;
+	}
 	if ((argc == 3 || argc == 4) && std::string(argv[2]) == "--solo-race-type") {
 		solo_race_type_with_roms(argv[1], argc == 4 && std::string(argv[3]) == "--native");
 		return 0;

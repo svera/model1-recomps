@@ -42,6 +42,10 @@ test-vr-solo-race-type: $(BIN)/vr_local_host_test vr-regions
 	$(BIN)/vr_local_host_test build/vr --solo-race-type
 	$(BIN)/vr_local_host_test build/vr --solo-race-type --native
 .PHONY: test-vr-solo-race-type
+test-vr-rankings: $(BIN)/vr_local_host_test $(BIN)/vr-native vr-regions
+	$(BIN)/vr_local_host_test build/vr --rankings
+	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host --rankings-files
+.PHONY: test-vr-rankings
 test-vr-rival-wheels: $(BIN)/vr_local_host_test vr-regions
 	$(BIN)/vr_local_host_test build/vr --rival-wheels
 .PHONY: test-vr-rival-wheels

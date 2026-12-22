@@ -743,6 +743,35 @@ bool save_blob(const std::string &path, const uint8_t *src, size_t n)
 	return replace_file(path, tmp);
 }
 
+bool load_additional_saves(game_host &game, const std::string &dir, const std::string &fallback = {})
+{
+	for (const auto &name : game.additional_save_names()) {
+		std::string path = dir + "/" + name;
+		std::error_code ec;
+		bool exists = std::filesystem::exists(path, ec);
+		if (!ec && !exists && !fallback.empty()) {
+			path = fallback + "/" + name;
+			exists = std::filesystem::exists(path, ec);
+		}
+		if (ec) {
+			fprintf(stderr, "cannot inspect save %s: %s\n", path.c_str(), ec.message().c_str());
+			return false;
+		}
+		if (!exists) continue;
+		std::ifstream input(path, std::ios::binary);
+		if (!input) {
+			fprintf(stderr, "cannot read save %s\n", path.c_str());
+			return false;
+		}
+		std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+		if (input.bad() || !game.load_additional_save(name, bytes)) {
+			fprintf(stderr, "invalid or unreadable save %s\n", path.c_str());
+			return false;
+		}
+	}
+	return true;
+}
+
 // Written in place and flushed so a driver crash cannot lose the marker at a pending rename.
 bool write_marker(const std::string &path, const char *text)
 {
@@ -1358,6 +1387,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		c.host->standalone_cabinet = cabinet_count == 1 && p != monitor_slot;
 		c.host->race_replay_enabled = c.game->replay() != nullptr;
 		c.game->start(*c.host);
+		if (!load_additional_saves(*c.game, c.dir, p == 0 ? data_dir + "/two-cabinets/1" : ""))
+			return false;
 		if (*c.game->save_sidecar_name()) {
 			c.sidecar_path = c.dir + "/" + c.game->save_sidecar_name();
 			const bool exists = std::filesystem::exists(c.sidecar_path, ec);
@@ -3019,6 +3050,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				const auto text = c.game->save_sidecar();
 				saver.put(c.sidecar_path, text.data(), text.size());
 			}
+			for (const auto &extra : c.game->additional_saves())
+				saver.put(c.dir + "/" + extra.name, extra.data.data(), extra.data.size());
 		}
 	};
 	auto save = [&] {
@@ -3041,6 +3074,11 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				const auto text = c->game->save_sidecar();
 				sidecar = save_blob(c->sidecar_path, reinterpret_cast<const uint8_t *>(text.data()), text.size());
 			}
+			for (const auto &extra : c->game->additional_saves())
+				if (!save_blob(c->dir + "/" + extra.name, extra.data.data(), extra.data.size())) {
+					fprintf(stderr, "two cabinets: could not save %s/%s\n", c->dir.c_str(), extra.name.c_str());
+					ok = false;
+				}
 			if (!nv || !ee || !config || !sidecar) { fprintf(stderr, "two cabinets: could not save %s\n", c->dir.c_str()); ok = false; }
 		}
 		for (int p = cabinet_count; on_demand && p < max_players; p++) {
@@ -5907,6 +5945,7 @@ int main(int argc, char **argv)
 	game_ctx.race_replay_enabled = game_part.replay() && link_player == 0;
 	if (!interp) game_ctx.restart_cpu_runtime = [] { rec::reset_run_state(); };
 	game_part.start(game_ctx);   // (before the code is recompiled: an instruction it changes goes in it)
+	if (!replay_mode && !load_additional_saves(game_part, dir)) return 1;
 	const std::string rank_path = *game_part.save_sidecar_name() ? dir + "/" + game_part.save_sidecar_name() : std::string();
 	uint32_t rank_saved = game_part.save_sidecar_version();
 	if (!rank_path.empty())
@@ -9256,6 +9295,8 @@ int main(int argc, char **argv)
 					saved_hash = h;
 				}
 				save_rank_names(false);
+				for (const auto &extra : game_part.additional_saves())
+					saver.put(dir + "/" + extra.name, extra.data.data(), extra.data.size());
 			}
 		}
 		if (++perf.frames == 120) {
@@ -9336,11 +9377,17 @@ int main(int argc, char **argv)
 	save_blob(nv_path, m.nvram().data(), m.nvram().size());
 	save_blob(ee_path, m.eeprom(), model1::EEPROM_SIZE);
 	save_rank_names(true);
+	bool extra_saves_ok = true;
+	for (const auto &extra : game_part.additional_saves())
+		if (!save_blob(dir + "/" + extra.name, extra.data.data(), extra.data.size())) {
+			fprintf(stderr, "couldn't save %s/%s\n", dir.c_str(), extra.name.c_str());
+			extra_saves_ok = false;
+		}
 	if (cfg_dirty) {
 		cfg.scale = m.render_scale() / aa_now();
 		cfg.aspect = aspect_i;
 		save_settings();
 	}
 	SDL_Quit();
-	return record_failed ? 1 : 0;
+	return record_failed || !extra_saves_ok ? 1 : 0;
 }

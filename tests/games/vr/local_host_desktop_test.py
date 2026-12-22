@@ -29,6 +29,47 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         assert result.returncode == 0, result.stderr
         return result.stderr
 
+    if sys.argv[5:] == ["--rankings-files"]:
+        for single in (False, True):
+            folder = data / ("single" if single else "local")
+            folder.mkdir()
+            for region in regions.glob("*.bin"):
+                (folder / region.name).symlink_to(region)
+            (folder / "settings.ini").write_text("renderer_3d = 0\n", encoding="utf-8")
+            test_env = dict(env, SDL_AUDIO_DRIVER="dummy", M1_EVENTS_AT="100:close")
+            test_env.pop("M1_QUIT_AFTER", None)
+            if single:
+                script = folder / "input.script"
+                script.write_text("wait 10000\n", encoding="utf-8")
+                test_env["M1_SCRIPT"] = str(script)
+                test_env["M1_EVENTS_AT"] = "100:esc,110:up,120:return"
+
+            def launch():
+                return subprocess.run([str(vr), str(folder), "--scale", "1"], env=test_env,
+                                      capture_output=True, text=True, timeout=120)
+
+            result = launch()
+            assert result.returncode == 0, result.stderr
+            normal = folder / "rankings-normal.sav"
+            gp = folder / "rankings-grand-prix.sav"
+            saved = bytearray(normal.read_bytes())
+            assert len(saved) == 0x6cc
+            saved[4:8] = (12345).to_bytes(4, "little")
+            normal.write_bytes(saved)
+            alternate = bytearray(saved)
+            alternate[4:8] = (30000).to_bytes(4, "little")
+            gp.write_bytes(alternate)
+            result = launch()
+            assert result.returncode == 0, result.stderr
+            assert int.from_bytes((folder / "nvram.sav").read_bytes()[0xe004:0xe008], "little") == 12345
+            assert gp.read_bytes() == alternate
+            normal.write_bytes(b"bad")
+            result = launch()
+            assert result.returncode != 0 and "invalid or unreadable save" in result.stderr, result.stderr
+            assert normal.read_bytes() == b"bad"
+        print("VR rankings: both host paths load and save separate files and reject malformed files")
+        sys.exit(0)
+
     if sys.argv[5:] == ["--replay-boundary-multiplayer"]:
         env["SDL_AUDIO_DRIVER"] = "dummy"
         output = run(
