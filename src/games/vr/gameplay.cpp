@@ -1955,6 +1955,61 @@ bool enable_standalone_car_color(model1 &machine)
 	return true;
 }
 
+bool enable_ranking_minutes(model1 &machine)
+{
+	// FFE74D prints race-ranking times. Reserve a character for the tens digit and use
+	// the ROM's existing leading-zero-suppressing number printer.
+	constexpr size_t address = 0xffe774;
+	constexpr std::array<uint8_t, 21> original{
+		0x1d, 0x4a, 0xbf, 0x40, 0xa0, 0x76, 0xbf, 0x0d, 0xa0, 0xe1, 0xbf,
+		0x2d, 0x40, 0xbf, 0x49, 0x80, 0xf2, 0x7b, 0x00, 0x00, 0x00
+	};
+	constexpr std::array<uint8_t, 21> patched{
+		0xef, 0x6a, 0x40, 0xa0, 0x16, 0xfc, 0xbf, 0x0d, 0xa0, 0xe2, 0xbf,
+		0x2d, 0x40, 0xbf, 0x49, 0x80, 0xf2, 0xc6, 0x00, 0x00, 0x00
+	};
+	constexpr size_t divide_address = 0xffe76d;
+	constexpr std::array<uint8_t, 7> divide_original{0xb6, 0x20, 0xf4, 0x70, 0x17, 0x00, 0x00};
+	constexpr std::array<uint8_t, 7> divide_patched{0xe8, 0xf3, 0x26, 0xef, 0xff, 0x00, 0xcd};
+	// Unused ROM padding: after dividing into minutes, move short times half a character
+	// left and clear the trailing tile column left by a previous two-digit time.
+	constexpr size_t helper_address = 0xffef26;
+	std::array<uint8_t, 38> helper_original;
+	helper_original.fill(0xff);
+	constexpr std::array<uint8_t, 38> helper_patched{
+		0xb6, 0x20, 0xf4, 0x70, 0x17, 0x00, 0x00, // divux #6000, R0
+		0xbc, 0x20, 0xea, 0x63, 0x1b,             // cmp.w #10, R0; bnl return
+		0xac, 0x36, 0xe2,                         // sub.w #2, R22
+		0xef, 0x76, 0xef, 0x61,                   // push R22; push R1
+		0x40, 0x36, 0x16, 0x1c,                  // movea.b 1C[R22], R22
+		0x09, 0x21, 0xf4, 0x20,                  // mov.b #20, R1
+		0xe8, 0xf3, 0xa7, 0xe8, 0xff, 0x00,      // jsr FFE8A7
+		0xe7, 0x61, 0xe7, 0x76, 0xca             // pop R1; pop R22; rsr
+	};
+	// Move the entire time one tile right to separate it from the initials and center it
+	// under GOAL TIME. There is room before the car graphic to the right of the time.
+	constexpr size_t row_address = 0xfc3e47;
+	constexpr std::array<uint8_t, 5> row_original{0x40, 0xa0, 0x0b, 0x32, 0xbf};
+	constexpr std::array<uint8_t, 5> row_patched{0x40, 0xa0, 0x0b, 0x34, 0xbf};
+	auto &rom = machine.program_rom();
+	const auto supported = [&](size_t offset, const auto &before, const auto &after) {
+		return rom.size() >= offset + before.size() &&
+			(std::equal(before.begin(), before.end(), rom.begin() + offset) ||
+			 std::equal(after.begin(), after.end(), rom.begin() + offset));
+	};
+	if (!supported(address, original, patched) || !supported(row_address, row_original, row_patched) ||
+		!supported(divide_address, divide_original, divide_patched) ||
+		!supported(helper_address, helper_original, helper_patched)) {
+		fprintf(stderr, "VR: unsupported ranking time formatter; cannot display two-digit minutes\n");
+		return false;
+	}
+	std::copy(patched.begin(), patched.end(), rom.begin() + address);
+	std::copy(row_patched.begin(), row_patched.end(), rom.begin() + row_address);
+	std::copy(divide_patched.begin(), divide_patched.end(), rom.begin() + divide_address);
+	std::copy(helper_patched.begin(), helper_patched.end(), rom.begin() + helper_address);
+	return true;
+}
+
 int monitor_type(model1 &machine)
 {
 	int value = -1;

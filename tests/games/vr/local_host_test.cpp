@@ -3980,6 +3980,61 @@ static void solo_race_type_with_roms(const char *dir, bool native)
 	}
 }
 
+static void ranking_time_display(const char *dir, bool native)
+{
+	model1 machine(load_regions(dir, game::vr::ID));
+	machine.set_drawing(false);
+	rec::context runtime;
+	bool pc_mode = true;
+	host_context context{.machine = machine, .pc_mode = pc_mode};
+	auto host = make_game_host();
+	host->start(context);
+	if (native) {
+		rec::hints map;
+		assert(map.read("assets/games/vr/vr_map.txt"));
+		runtime.attach(machine.cpu(), "vr");
+		assert(rec::build_native(machine.maincpu_rom(), map));
+		machine.run_cpu = [&](int cycles) { runtime.run(cycles); };
+	}
+	machine.reset();
+	if (native) runtime.attach(machine.cpu(), "vr");
+	for (int f = 0; f < 900 && !machine.past_boot(); ++f) machine.run_frame();
+	assert(machine.past_boot());
+	const auto cpu = machine.cpu().save_state();
+	for (int minutes : {0, 9, 10, 16, 20, 99}) {
+		machine.write32(0x40e010, uint32_t(minutes * 1920 + 5 * 32));
+		machine.write32(0x501924, 0x702580);
+		machine.write32(0x500100, 0xfe0000);
+		machine.cpu().set_reg(10, 0x40e000);
+		machine.cpu().set_reg(31, 0x500100);
+		machine.cpu().pc_ref() = 0xfc3dc2;
+		if (native) runtime.reset_run_state();
+		bool in_helper = false, cleared = false;
+		for (int i = 0; i < 200000 && machine.cpu().pc() != 0xffe782; ++i) {
+			if (machine.cpu().pc() == 0xffef26) in_helper = true;
+			if (in_helper && machine.cpu().pc() == 0xffe8a7) {
+				assert((machine.cpu().reg(1) & 0xff) == ' ' && machine.cpu().reg(22) == 0x7025ce);
+				cleared = true;
+			}
+			if (native) runtime.run(1); else machine.cpu().step();
+		}
+		assert(machine.cpu().pc() == 0xffe782);
+		assert(cleared == (minutes < 10));
+		assert(machine.cpu().reg(1) == 500);
+		const uint32_t sp = machine.cpu().reg(31);
+		assert(machine.read32(sp) == uint32_t(minutes));
+		assert(machine.read32(sp + 4) == 2 && machine.read32(sp + 8) ==
+			(minutes < 10 ? 0x7025ae : 0x7025b0));
+		assert(machine.read32(sp + 12) == 0x8200);
+		for (int i = 0; i < 1000 && machine.cpu().pc() != 0xffe848; ++i)
+			if (native) runtime.run(1); else machine.cpu().step();
+		assert(machine.cpu().pc() == 0xffe848);
+		machine.cpu().load_state(cpu);
+	}
+	printf("VR ranking time formatter: selected 0-99 minute inputs passed (%s)\n",
+		native ? "native" : "interpreter");
+}
+
 static void separate_rankings(const char *dir)
 {
 	model1 machine(load_regions(dir, game::vr::ID));
@@ -4231,6 +4286,8 @@ static void shared_rankings(const char *dir)
 int main(int argc, char **argv)
 {
 	if (argc == 3 && std::string(argv[2]) == "--rankings") {
+		ranking_time_display(argv[1], false);
+		ranking_time_display(argv[1], true);
 		separate_rankings(argv[1]);
 		shared_rankings(argv[1]);
 		return 0;

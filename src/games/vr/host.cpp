@@ -332,6 +332,8 @@ public:
 			fprintf(stderr, "VR: standalone car-color support could not be initialized\n");
 			std::abort();
 		}
+		if (!enable_ranking_minutes(context.machine))
+			fprintf(stderr, "VR: ranking times of 10 minutes or longer will be displayed incorrectly\n");
 		set_extended_draw_distance(context.machine, extended);
 		set_lod(context.machine, lod);
 		set_player_model_rivals(context.machine, rival_player_model);
