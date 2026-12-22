@@ -480,6 +480,29 @@ public:
 		return changed;
 	}
 
+	void sync_local_game_data(std::span<game_host *const> games) override
+	{
+		if (games.size() < 2 || games.size() > 4) {
+			fprintf(stderr, "VR: invalid local ranking player count\n");
+			return;
+		}
+		std::array<rankings *, 4> ranks{};
+		std::array<std::vector<uint8_t> *, 4> memories{};
+		for (size_t i = 0; i < games.size(); ++i) {
+			auto *player = dynamic_cast<host *>(games[i]);
+			if (!player || !player->ctx) {
+				fprintf(stderr, "VR: invalid local ranking player\n");
+				return;
+			}
+			if (player->ctx->replay || !game::vr::in_attract_mode(player->ctx->machine)) return;
+			player->prepare_rankings();
+			player->ranking_data.capture(player->ctx->machine.nvram());
+			ranks[i] = &player->ranking_data;
+			memories[i] = &player->ctx->machine.nvram();
+		}
+		rankings::share(std::span(ranks).first(games.size()), std::span(memories).first(games.size()));
+	}
+
 private:
 	std::vector<menu_item> build_game_menu_items(bool shared, bool cabinet)
 	{
@@ -577,6 +600,7 @@ public:
 	void after_frame() override
 	{
 		if (ctx && !ctx->replay && ctx->machine.past_boot()) {
+			if (ctx->machine.nvram()[0xdf00] == 0xff) ranking_data.forget_shared();
 			prepare_rankings();
 			ranking_data.capture(ctx->machine.nvram());
 		}

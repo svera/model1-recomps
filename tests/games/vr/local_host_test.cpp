@@ -4107,10 +4107,132 @@ static void separate_rankings(const char *dir)
 	puts("VR rankings: Normal and Grand Prix defaults, switching and reload passed");
 }
 
+static void shared_rankings(const char *dir)
+{
+	std::array<std::unique_ptr<model1>, 4> machines;
+	std::array<std::unique_ptr<host_context>, 4> contexts;
+	std::array<std::unique_ptr<game_host>, 4> hosts;
+	bool pc_mode = true;
+	for (int p = 0; p < 4; ++p) {
+		machines[p] = std::make_unique<model1>(load_regions(dir, game::vr::ID));
+		machines[p]->set_drawing(false);
+		contexts[p] = std::make_unique<host_context>(host_context{.machine = *machines[p], .pc_mode = pc_mode});
+		contexts[p]->standalone_cabinet = true;
+		contexts[p]->settings_changed = [] {};
+		hosts[p] = make_game_host();
+		hosts[p]->start(*contexts[p]);
+		hosts[p]->before_boot();
+		for (int attempt = 0; attempt < 4; ++attempt) {
+			machines[p]->reset();
+			machines[p]->forget_camera();
+			for (int f = 0; f < 900 && !machines[p]->past_boot(); ++f) machines[p]->run_frame();
+			assert(machines[p]->past_boot());
+			if (!hosts[p]->booted()) break;
+			assert(attempt < 3);
+		}
+		machines[p]->work_ram()[0x1138] = 3;
+	}
+	const std::vector<uint8_t> defaults(machines[0]->nvram().begin() + 0xe000,
+		machines[0]->nvram().begin() + 0xe6c0);
+	auto set_record = [](model1 &m, uint32_t time, uint32_t initials) {
+		m.write32(0x40e004, time);
+		m.write32(0x40e010, time);
+		m.write32(0x40e014, initials);
+	};
+	auto insert_record = [&](model1 &m, uint32_t time, uint32_t initials) {
+		for (int entry = 23; entry > 0; --entry)
+			for (int field = 4; field < 0x18; field += 4)
+				m.write32(0x40e000 + entry * 0x18 + field,
+					m.read32(0x40e000 + (entry - 1) * 0x18 + field));
+		set_record(m, time, initials);
+	};
+	auto share = [&] {
+		std::array<game_host *, 2> players{hosts[0].get(), hosts[1].get()};
+		hosts[0]->sync_local_game_data(players);
+	};
+	auto expect = [&](std::initializer_list<uint32_t> times) {
+		for (int p = 0; p < 2; ++p) {
+			size_t i = 0;
+			for (const auto time : times) assert(machines[p]->read32(0x40e004 + 0x18 * i++) == time);
+		}
+	};
+	set_record(*machines[0], 1500, 0x414141);
+	set_record(*machines[1], 1700, 0x424242);
+	machines[1]->work_ram()[0x1138] = 0x1e;
+	share();
+	assert(machines[0]->read32(0x40e004) == 1500 && machines[1]->read32(0x40e004) == 1700);
+	machines[1]->work_ram()[0x1138] = 3;
+	share();
+	expect({1500, 1700});
+	insert_record(*machines[0], 1100, 0x434343);
+	insert_record(*machines[1], 1200, 0x444444);
+	share();
+	expect({1100, 1200, 1500, 1700});
+	insert_record(*machines[0], 900, 0x454545);
+	insert_record(*machines[1], 900, 0x454545);
+	share();
+	expect({900, 900, 1100, 1200, 1500, 1700});
+	share();
+	expect({900, 900, 1100, 1200, 1500, 1700});
+	const auto first = hosts[0]->additional_saves();
+	const auto second = hosts[1]->additional_saves();
+	assert(first.size() == 1 && second.size() == 1 && first[0].data == second[0].data);
+	auto switch_mode = [&](int mode) {
+		for (int p = 0; p < 2; ++p) {
+			assert(game::vr::set_machine_setting(*machines[p], game::vr::machine_setting::race_type, mode));
+			hosts[p]->before_restart();
+			hosts[p]->before_boot();
+			for (int attempt = 0; attempt < 4; ++attempt) {
+				machines[p]->reset();
+				machines[p]->forget_camera();
+				for (int f = 0; f < 900 && !machines[p]->past_boot(); ++f) machines[p]->run_frame();
+				assert(machines[p]->past_boot());
+				if (!hosts[p]->booted()) break;
+				assert(attempt < 3);
+			}
+			machines[p]->work_ram()[0x1138] = 3;
+		}
+	};
+	switch_mode(1);
+	set_record(*machines[0], 5000, 0x464646);
+	set_record(*machines[1], 6000, 0x474747);
+	share();
+	expect({5000, 6000});
+	const auto gp_first = hosts[0]->additional_saves();
+	const auto gp_second = hosts[1]->additional_saves();
+	assert(gp_first.size() == 2 && gp_second.size() == 2 &&
+		gp_first[1].data == gp_second[1].data && gp_first[0].data == first[0].data);
+	switch_mode(0);
+	expect({900, 900, 1100, 1200, 1500, 1700});
+	set_record(*machines[2], 800, 0x484848);
+	set_record(*machines[3], 700, 0x494949);
+	std::array<game_host *, 4> players{hosts[0].get(), hosts[1].get(), hosts[2].get(), hosts[3].get()};
+	hosts[0]->sync_local_game_data(players);
+	for (const auto &m : machines) {
+		size_t i = 0;
+		for (uint32_t time : {700, 800, 900, 900, 1100, 1200, 1500, 1700})
+			assert(m->read32(0x40e004 + 0x18 * i++) == time);
+	}
+	for (int p = 1; p < 4; ++p)
+		assert(hosts[p]->additional_saves()[1].data == hosts[0]->additional_saves()[1].data);
+	for (int p = 0; p < 4; ++p) {
+		const auto marker = machines[p]->nvram()[0xdf00];
+		machines[p]->nvram()[0xdf00] = 0xff;
+		hosts[p]->after_frame();
+		machines[p]->nvram()[0xdf00] = marker;
+		std::copy(defaults.begin(), defaults.end(), machines[p]->nvram().begin() + 0xe000);
+	}
+	hosts[0]->sync_local_game_data(players);
+	for (const auto &m : machines)
+		assert(std::equal(defaults.begin(), defaults.end(), m->nvram().begin() + 0xe000));
+	puts("VR local rankings: four players, concurrent results, duplicate times and race modes passed");
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 3 && std::string(argv[2]) == "--rankings") {
 		separate_rankings(argv[1]);
+		shared_rankings(argv[1]);
 		return 0;
 	}
 	if ((argc == 3 || argc == 4) && std::string(argv[2]) == "--solo-race-type") {

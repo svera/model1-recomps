@@ -67,7 +67,63 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
             result = launch()
             assert result.returncode != 0 and "invalid or unreadable save" in result.stderr, result.stderr
             assert normal.read_bytes() == b"bad"
-        print("VR rankings: both host paths load and save separate files and reject malformed files")
+
+        shared = data / "shared"
+        shared.mkdir()
+        for region in regions.glob("*.bin"):
+            (shared / region.name).symlink_to(region)
+        (shared / "settings.ini").write_text("renderer_3d = 0\n", encoding="utf-8")
+        player_two = shared / "two-cabinets" / "2"
+        player_two.mkdir(parents=True)
+        for directory, normal_time, gp_time in ((shared, 1234, 5000), (player_two, 2345, 6000)):
+            for name, time in (("rankings-normal.sav", normal_time), ("rankings-grand-prix.sav", gp_time)):
+                entry = bytearray(saved)
+                entry[4:8] = time.to_bytes(4, "little")
+                entry[0x10:0x14] = time.to_bytes(4, "little")
+                (directory / name).write_bytes(entry)
+        test_env = dict(env, SDL_AUDIO_DRIVER="dummy", M1_EVENTS_AT="10:2,800:close")
+        test_env.pop("M1_QUIT_AFTER", None)
+        result = subprocess.run([str(vr), str(shared), "--scale", "1"], env=test_env,
+                                capture_output=True, text=True, timeout=120)
+        assert result.returncode == 0, result.stderr
+        assert "2 cabinet(s) running" in result.stderr, result.stderr
+        for name, times in (("rankings-normal.sav", (1234, 2345)), ("rankings-grand-prix.sav", (5000, 6000))):
+            merged = (shared / name).read_bytes()
+            assert merged == (player_two / name).read_bytes()
+            assert tuple(int.from_bytes(merged[i:i + 4], "little") for i in (4, 0x1c)) == times
+        primary = bytearray((shared / "rankings-normal.sav").read_bytes())
+        primary[4:8] = (1111).to_bytes(4, "little")
+        primary[0x10:0x14] = (1111).to_bytes(4, "little")
+        (shared / "rankings-normal.sav").write_bytes(primary)
+        result = subprocess.run([str(vr), str(shared), "--scale", "1"], env=test_env,
+                                capture_output=True, text=True, timeout=120)
+        assert result.returncode == 0, result.stderr
+        merged = (shared / "rankings-normal.sav").read_bytes()
+        assert merged == (player_two / "rankings-normal.sav").read_bytes()
+        assert tuple(int.from_bytes(merged[i:i + 4], "little") for i in (4, 0x1c, 0x34)) == (1111, 1234, 2345)
+
+        legacy = data / "legacy"
+        legacy.mkdir()
+        for region in regions.glob("*.bin"):
+            (legacy / region.name).symlink_to(region)
+        (legacy / "settings.ini").write_text("renderer_3d = 0\n", encoding="utf-8")
+        legacy_player = legacy / "two-cabinets" / "2"
+        legacy_player.mkdir(parents=True)
+        legacy_primary = bytearray(saved)
+        legacy_primary[4:8] = (1234).to_bytes(4, "little")
+        legacy_primary[0x10:0x14] = (1234).to_bytes(4, "little")
+        (legacy / "rankings-normal.sav").write_bytes(legacy_primary)
+        old_nvram = bytearray((folder / "nvram.sav").read_bytes())
+        old_nvram[0xe004:0xe008] = (2345).to_bytes(4, "little")
+        old_nvram[0xe010:0xe014] = (2345).to_bytes(4, "little")
+        (legacy_player / "nvram.sav").write_bytes(old_nvram)
+        result = subprocess.run([str(vr), str(legacy), "--scale", "1"], env=test_env,
+                                capture_output=True, text=True, timeout=120)
+        assert result.returncode == 0, result.stderr
+        merged = (legacy / "rankings-normal.sav").read_bytes()
+        assert merged == (legacy_player / "rankings-normal.sav").read_bytes()
+        assert tuple(int.from_bytes(merged[i:i + 4], "little") for i in (4, 0x1c)) == (1234, 2345)
+        print("VR rankings: local players merge mode files and legacy NVRAM across restarts")
         sys.exit(0)
 
     if sys.argv[5:] == ["--replay-boundary-multiplayer"]:

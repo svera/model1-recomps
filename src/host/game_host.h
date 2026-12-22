@@ -125,6 +125,8 @@ public:
 	virtual bool has_reset_game_menu() const { return true; }
 	// Copy session-wide settings from the primary cabinet; true if a restart is needed.
 	virtual bool sync_shared_settings(model1 &) { return false; }
+	// Reconcile game data shared by local linked players at a safe point.
+	virtual void sync_local_game_data(std::span<game_host *const>) {}
 	virtual std::vector<menu_item> menu_items() { return {}; }
 	virtual std::vector<menu_item> menu_items_after_controls() { return {}; }
 	// The menu closed: whether the game restarts, and with its code changed (recompiled first).

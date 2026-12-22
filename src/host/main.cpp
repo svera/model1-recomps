@@ -3029,6 +3029,15 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		for (auto &samples : perf_render_samples) samples.clear();
 	};
 	bg_saver saver(save_blob);
+	auto sync_local_game_data = [&] {
+		if (cabinet_count < 2 || !pair || network_cabinet.active()) return;
+		std::array<game_host *, 4> games{};
+		for (int p = 0; p < cabinet_count; ++p) {
+			if (cabinets[p]->replay_active) return;
+			games[p] = cabinets[p]->game.get();
+		}
+		games[0]->sync_local_game_data(std::span(games).first(cabinet_count));
+	};
 	auto nvram_for_save = [&](int player) {
 		auto &c = *cabinets[player];
 		auto nvram = c.machine.nvram();
@@ -3039,6 +3048,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		return nvram;
 	};
 	auto autosave = [&] {
+		sync_local_game_data();
 		for (int p = 0; p < instance_count(); p++) {
 			if (!cabinets[p]) continue;
 			auto &c = *cabinets[p];
@@ -3056,6 +3066,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	};
 	auto save = [&] {
 		saver.wait();
+		sync_local_game_data();
 		bool ok = true;
 		for (int p = 0; p < instance_count(); p++) {
 			if (!cabinets[p]) continue;
@@ -3737,6 +3748,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			auto &c = cabinets[p];
 			c->game->after_frame(); samples = std::max(samples, c->machine.m_audio_out.size());
 		}
+		sync_local_game_data();
 		mixed.resize(samples);
 		for (size_t sample = 0; sample < samples; sample++) {
 			int sum = 0;

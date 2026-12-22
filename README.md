@@ -197,7 +197,8 @@ or returns to live play in other replays.
   restarts the game when the menu closes, and your choice is saved.
   Normal and Grand Prix have separate saved rankings. Existing shared rankings
   become the Normal rankings; Grand Prix starts with new defaults adjusted for
-  its 20-lap races. Each local cabinet keeps its own rankings.
+  its 20-lap races. Local linked players share rankings with solo play; existing
+  player-position records are merged when those players join.
   With two players, Language is directly under Game and applies to both players
   and the Live Monitor. Player submenus keep car color, difficulty and service settings.
 

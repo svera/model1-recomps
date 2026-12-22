@@ -131,6 +131,90 @@ public:
 	}
 
 	bool pending() const { return m_pending; }
+	void forget_shared() { m_shared = {}; }
+
+	static void share(std::span<rankings *> players, std::span<std::vector<uint8_t> *> memories)
+	{
+		if (players.size() < 2 || players.size() > 4 || players.size() != memories.size()) {
+			fprintf(stderr, "VR: invalid local ranking participants\n");
+			return;
+		}
+		for (size_t i = 0; i < players.size(); ++i) {
+			if (!players[i] || !memories[i]) {
+				fprintf(stderr, "VR: missing local ranking participant\n");
+				return;
+			}
+			if (players[i]->m_pending || players[i]->m_active != players[0]->m_active) return;
+		}
+
+		using entry = std::array<uint8_t, 0x14>;
+		struct candidate {
+			entry value;
+			std::array<int, 4> count{};
+			int baseline = 0;
+		};
+		for (int mode = 0; mode < 2; ++mode) {
+			std::optional<data> merged;
+			for (auto *player : players)
+				if (player->m_saved[mode]) { merged = player->m_saved[mode]; break; }
+			if (!merged) continue;
+			if (std::all_of(players.begin(), players.end(), [&](const rankings *player) {
+				return player->m_saved[mode] == merged && player->m_shared[mode] == merged;
+			})) continue;
+			const bool common_base = players[0]->m_shared[mode] &&
+				std::all_of(players.begin(), players.end(), [&](const rankings *player) {
+					return player->m_shared[mode] == players[0]->m_shared[mode];
+				});
+			for (size_t course = 0; course < 3; ++course) {
+				const size_t start = course * 0x240;
+				std::vector<candidate> candidates;
+				auto add = [&](const data &source, int player) {
+					for (size_t offset = start; offset < start + 0x240; offset += 0x18) {
+						entry value;
+						std::copy_n(source.begin() + offset + 4, value.size(), value.begin());
+						auto found = std::find_if(candidates.begin(), candidates.end(),
+							[&](const candidate &c) { return c.value == value; });
+						if (found == candidates.end()) {
+							candidates.push_back({value});
+							found = candidates.end() - 1;
+						}
+						if (player < 0) ++found->baseline;
+						else ++found->count[size_t(player)];
+					}
+				};
+				if (common_base) add(*players[0]->m_shared[mode], -1);
+				for (size_t p = 0; p < players.size(); ++p)
+					if (players[p]->m_saved[mode]) add(*players[p]->m_saved[mode], int(p));
+				std::stable_sort(candidates.begin(), candidates.end(), [](const candidate &a, const candidate &b) {
+					auto time = [](const entry &e) {
+						return uint32_t(e[0]) | uint32_t(e[1]) << 8 |
+							uint32_t(e[2]) << 16 | uint32_t(e[3]) << 24;
+					};
+					return time(a.value) < time(b.value);
+				});
+				size_t offset = start;
+				for (const auto &candidate : candidates) {
+					// Shared baseline entries count once; additions from each cabinet count separately.
+					const bool present = std::any_of(candidate.count.begin(), candidate.count.end(),
+						[](int count) { return count > 0; });
+					int count = present ? candidate.baseline : 0;
+					for (size_t p = 0; p < players.size(); ++p) {
+						if (!players[p]->m_saved[mode]) continue;
+						if (common_base) count += std::max(0, candidate.count[p] - candidate.baseline);
+						else count = std::max(count, candidate.count[p]);
+					}
+					for (int i = 0; i < count && offset < start + 0x240; ++i, offset += 0x18)
+						std::copy(candidate.value.begin(), candidate.value.end(), merged->begin() + offset + 4);
+				}
+			}
+			for (size_t i = 0; i < players.size(); ++i) {
+				players[i]->m_saved[mode] = merged;
+				players[i]->m_shared[mode] = merged;
+				if (players[i]->m_active == mode) write(*memories[i], *merged);
+			}
+		}
+	}
+
 	std::vector<uint8_t> saved(int mode) const
 	{
 		if (mode < 0 || mode > 1 || !m_saved[mode]) return {};
@@ -139,6 +223,7 @@ public:
 
 private:
 	std::array<std::optional<data>, 2> m_saved;
+	std::array<std::optional<data>, 2> m_shared;
 	int m_active = -1;
 	bool m_pending = false;
 	bool m_restore = false;
