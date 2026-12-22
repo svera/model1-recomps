@@ -195,6 +195,9 @@ or returns to live play in other replays.
   **Race type > Grand Prix** enables the arcade's 20-lap race, including solo play;
   **Normal** keeps the original course-specific race length. Changing race type
   restarts the game when the menu closes, and your choice is saved.
+  Normal and Grand Prix have separate saved rankings. Existing shared rankings
+  become the Normal rankings; Grand Prix starts with new defaults adjusted for
+  its 20-lap races.
   With two players, Language is directly under Game and applies to both players
   and the Live Monitor. Player submenus keep car color, difficulty and service settings.
 
