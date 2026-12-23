@@ -415,12 +415,13 @@ constexpr int BRIGHT_MIN = 50, BRIGHT_MAX = 150, GAMMA_MIN = 50, GAMMA_MAX = 200
 class Colours
 {
 public:
-	// Draws `tex` into the current target (dst null: all of it) through the colours, or plainly when they're all as
-	// the game's or this renderer can't. False only when drawing failed.
-	bool draw(SDL_Renderer *ren, SDL_Texture *tex, const SDL_FRect *dst, int preset_i, int bright, int gamma)
+	// Draws `tex` (or its src rectangle) through the colours, or plainly when they're all as the game's
+	// or this renderer can't. False only when drawing failed.
+	bool draw(SDL_Renderer *ren, SDL_Texture *tex, const SDL_FRect *dst, int preset_i, int bright, int gamma,
+		const SDL_FRect *src = nullptr)
 	{
 		const bool plain = preset_i <= 0 && bright == 100 && gamma == 100;
-		if (plain || !ready(ren)) return SDL_RenderTexture(ren, tex, nullptr, dst);
+		if (plain || !ready(ren)) return SDL_RenderTexture(ren, tex, src, dst);
 		if (preset_i != set_p || bright != set_b || gamma != set_g) {
 			const preset &p = PRESETS[preset_i < N_PRESETS ? preset_i : 0];
 			// brightness: the light scaled, as much as the picture looks that much brighter (sRGB's out is about the
@@ -433,7 +434,7 @@ public:
 			set_p = preset_i; set_b = bright; set_g = gamma;
 		}
 		if (!SDL_SetGPURenderState(ren, state)) return false;
-		const bool drawn = SDL_RenderTexture(ren, tex, nullptr, dst);
+		const bool drawn = SDL_RenderTexture(ren, tex, src, dst);
 		const bool reset = SDL_SetGPURenderState(ren, nullptr);
 		return drawn && reset;
 	}

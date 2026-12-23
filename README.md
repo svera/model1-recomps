@@ -45,6 +45,9 @@ Every game includes:
 - Packages for macOS, Windows and Steam Deck / Linux; experimental Android builds.
 
 Open the menu with **Esc**, **View / Select**, or the Android **Menu** touch button.
+Use `--ui-font ttf` for the legacy TTF fonts and colours, or `--ui-font bitmap` (the default)
+for ROM bitmap fonts and colours in menus, replay controls, FPS and toasts.
+Games without bitmap artwork keep the TTF styling. This flag is not saved in settings.
 Higher graphics settings need a faster system;
 if play feels slow, lower the render scale or frame rate.
 During a VR race, game and multiplayer settings are available after the race.
@@ -195,6 +198,9 @@ or returns to live play in other replays.
   **Race type > Grand Prix** enables the arcade's 20-lap race, including solo play;
   **Normal** keeps the original course-specific race length. Changing race type
   restarts the game when the menu closes, and your choice is saved.
+  Normal and Grand Prix have separate saved rankings. Existing shared rankings
+  become the Normal rankings; Grand Prix starts with new defaults adjusted for
+  its 20-lap races.
   With two players, Language is directly under Game and applies to both players
   and the Live Monitor. Player submenus keep car color, difficulty and service settings.
 

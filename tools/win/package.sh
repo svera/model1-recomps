@@ -1,5 +1,5 @@
 #!/bin/bash
-# The Windows releases, cross-compiled on the Mac with MinGW-w64 (brew install mingw-w64):
+# The Windows releases, cross-compiled on macOS or Linux with MinGW-w64:
 #   tools/win/package.sh [game ...]   ->  build/win/<game>/<RELEASE_NAME>-windows.zip
 #                                         (VirtuaRacingRefueled-windows.zip)
 # With no game named, every game enabled in tools/release/games.sh is built (currently VR, SWA and Wing War; settings:

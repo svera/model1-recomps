@@ -37,6 +37,14 @@ struct menu_image
 	std::vector<uint8_t> rgba;             // Straight-alpha RGBA pixels.
 };
 
+struct menu_title_images
+{
+	menu_image paused, menu;
+	std::array<menu_image, 95> options;   // ASCII 0x20-0x5f; unavailable glyphs are empty.
+	std::array<menu_image, 95> descriptions; // ASCII 0x20-0x7e.
+	std::array<menu_image, 95> replay_options; // Option glyphs retaining their original black pixels.
+};
+
 class game_menu
 {
 public:
@@ -44,13 +52,15 @@ public:
 	~game_menu();
 	// Loads the fonts and the document from assets_dir; false if they aren't there.
 	bool init(SDL_Window *win, SDL_Renderer *ren, const std::string &assets_dir,
-		menu_image replay_wheel = {});
+		menu_image replay_wheel = {}, menu_title_images titles = {});
 	bool ready() const;
 	void set_footer(const std::string &text);
 	enum class toast_side { right, left };
 	void toast(const std::string &text, double seconds = 4,
 		toast_side side = toast_side::right);   // a temporary notice over the game ("": gone)
-	void set_fps(const std::string &text);      // the small FPS at the top right; empty hides it   // the small line at the bottom right (version and date)
+	bool toast_visible() const { return !m_open && (m_toast_until || m_toast_wait > 0); }
+	void set_fps(const std::string &text);      // the small FPS at the top right; empty hides it
+	bool fps_visible() const { return !m_open && !m_fps.empty(); }
 	enum class notice_style { banner, notification, progress };
 	bool set_notice(const std::string &text, bool over_menu = false,
 		notice_style style = notice_style::banner);  // persistent status; empty hides it, false if its element is missing
@@ -81,8 +91,9 @@ public:
 
 	// Takes the event if the menu is open; true when it was used.
 	bool handle_event(const SDL_Event &e);
+	enum class render_layer { all, effects, other };
 	// The menu uses picture pixels; an optional game-picture rectangle anchors and scales the HUD.
-	void render(const SDL_FRect *game_viewport = nullptr);
+	void render(const SDL_FRect *game_viewport = nullptr, render_layer layer = render_layer::all);
 
 	struct impl;
 private:
@@ -113,6 +124,8 @@ private:
 	void stop_text_capture();
 	void build();                         // the current page into the document
 	void show_help();                     // the selected item's help under the items
+	bool update_rom_font_layout();
+	bool update_replay_font_layout(float dp_ratio, float overlay_scale);
 	void scroll_to_selected();
 	void move(int d);
 	void select(int i, bool scroll = true);   // (scroll false: the pointer's row, in view already)

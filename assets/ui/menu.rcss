@@ -17,7 +17,7 @@ div { display: block; }
 #shade {
 	position: absolute;
 	left: 0; top: 0; right: 0; bottom: 0;
-	decorator: horizontal-gradient(#040818f2 #04081850);
+	decorator: horizontal-gradient(#040818f2 #04081800);
 }
 
 #panel {
@@ -44,6 +44,9 @@ div { display: block; }
 	border-bottom: 3dp #ffd23f;
 }
 
+.rom-titles #title { border-bottom-color: #ffef42; }
+#title .rom-title { height: var(--rom-title-height, 48dp); margin-top: 5dp; }
+
 #crumb {
 	height: 32dp;
 	line-height: 32dp;
@@ -63,9 +66,10 @@ div { display: block; }
 	overflow-y: auto;
 }
 
-scrollbarvertical { width: 16dp; background-color: #192442; }
+scrollbarvertical { width: 16dp; background-color: #192442cc; }
 scrollbarvertical slidertrack { width: 100%; }
-scrollbarvertical sliderbar { width: 100%; min-height: 28dp; background-color: #6b81b8; }
+scrollbarvertical sliderbar { width: 100%; min-height: 28dp; background-color: #6b81b8cc; }
+.rom-options scrollbarvertical sliderbar { background-color: #ffef42cc; }
 
 .row {
 	display: flex;
@@ -105,11 +109,21 @@ scrollbarvertical sliderbar { width: 100%; min-height: 28dp; background-color: #
 }
 
 .row.selected {
-	decorator: horizontal-gradient(#ffd23f #ff8f1f);
+	decorator: horizontal-gradient(#ffd23fcc #ff8f1fcc);
 	color: #0b1430;
 }
 
 .row.selected .value { color: #0b1430; }
+
+.rom-options .row.selected { decorator: none; background-color: #ffef42cc; }
+.rom-options .row.selected .rom-option-glyph { image-color: #404040; }
+.rom-option-word { display: inline-block; max-width: 100%; vertical-align: middle; }
+.rom-options .row .rom-option-word { position: relative; top: -5dp; }
+.rom-option-glyph { display: inline-block; width: var(--rom-option-width, 12dp); height: var(--rom-option-height, 24dp); margin-right: var(--rom-option-gap, 2dp); vertical-align: middle; }
+.rom-description-glyph { display: inline-block; width: var(--rom-description-width, 12dp); height: var(--rom-description-height, 12dp); margin-right: var(--rom-description-gap, 1dp); vertical-align: middle; }
+.rom-hint-glyph { display: inline-block; width: var(--rom-hint-width, 9dp); height: var(--rom-hint-height, 9dp); vertical-align: middle; }
+/* The ROM's comma artwork sits at the top of its cell. */
+.rom-option-glyph.comma { position: relative; top: 18dp; }
 
 .row.separated { margin-top: 20dp; }
 
@@ -166,22 +180,13 @@ scrollbarvertical sliderbar { width: 100%; min-height: 28dp; background-color: #
 	font-weight: 500;
 	color: #8fa3d6;
 }
+#note.rom-description { line-height: 22dp; }
 
 #panel > #footer-spacer { flex: 1 1 0; }
 
-#hint {
-	margin-top: 6dp;
-	line-height: 26dp;
-	font-size: 22dp;
-	font-weight: 500;
-	color: #8fa3d6;
-}
-
-#hint .binding { display: inline-block; margin-right: 12dp; white-space: nowrap; }
-
 .key { color: #dfe7fb; }
 
-/* the version and date, small, under the hint */
+/* the version and date at the bottom */
 #ver {
 	margin-top: 2dp;
 	line-height: 24dp;
@@ -189,6 +194,8 @@ scrollbarvertical sliderbar { width: 100%; min-height: 28dp; background-color: #
 	font-weight: 500;
 	color: #8fa3d6;
 }
+#ver .rom-hint-glyph { image-color: #8fa3d6; }
+.rom-version-separator { display: inline-block; width: 9dp; font-size: 12dp; text-align: center; vertical-align: middle; }
 
 @media (max-aspect-ratio: 4/5) {
 	.row.with-value {
