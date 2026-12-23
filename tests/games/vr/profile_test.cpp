@@ -1,5 +1,6 @@
 #include "../../../src/games/game.h"
 #include "../../../src/games/vr/controls.h"
+#include "../../../src/games/vr/rumble.h"
 #include "../../../src/games/script.h"
 #include "../../../src/host/regions.h"
 #include "../../../src/machine/model1.h"
@@ -377,6 +378,56 @@ static void pad_initials(const char *dir)
 
 int main(int argc, char **argv)
 {
+	game::vr::drive_rumble rumble;
+	for (int frame = 0; frame < 100; frame++) {
+		rumble.update(0xfe8e18, 2, 2, 0, 0);
+		assert(rumble.amplitude() == 0);
+	}
+	for (int frame = 0; frame < 100; frame++) {
+		rumble.update(0xfe8e18, 0, 2, 0, 0);
+		assert(rumble.amplitude() == 26214);
+	}
+	rumble.update(0xfe8e18, 2, 0, 0, 0);
+	assert(rumble.amplitude() == 26214);
+	rumble.update(0xfe8e18, 2, 2, 0, 0);
+	assert(rumble.amplitude() == 0);
+	for (int frame = 0; frame < 100; frame++) {
+		rumble.update(0xff2345, 2, 2, 0, 0);
+		assert(rumble.amplitude() == 65535);
+	}
+	rumble.update(0xfe8e18, 0, 2, 1, 0);
+	assert(rumble.amplitude() == 65535);
+	rumble.update(0xfe8e18, 2, 2, 0, 1);
+	assert(rumble.amplitude() == 43690);
+	rumble.update(0xfe8e18, 0, 2, 0, 0);
+	assert(rumble.amplitude() == 26214);
+	rumble.update(0xfe8e18, 2, 2, 0, 0);
+	assert(rumble.amplitude() == 0);
+	rumble.update(0xfe91b4, 0, 0, 1, 1);
+	assert(rumble.amplitude() == 0);
+	rumble.update(0xff2345, 2, 2, 0, 0);
+	rumble.reset();
+	assert(rumble.amplitude() == 0);
+	auto rumble_controls = player_controls::defaults(0, game::vr::CONTROLS);
+	assert(rumble_controls.rumble_amplitude(65535) == 43690);
+	rumble_controls.load({{"p1_rumble", "Low"}}, 0, game::vr::CONTROLS);
+	assert(rumble_controls.rumble_amplitude(65535) == 21845);
+	rumble_controls.cycle_rumble(-1);
+	assert(rumble_controls.rumble_amplitude(65535) == 0);
+	rumble_controls.cycle_rumble(-1);
+	assert(rumble_controls.rumble_amplitude(65535) == 65535);
+	FILE *saved_controls = tmpfile();
+	assert(saved_controls);
+	rumble_controls.save(saved_controls, 0, game::vr::CONTROLS);
+	rewind(saved_controls);
+	char saved_line[256];
+	bool saved_rumble = false;
+	while (fgets(saved_line, sizeof saved_line, saved_controls))
+		if (std::string(saved_line) == "p1_rumble = High\n") saved_rumble = true;
+	fclose(saved_controls);
+	assert(saved_rumble);
+	rumble_controls.load({{"p1_rumble", "invalid"}}, 0, game::vr::CONTROLS);
+	assert(rumble_controls.rumble_amplitude(65535) == 65535);
 	pedal_mapping();
 	if (argc == 3 && std::string(argv[2]) == "--pedals") {
 		pedal_calibration_with_roms(argv[1]);

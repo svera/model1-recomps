@@ -38,6 +38,9 @@ test-vr-local-host: $(BIN)/vr_local_host_test
 test-vr-local-host-rom: $(BIN)/vr_local_host_test vr-regions
 	$(BIN)/vr_local_host_test build/vr
 	$(BIN)/vr_local_host_test build/vr --native
+test-vr-rumble: $(BIN)/vr_local_host_test vr-regions
+	$(BIN)/vr_local_host_test build/vr --rumble
+.PHONY: test-vr-rumble
 test-vr-solo-race-type: $(BIN)/vr_local_host_test vr-regions
 	$(BIN)/vr_local_host_test build/vr --solo-race-type
 	$(BIN)/vr_local_host_test build/vr --solo-race-type --native

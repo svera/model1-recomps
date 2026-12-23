@@ -26,6 +26,7 @@ void model1io::reset()
 	m_cpu.port_out = z_out;
 	m_cpu.userdata = this;
 	m_carry = 0;
+	m_drive = {};
 	std::fill(std::begin(m_port_value), std::end(m_port_value), 0);
 	m_port_config = m_serial_output = m_cmd = 0;
 	m_address = 0;
@@ -43,6 +44,7 @@ model1io::state model1io::save_state() const
 	std::copy(std::begin(inputs), std::end(inputs), saved.inputs.begin());
 	std::copy(std::begin(analog_inputs), std::end(analog_inputs), saved.analog_inputs.begin());
 	saved.outputs = outputs;
+	saved.drive = m_drive;
 	std::copy(std::begin(eeprom), std::end(eeprom), saved.eeprom.begin());
 	std::copy(std::begin(m_ram), std::end(m_ram), saved.ram.begin());
 	saved.cpu = m_cpu;
@@ -75,6 +77,12 @@ void model1io::load_state(const state &saved)
 	std::copy(saved.inputs.begin(), saved.inputs.end(), std::begin(inputs));
 	std::copy(saved.analog_inputs.begin(), saved.analog_inputs.end(), std::begin(analog_inputs));
 	outputs = saved.outputs;
+	m_drive = saved.drive;
+	if (m_drive.count > m_drive.commands.size()) {
+		fprintf(stderr, "I/O board: invalid saved drive command count\n");
+		m_drive = {};
+		m_drive.overflow = true;
+	}
 	std::copy(saved.eeprom.begin(), saved.eeprom.end(), std::begin(eeprom));
 	std::copy(saved.ram.begin(), saved.ram.end(), std::begin(m_ram));
 	m_cpu = saved.cpu;
@@ -207,6 +215,13 @@ void model1io::port_out(int port, uint8_t data)
 		ee_cs(BIT(data, 6));
 		ee_clk(BIT(data, 7));
 		m_secondary = BIT(data, 0);
+	} else if (port == 4) {
+		if (m_drive.count < m_drive.commands.size())
+			m_drive.commands[m_drive.count++] = data;
+		else if (!m_drive.overflow) {
+			fprintf(stderr, "I/O board: drive command buffer overflow\n");
+			m_drive.overflow = true;
+		}
 	} else if (port == 5)
 		outputs = data;
 }

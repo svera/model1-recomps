@@ -1,4 +1,5 @@
 #include "../../../src/host/game_host.h"
+#include "../../../src/host/gamepads.h"
 #include "../../../src/games/vr/profile.h"
 #include "../../../src/games/vr/controls.h"
 #include "../../../src/games/vr/gameplay.h"
@@ -3979,8 +3980,130 @@ static void solo_race_type_with_roms(const char *dir, bool native)
 	}
 }
 
+static void rumble_with_roms(const char *dir)
+{
+	model1 machine(load_regions(dir, game::vr::ID));
+	machine.set_drawing(false);
+	auto host = make_game_host();
+	bool pc_mode = false;
+	host_context context{.machine = machine, .pc_mode = pc_mode};
+	host->start(context);
+	machine.reset();
+	rec::context runtime;
+	rec::hints map;
+	runtime.attach(machine.cpu(), "vr");
+	assert(map.read("assets/games/vr/vr_map.txt"));
+	assert(rec::build_native(machine.maincpu_rom(), map));
+	machine.run_cpu = [&](int cycles) { runtime.run(cycles); };
+	auto play = game::make_auto_play(game::vr::ID, "", 12345, false);
+	assert(play && SDL_Init(SDL_INIT_GAMEPAD));
+	struct output_state {
+		uint16_t amplitude = 0;
+		unsigned effects = 0;
+	} output;
+	SDL_VirtualJoystickDesc desc;
+	SDL_INIT_INTERFACE(&desc);
+	desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+	desc.name = "VR game-command rumble test";
+	desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+	desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+	desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
+	desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
+	desc.userdata = &output;
+	desc.Rumble = [](void *user, Uint16 low, Uint16 high) {
+		auto &state = *static_cast<output_state *>(user);
+		assert(low == high);
+		state.amplitude = low;
+		if (low) state.effects++;
+		return true;
+	};
+	const auto id = SDL_AttachVirtualJoystick(&desc);
+	assert(id);
+	auto *pad = SDL_OpenGamepad(id);
+	assert(pad && gamepad_can_rumble(pad));
+	gamepad_rumble rumble;
+	const auto controls = player_controls::defaults(0, game::vr::CONTROLS);
+	unsigned race_frames = 0, drive_frames = 0, feedback_frames = 0, contact_feedback_frames = 0;
+	unsigned road_frames = 0, rough_frames = 0;
+	for (int frame = 1; frame <= 5000; frame++) {
+		assert(input_replay::apply(machine, play->frame(frame, machine)).empty());
+		host->before_frame();
+		machine.run_frame();
+		host->after_frame();
+		const bool racing = host->in_active_race();
+		race_frames += racing;
+		drive_frames += racing && !machine.drive_commands().empty();
+		feedback_frames += racing && host->controller_rumble() != 0;
+		const uint32_t car = machine.read32(0x501320);
+		contact_feedback_frames += racing && host->controller_rumble() && car &&
+			(machine.read8(car + 0x124) || machine.read8(car + 0x64));
+		if (machine.work_ram()[0x1138] == 0x14 && car &&
+			machine.read32(car + 0xa) == 0xfe8e18 &&
+			!machine.read8(car + 0x124) && !machine.read8(car + 0x64)) {
+			const bool road = (machine.read16(car + 0x142) & 2) && (machine.read16(car + 0x144) & 2);
+			if (road) {
+				assert(host->controller_rumble() == 0);
+				road_frames++;
+			} else {
+				assert(host->controller_rumble() == 26214);
+				rough_frames++;
+			}
+		}
+		assert(!machine.drive_overflow());
+		if (!racing) assert(host->controller_rumble() == 0);
+		if (machine.work_ram()[0x1138] != 0x14) assert(host->controller_rumble() == 0);
+		const auto amplitude = controls.rumble_amplitude(host->controller_rumble());
+		rumble.update(pad, amplitude, SDL_GetTicks());
+		assert(output.amplitude == amplitude);
+	}
+	assert(race_frames > 1000 && drive_frames > 500 && road_frames > 100 && rough_frames > 10 &&
+		feedback_frames > 0 && contact_feedback_frames > 0 && output.effects > 0);
+	const uint32_t crash_car = machine.read32(0x501320);
+	// FF222F initializes this crash sequence and switches the car to FF2345.
+	machine.write32(crash_car, machine.read32(crash_car) & ~(1u << 7));
+	machine.write8(crash_car + 0x1c6, 1);
+	machine.write8(crash_car + 0x1bf, 0);
+	machine.write16(crash_car + 0x191, 1);
+	machine.write32(crash_car + 0xa, 0xff2345);
+	unsigned crash_frames = 0;
+	bool crash_finished = false;
+	for (int frame = 5001; frame <= 6500; frame++) {
+		assert(input_replay::apply(machine, play->frame(frame, machine)).empty());
+		host->before_frame();
+		machine.run_frame();
+		host->after_frame();
+		const auto amplitude = controls.rumble_amplitude(host->controller_rumble());
+		rumble.update(pad, amplitude, SDL_GetTicks());
+		assert(output.amplitude == amplitude);
+		if (machine.read32(crash_car + 0xa) == 0xff2345) {
+			assert(host->controller_rumble() == 65535);
+			crash_frames++;
+		} else if (crash_frames) {
+			assert(host->controller_rumble() != 65535);
+			crash_finished = true;
+			break;
+		}
+	}
+	assert(crash_frames > 20 && crash_finished);
+	rumble.update(pad, 0, SDL_GetTicks());
+	assert(output.amplitude == 0);
+	machine.work_ram()[0x1138] = 0x03;
+	host->after_frame();
+	assert(host->controller_rumble() == 0);
+	rumble.reset();
+	SDL_CloseGamepad(pad);
+	assert(SDL_DetachVirtualJoystick(id));
+	SDL_Quit();
+	printf("VR rumble: %u racing frames, %u road frames, %u off-road frames, %u crash frames, %u SDL effects\n",
+		race_frames, road_frames, rough_frames, crash_frames, output.effects);
+}
+
 int main(int argc, char **argv)
 {
+	if (argc == 3 && std::string(argv[2]) == "--rumble") {
+		rumble_with_roms(argv[1]);
+		return 0;
+	}
 	if ((argc == 3 || argc == 4) && std::string(argv[2]) == "--solo-race-type") {
 		solo_race_type_with_roms(argv[1], argc == 4 && std::string(argv[3]) == "--native");
 		return 0;
@@ -4069,8 +4192,9 @@ int main(int argc, char **argv)
 			"       %s regions-directory --rival-wheels\n"
 			"       %s regions-directory --game-over-rotation [picture-directory]\n"
 			"       %s regions-directory --replay-input-icons [picture-directory]\n"
+			"       %s regions-directory --rumble\n"
 			"       %s regions-directory --profile-replay mode frames [scenario]\n",
-			argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+			argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
 		return 1;
 	}
 	for (auto size : {SDL_Point{800, 600}, SDL_Point{801, 601}})

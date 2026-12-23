@@ -6,6 +6,7 @@
 #pragma once
 #include "mame_lite.h"
 #include <array>
+#include <span>
 extern "C" {
 #include "../../third_party/z80/z80.h"
 }
@@ -13,11 +14,18 @@ extern "C" {
 class model1io
 {
 public:
+	struct drive_frame
+	{
+		std::array<uint8_t, 64> commands{};
+		size_t count = 0;
+		bool overflow = false;
+	};
 	struct state
 	{
 		std::array<uint8_t, 3> inputs{};
 		std::array<uint8_t, 8> analog_inputs{};
 		uint8_t outputs = 0;
+		drive_frame drive;
 		std::array<uint16_t, 64> eeprom{};
 		std::array<uint8_t, 0x2000> ram{};
 		z80 cpu{};
@@ -43,6 +51,13 @@ public:
 	void load_state(const state &saved);
 	// Runs the Z80 for `usec` microseconds.
 	void run(double usec);
+	void begin_frame() { m_drive = {}; }
+	std::span<const uint8_t> drive_commands() const
+	{
+		return m_drive.overflow ? std::span<const uint8_t>{} :
+			std::span<const uint8_t>{m_drive.commands.data(), m_drive.count};
+	}
+	bool drive_overflow() const { return m_drive.overflow; }
 
 	// Active-low inputs wired by the host: system/coin inputs, player 1, player 2.
 	uint8_t inputs[3] = { 0xff, 0xff, 0xff };
@@ -60,6 +75,7 @@ private:
 	std::vector<uint8_t> m_rom;
 	uint8_t m_ram[0x2000]{};
 	uint8_t *m_dpram;
+	drive_frame m_drive;
 	z80 m_cpu;
 	double m_carry = 0;
 	uint64_t m_time = 0;                       // Z80 cycles since reset (the EEPROM's clock)

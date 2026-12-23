@@ -191,6 +191,12 @@ or returns to live play in other replays.
   live play and replay at render scales above 1x; Off keeps their original pixels.
 - **Controls > Player 1 > Analog axes > Steering curve:** Standard smooths steering
   for sticks and keyboards; Arcade keeps the original response.
+- **Controls > Player 1 > Rumble:** Off, Low, Medium (default), or High.
+  Supported gamepads rumble continuously while driving off-road or during crashes
+  and impacts, but not from normal on-road steering. Each local player has their own setting. Vibration stops in menus,
+  pause, replays and free camera, or when the game loses focus. This approximates
+  wheel forces, not directional steering torque or the cabinet's holding resistance
+  and air bags; Android touch controls do not vibrate.
 - **Game:** choose your car color, language, race type, course, and difficulty.
   **Race type > Grand Prix** enables the arcade's 20-lap race, including solo play;
   **Normal** keeps the original course-specific race length. Changing race type

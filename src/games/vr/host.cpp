@@ -8,6 +8,7 @@
 #include "link.h"
 #include "romset.h"
 #include "replay.h"
+#include "rumble.h"
 #include "../../machine/linked_pair.h"
 #include <optional>
 #include <charconv>
@@ -107,7 +108,9 @@ private:
 
 class host final : public game_host, public replay_support
 {
+	drive_rumble rumble;
 public:
+	uint16_t controller_rumble() const override { return rumble.amplitude(); }
 	replay_support *replay() override { return this; }
 	menu_image replay_wheel_image() override
 	{
@@ -550,6 +553,16 @@ public:
 
 	void after_frame() override
 	{
+		if (!ctx || ctx->machine.work_ram()[0x1138] != 0x14) rumble.reset();
+		else {
+			auto &machine = ctx->machine;
+			const uint32_t car = machine.read32(0x501320);
+			if (car < 0x400d00 || car > 0x403280 || (car - 0x400d00) % 0x280) {
+				fprintf(stderr, "VR: invalid player record %06x for rumble\n", car);
+				rumble.reset();
+			} else rumble.update(machine.read32(car + 0xa), machine.read16(car + 0x142),
+				machine.read16(car + 0x144), machine.read8(car + 0x124), machine.read8(car + 0x64));
+		}
 		finish_recorded_frame();
 		// 0x13 is a brief transition between the grid countdown and racing.
 		const uint8_t phase = ctx ? ctx->machine.work_ram()[0x1138] : 0;
@@ -586,6 +599,7 @@ public:
 		if (phase < 0x12 || phase > 0x14) return false;
 		auto state = std::dynamic_pointer_cast<gameplay_state>(ctx->machine.game_state());
 		if (!state || !ctx->machine.load_simulation_state(*race_snapshot, true)) return false;
+		rumble.reset();
 		clear_recording();
 		const bool current_extended = state->extended_draw_distance;
 		const bool current_lod = state->lod;
@@ -617,6 +631,7 @@ public:
 
 	bool booted() override
 	{
+		rumble.reset();
 		if (!recording_complete) clear_recording();
 		race_snapshot.reset();
 		race_gameplay.reset();

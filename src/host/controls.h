@@ -54,6 +54,7 @@ struct control_profile
 	bool pad_stick_vertical = true;                  // map the pad's left stick up/down to Up/Down
 	uint8_t right_stick_down_bit = 0;                 // optional host-only action in the player byte
 	bool steering_curve = false;
+	bool rumble = false;
 	std::array<std::array<SDL_Scancode, C_COUNT>, 2> keys{};   // the defaults, per player
 	std::array<int, C_COUNT> pad;                     // (PAD_NONE until set)
 	std::vector<int> pad_actions;                     // the pad buttons page's, in order (those with bits play)
@@ -103,6 +104,18 @@ struct player_controls
 	};
 	std::string pad_choice = "auto";   // "auto" (the next free pad), "none", or a pad's GUID
 	bool standard_steering = false;
+	enum class rumble_level { off, low, medium, high };
+	rumble_level rumble = rumble_level::medium;
+	static constexpr const char *RUMBLE_NAMES[] = {"Off", "Low", "Medium", "High"};
+	const char *rumble_name() const { return RUMBLE_NAMES[int(rumble)]; }
+	void cycle_rumble(int direction)
+	{
+		rumble = rumble_level((int(rumble) + direction + 4) % 4);
+	}
+	uint16_t rumble_amplitude(uint16_t force) const
+	{
+		return uint16_t(uint32_t(force) * unsigned(rumble) / 3);
+	}
 
 	static player_controls defaults(int player, const control_profile &profile)
 	{
@@ -139,6 +152,16 @@ struct player_controls
 		}
 		auto c = kv.find(p + "pad");
 		if (c != kv.end()) pad_choice = c->second;
+		if (profile.rumble) {
+			const auto level = kv.find(p + "rumble");
+			if (level != kv.end()) {
+				bool valid = false;
+				for (int i = 0; i < 4; i++)
+					if (level->second == RUMBLE_NAMES[i]) { rumble = rumble_level(i); valid = true; }
+				if (!valid) fprintf(stderr, "controls: invalid %srumble '%s'; expected Off, Low, Medium or High\n",
+					p.c_str(), level->second.c_str());
+			}
+		}
 		if (profile.steering_curve) {
 			const auto curve = kv.find(p + "steering_curve");
 			if (curve != kv.end()) {
@@ -155,6 +178,7 @@ struct player_controls
 	{
 		const char *p = player ? "p2_" : "p1_";
 		fprintf(f, "%spad = %s\n", p, pad_choice.c_str());
+		if (profile.rumble) fprintf(f, "%srumble = %s\n", p, rumble_name());
 		if (profile.steering_curve)
 			fprintf(f, "%ssteering_curve = %s\n", p, standard_steering ? "standard" : "arcade");
 		for (int a = 0; a < C_COUNT; a++)

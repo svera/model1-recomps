@@ -350,6 +350,7 @@ void model1::run_frame()
 void model1::run_scanline()
 {
 	if (!m_scanline) {
+		if (m_ioboard) m_ioboard->begin_frame();
 		std::copy_n(m_inputs, 3, m_frame_inputs.begin());
 		if (m_gameplay.frame_begin) m_gameplay.frame_begin();
 		// the picture on screen was drawn from the state this frame is about to change: keep that

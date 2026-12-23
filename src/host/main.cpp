@@ -1985,6 +1985,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		fprintf(stderr, "two cabinets: on-demand split-screen %s, one cabinet running\n",
 			layout == cabinet_layout::side_by_side ? "side-by-side" : "top-bottom");
 	SDL_Gamepad *pads[4]{};
+	gamepad_rumble pad_rumble[4];
 	std::array<settings, 4> waiting_config;
 	std::array<player_controls, 4> bindings{};
 	bindings[0] = cabinets[0]->config.ctl[0];
@@ -2012,10 +2013,12 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 #ifdef __ANDROID__
 		auto preferred = claimed_pads;
 		if (touch_pad_id) preferred[0] = touch_pad_id;
-		return refresh_gamepad_slots(pads, bindings.data(), false, preferred);
+		const bool changed = refresh_gamepad_slots(pads, bindings.data(), false, preferred);
 #else
-		return refresh_gamepad_slots(pads, bindings.data(), false, claimed_pads);
+		const bool changed = refresh_gamepad_slots(pads, bindings.data(), false, claimed_pads);
 #endif
+		if (changed) for (auto &rumble : pad_rumble) rumble.reset();
+		return changed;
 	};
 	auto pad_binding = [&](int player, int action) {
 #ifdef __ANDROID__
@@ -2031,7 +2034,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		SDL_Gamepad *test_gamepad = nullptr;
 		~pad_cleanup()
 		{
-			for (int p = 0; p < 4; p++) if (pads[p]) SDL_CloseGamepad(pads[p]);
+			for (int p = 0; p < 4; p++) if (pads[p]) {
+				stop_gamepad_rumble(pads[p]);
+				SDL_CloseGamepad(pads[p]);
+			}
 			if (test_gamepad) SDL_CloseGamepad(test_gamepad);
 			if (test_joystick) SDL_CloseJoystick(test_joystick);
 			for (auto id : test_pads)
@@ -2603,6 +2609,14 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		page.items.push_back({"Controller", "Choose any free controller, a specific controller, or none.",
 			[&, player] { return pad_name(player); },
 			[&, player](int direction) { cycle_pad(player, direction); }});
+		if (controls.rumble)
+			page.items.push_back({"Rumble", "Vibration from arcade steering feedback during live racing.",
+				[&, player] { return bindings[player].rumble_name(); },
+				[&, player](int direction) {
+					bindings[player].cycle_rumble(direction);
+					pad_rumble[player].reset();
+					controls_changed(player);
+				}});
 		page.items.push_back({"Keyboard", "Change this player's keyboard bindings.", {}, {},
 			[&, player] { join_overlay.push(keyboard_page(player)); }});
 		page.items.push_back({"Pad buttons", "Change this player's controller buttons.", {}, {},
@@ -3396,6 +3410,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		const bool solo = on_demand && cabinet_count == 1 && !join_pending &&
 			!network_cabinet.active() && !join_overlay.is_open();
 		if (solo && cabinets[0]->game->quick_restart_race()) {
+			for (auto &rumble : pad_rumble) rumble.reset();
 			auto &c = *cabinets[0];
 			c.pad = {};
 			if (controller) c.pad.back_was = c.pad.back_combo = true;
@@ -3697,6 +3712,12 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		for (int p = 0; p < cabinet_count; p++) {
 			auto &c = cabinets[p];
 			c->game->after_frame(); samples = std::max(samples, c->machine.m_audio_out.size());
+			const bool eligible = !paused && !fast_forward && !lan_boot_frame && !lan_booting &&
+				!join_overlay.is_open() && !c->replay_active && !c->machine.free_cam() &&
+				c->game->in_active_race() &&
+				(SDL_GetWindowFlags(c->display->window) & SDL_WINDOW_INPUT_FOCUS);
+			pad_rumble[p].update(pads[p], eligible ?
+				bindings[p].rumble_amplitude(c->game->controller_rumble()) : 0, SDL_GetTicks());
 		}
 		mixed.resize(samples);
 		for (size_t sample = 0; sample < samples; sample++) {
@@ -4673,6 +4694,12 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		const double elapsed = std::min(0.1, double(now - last) / 1e9);
 		if (audio && !replay_active() && !set_audio_playback_speed(audio.get(), 1)) return 1;
 		last = now;
+		for (int p = 0; p < 4; p++)
+			if (p >= cabinet_count || paused || fast_forward || lan_booting || join_overlay.is_open() ||
+				cabinets[p]->replay_active || cabinets[p]->machine.free_cam() ||
+				!cabinets[p]->game->in_active_race() || bindings[p].rumble == player_controls::rumble_level::off ||
+				!(SDL_GetWindowFlags(cabinets[p]->display->window) & SDL_WINDOW_INPUT_FOCUS))
+				pad_rumble[p].update(pads[p], 0, SDL_GetTicks());
 		if (paused) {
 			frame_clock.reset();
 			cabinet_pass_avg = cabinet_even_real = cabinet_even_shown = 0;
@@ -6703,6 +6730,7 @@ int main(int argc, char **argv)
 	constexpr int QUEUED = 3;            // frames of sound kept queued: the slack for a slow or late screen
 
 	SDL_Gamepad *pads[2] = { nullptr, nullptr };
+	gamepad_rumble pad_rumble[2];
 	pad_state pstate[2];
 	bool pads_swapped = link_player == 2; // second cabinet defaults to the second of two connected pads
 #ifdef __ANDROID__
@@ -6722,7 +6750,10 @@ int main(int argc, char **argv)
 #else
 		const bool changed = refresh_gamepads(pads, cfg.ctl, pads_swapped);
 #endif
-		if (changed) pstate[0] = pstate[1] = pad_state{};
+		if (changed) {
+			pstate[0] = pstate[1] = pad_state{};
+			for (auto &rumble : pad_rumble) rumble.reset();
+		}
 		return changed;
 	};
 	open_pads();
@@ -6804,6 +6835,7 @@ int main(int argc, char **argv)
 				record.frames.size() - replay.frames.size(), record_path.c_str(), (unsigned long long)record.expected_ram);
 	};
 	auto reset_game = [&](bool keep_settings = true, bool force_code = false) {
+		for (auto &rumble : pad_rumble) rumble.reset();
 		if (recording) { save_recording("reset ends the recording"); recording = false; }
 		// (after a replay's handoff a reset ends its reproduction: the game's settings, coins and play
 		// style apply as in normal play. Saves stay isolated: replay_mode)
@@ -7198,6 +7230,14 @@ int main(int argc, char **argv)
 		menu_page pg{ p ? "Player 2" : "Player 1", "", {} };
 		pg.items.push_back({ "Pad", "Which controller this player uses: any free one, a particular one, or none.",
 							 [&, p] { return pad_name(p); }, [&, p](int d) { cycle_pad(p, d); } });
+		if (controls.rumble)
+			pg.items.push_back({"Rumble", "Vibration from arcade steering feedback during live racing.",
+				[&, p] { return cfg.ctl[p].rumble_name(); },
+				[&, p](int direction) {
+					cfg.ctl[p].cycle_rumble(direction);
+					pad_rumble[p].reset();
+					cfg_dirty = true;
+				}});
 		pg.items.push_back({ "Keyboard", "Change this player's keys.", {}, {}, [&, p] { menu.push(keys_page(p)); } });
 		pg.items.push_back({ "Pad buttons", controls.pad_buttons_help,
 							 {}, {}, [&, p] { menu.push(pad_buttons_page(p)); } });
@@ -7523,6 +7563,7 @@ int main(int argc, char **argv)
 	auto restart_solo_race = [&](bool controller) {
 		gt.wait();
 		if (game_part.quick_restart_race()) {
+			for (auto &rumble : pad_rumble) rumble.reset();
 			m.m_audio_out.clear();
 			if (audio) SDL_ClearAudioStream(audio.get());
 			pstate[0] = pstate[1] = pad_state{};
@@ -7733,6 +7774,11 @@ int main(int argc, char **argv)
 	bool curtain_on_gpu = false;       // a curtain shown during a hold, put together by the GPU
 	auto after_frame = [&](bool ff) -> bool {
 				game_part.after_frame();
+				const bool rumble_eligible = !ff && !paused && !menu.is_open() && !race_replay_active &&
+					!m.free_cam() && game_part.in_active_race() && link_player != 3 &&
+					(SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS);
+				pad_rumble[0].update(pads[0], rumble_eligible ?
+					cfg.ctl[0].rumble_amplitude(game_part.controller_rumble()) : 0, SDL_GetTicks());
 				game_run++;
 #ifdef __ANDROID__
 				if (!m.smooth()) auto_tick();
@@ -8339,6 +8385,11 @@ int main(int argc, char **argv)
 			if (open_pads()) menu.refresh();
 			next_pad_scan = SDL_GetTicks() + 1000;
 		}
+		if (paused || menu.is_open() || race_replay_active || m.free_cam() || !game_part.in_active_race() ||
+			cfg.ctl[0].rumble == player_controls::rumble_level::off ||
+			SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_TAB] ||
+			!(SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS))
+			pad_rumble[0].update(pads[0], 0, SDL_GetTicks());
 		// The menu always silences the game, including when attract mode keeps running.
 		if (menu.is_open() != menu_was_open && audio) {
 			if (menu.is_open()) {
@@ -9322,6 +9373,7 @@ int main(int argc, char **argv)
 	gc.release();                          // (its textures go before the renderer)
 	save_recording("quit");
 	audio.reset();
+	for (auto &rumble : pad_rumble) rumble.reset();
 #ifdef __ANDROID__
 	android_touch_shutdown();
 #endif

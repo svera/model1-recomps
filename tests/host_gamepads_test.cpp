@@ -1,7 +1,22 @@
 #include "../src/host/gamepads.h"
 #include <cassert>
 
-static SDL_JoystickID attach_pad(Uint16 product)
+struct rumble_probe
+{
+	unsigned calls = 0;
+	Uint16 low = 0, high = 0;
+	bool fail = false;
+	static bool rumble(void *user, Uint16 low, Uint16 high)
+	{
+		auto &probe = *static_cast<rumble_probe *>(user);
+		probe.calls++;
+		probe.low = low;
+		probe.high = high;
+		return !probe.fail || SDL_SetError("Injected rumble failure");
+	}
+};
+
+static SDL_JoystickID attach_pad(Uint16 product, rumble_probe *probe = nullptr)
 {
 	SDL_VirtualJoystickDesc desc;
 	SDL_INIT_INTERFACE(&desc);
@@ -13,9 +28,74 @@ static SDL_JoystickID attach_pad(Uint16 product)
 	desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
 	desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
 	desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
+	if (probe) { desc.userdata = probe; desc.Rumble = rumble_probe::rumble; }
 	const auto id = SDL_AttachVirtualJoystick(&desc);
 	assert(id && SDL_IsGamepad(id));
 	return id;
+}
+
+static void rumble_test()
+{
+	rumble_probe first, second;
+	const auto a = attach_pad(1, &first), b = attach_pad(2, &second);
+	SDL_Gamepad *pads[2]{};
+	player_controls controls[2];
+	assert(refresh_gamepads(pads, controls, false, {a, b}));
+	assert(gamepad_can_rumble(pads[0]) && gamepad_can_rumble(pads[1]));
+	gamepad_rumble output[2];
+	output[0].update(pads[0], 20000, 100);
+	assert(first.low == 20000 && first.high == 20000 && second.low == 0);
+	const auto calls = first.calls;
+	output[0].update(pads[0], 20000, 110);
+	assert(first.calls == calls);
+	output[0].update(pads[0], 20000, 130);
+	assert(first.low == 20000);
+	SDL_Delay(90);
+	SDL_UpdateJoysticks();
+	assert(first.low == 0 && first.high == 0);
+	output[0].update(pads[0], 0, 131);
+	assert(first.low == 0 && first.high == 0);
+	output[0].update(pads[0], 50000, 140);
+	assert(refresh_gamepads(pads, controls, false, {b, a}));
+	assert(first.low == 0);
+	for (auto &rumble : output) rumble.reset();
+	output[0].update(pads[0], 30000, 150);
+	assert(second.low == 30000 && first.low == 0);
+	output[1].update(pads[1], 40000, 150);
+	assert(first.low == 40000 && second.low == 30000);
+	for (auto &rumble : output) rumble.reset();
+	assert(first.low == 0 && second.low == 0);
+	first.fail = true;
+	SDL_Delay(15);
+	output[1].update(pads[1], 10000, 200);
+	const auto failed_calls = first.calls;
+	output[1].update(pads[1], 10000, 300);
+	assert(first.calls == failed_calls);
+	first.fail = false;
+	SDL_Delay(15);
+	output[1].update(pads[1], 10000, 1300);
+	assert(first.low == 10000);
+	assert(SDL_DetachVirtualJoystick(a));
+	assert(refresh_gamepads(pads, controls, false, {b, 0}));
+	for (auto &rumble : output) rumble.reset();
+	rumble_probe reconnected_probe;
+	const auto reconnected = attach_pad(1, &reconnected_probe);
+	assert(refresh_gamepads(pads, controls, false, {b, reconnected}));
+	assert(reconnected_probe.low == 0);
+	output[1].update(pads[1], 0, 1400);
+	assert(reconnected_probe.low == 0);
+	output[1].update(pads[1], 12345, 1410);
+	assert(reconnected_probe.low == 12345);
+	for (auto &rumble : output) rumble.reset();
+	assert(SDL_DetachVirtualJoystick(b));
+	assert(SDL_DetachVirtualJoystick(reconnected));
+	assert(refresh_gamepads(pads, controls, false));
+	const auto unsupported = attach_pad(1);
+	assert(refresh_gamepads(pads, controls, false));
+	assert(!gamepad_can_rumble(pads[0]));
+	output[0].update(pads[0], 65535, 1500);
+	assert(SDL_DetachVirtualJoystick(unsupported));
+	assert(refresh_gamepads(pads, controls, false));
 }
 
 int main()
@@ -101,6 +181,7 @@ int main()
 	for (auto id : ids) assert(SDL_DetachVirtualJoystick(id));
 	assert(refresh_gamepad_slots(group, group_controls, false, ids));
 	for (auto *pad : group) assert(!pad);
+	rumble_test();
 	SDL_Quit();
 	printf("Gamepad hotplug: late connection, missed events, live input, stable handles, assignments, swaps and reconnection passed\n");
 }

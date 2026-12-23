@@ -14,6 +14,59 @@ struct gamepad_back_hold
 	}
 };
 
+inline bool gamepad_can_rumble(SDL_Gamepad *pad)
+{
+	return pad && SDL_GamepadConnected(pad) &&
+		SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+}
+
+inline void stop_gamepad_rumble(SDL_Gamepad *pad)
+{
+	if (gamepad_can_rumble(pad) && !SDL_RumbleGamepad(pad, 0, 0, 0))
+		fprintf(stderr, "Couldn't stop gamepad %u rumble: %s\n", unsigned(SDL_GetGamepadID(pad)), SDL_GetError());
+}
+
+class gamepad_rumble
+{
+public:
+	~gamepad_rumble() { reset(); }
+	void reset()
+	{
+		if (active) stop_gamepad_rumble(SDL_GetGamepadFromID(id));
+		id = 0;
+		active = failed = false;
+		last = retry_at = 0;
+		value = 0;
+	}
+	void update(SDL_Gamepad *pad, uint16_t amplitude, uint64_t now)
+	{
+		const auto next = pad ? SDL_GetGamepadID(pad) : 0;
+		if (id != next) { reset(); id = next; }
+		if (!gamepad_can_rumble(pad)) { active = false; return; }
+		if (!amplitude && !active) return;
+		if (failed && now < retry_at && amplitude) return;
+		if (amplitude && active && amplitude == value && now - last < 25) return;
+		// Finite effects expire even if simulation stops or the application stalls.
+		if (amplitude) active = true;
+		if (!SDL_RumbleGamepad(pad, amplitude, amplitude, amplitude ? 75 : 0)) {
+			if (!failed) fprintf(stderr, "Couldn't rumble gamepad %u: %s\n", unsigned(id), SDL_GetError());
+			failed = true;
+			retry_at = now + 1000;
+			return;
+		}
+		failed = false;
+		active = amplitude != 0;
+		value = amplitude;
+		last = now;
+	}
+
+private:
+	SDL_JoystickID id = 0;
+	bool active = false, failed = false;
+	uint16_t value = 0;
+	uint64_t last = 0, retry_at = 0;
+};
+
 inline std::string gamepad_guid(SDL_JoystickID id)
 {
 	char guid[64];
@@ -76,6 +129,8 @@ inline bool refresh_gamepad_slots(SDL_Gamepad **pads, const player_controls *ctl
 		}
 	SDL_free(ids);
 	if (swapped && next[0] && next[1]) std::swap(next[0], next[1]);
+	for (size_t p = 0; p < N; p++)
+		if (pads[p] && pads[p] != next[p]) stop_gamepad_rumble(pads[p]);
 	for (size_t p = 0; p < N; p++)
 		if (pads[p] && std::find(next.begin(), next.end(), pads[p]) == next.end()) SDL_CloseGamepad(pads[p]);
 	bool changed = false;

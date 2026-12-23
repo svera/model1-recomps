@@ -433,6 +433,11 @@ public:
 	uint16_t *eeprom_words() { return m_ioboard ? m_ioboard->eeprom : m_ioboard2 ? m_ioboard2->eeprom : nullptr; }
 	static constexpr size_t EEPROM_SIZE = 0x80;
 	bool real_ioboard() const { return bool(m_ioboard) || bool(m_ioboard2); }
+	std::span<const uint8_t> drive_commands() const
+	{
+		return m_ioboard ? m_ioboard->drive_commands() : std::span<const uint8_t>{};
+	}
+	bool drive_overflow() const { return m_ioboard && m_ioboard->drive_overflow(); }
 	uint64_t advanced_ioboard_cycles() const { return m_ioboard2 ? m_ioboard2->cycles_executed() : 0; }
 	uint8_t io_board_byte(size_t index) const { return index < sizeof(m_dpram) ? m_dpram[index] : 0xff; }
 	const std::vector<uint8_t> &maincpu_rom() const { return m_regions.maincpu; }   // for the recompiler

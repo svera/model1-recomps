@@ -128,6 +128,7 @@ public:
 	// Before each game frame
 	virtual void before_frame() {}
 	virtual void after_frame() {}
+	virtual uint16_t controller_rumble() const { return 0; }
 	virtual replay_support *replay() { return nullptr; }
 	// Optional replay wheel artwork; an empty image keeps the generic wheel.
 	virtual menu_image replay_wheel_image() { return {}; }

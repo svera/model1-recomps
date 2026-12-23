@@ -32,4 +32,24 @@ int main()
 	io.mem_w(0x8000, 0x01);
 	assert(read_adc(io, 0) == 0xa5);
 	assert(read_adc(io, 1) == 0xff);
+
+	io.begin_frame();
+	io.mem_w(0x8004, 0x5f);
+	io.mem_w(0x8005, 0xa5);
+	io.mem_w(0x8004, 0x61);
+	assert(io.outputs == 0xa5);
+	assert(io.drive_commands().size() == 2);
+	assert(io.drive_commands()[0] == 0x5f && io.drive_commands()[1] == 0x61);
+	const auto saved = io.save_state();
+	io.begin_frame();
+	assert(io.drive_commands().empty());
+	io.load_state(saved);
+	assert(io.drive_commands().size() == 2 && io.drive_commands()[1] == 0x61);
+	io.reset();
+	assert(io.drive_commands().empty() && !io.drive_overflow());
+	for (int i = 0; i < 65; i++) io.mem_w(0x8004, 0x5f);
+	assert(io.drive_overflow() && io.drive_commands().empty());
+	io.begin_frame();
+	io.mem_w(0x8004, 0x30);
+	assert(!io.drive_overflow() && io.drive_commands().size() == 1);
 }
