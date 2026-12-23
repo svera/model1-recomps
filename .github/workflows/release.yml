@@ -26,7 +26,7 @@ jobs:
             swa_archive: build/mac/swa/StarWarsArcadeRecomp-mac.zip
             wingwar_archive: build/mac/wingwar/WingWarRecomp-mac.zip
           - platform: win
-            runner: macos-15
+            runner: ubuntu-24.04
             archive: build/win/vr/VirtuaRacingRefueled-windows.zip
             swa_archive: build/win/swa/StarWarsArcadeRecomp-windows.zip
             wingwar_archive: build/win/wingwar/WingWarRecomp-windows.zip
@@ -46,7 +46,11 @@ jobs:
 
       - name: Install Windows cross-compiler
         if: matrix.platform == 'win'
-        run: brew install mingw-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
 
       - name: Build package
         env:
