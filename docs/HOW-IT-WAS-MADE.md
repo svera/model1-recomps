@@ -3848,8 +3848,16 @@ Other racers continue while two or more remain. Host loss, local suspension or
 fewer than two racers ends the session, resets survivors to standalone and leaves
 each hosting an empty room.
 Original EEPROM bytes are used for saves throughout the session and restored on
-leaving, so session roles/settings do not replace standalone preferences. Rankings
-continue using the normal NVRAM save path.
+leaving, so session roles/settings do not replace standalone preferences. Normal and
+Grand Prix rankings have separate sidecars. Local linked players merge their rankings
+with the solo leaderboard after all players return to attract mode, preserving concurrent
+name entries; LAN cabinets keep their own. Existing shared rankings migrate to Normal.
+Grand Prix starts with the arcade's default ranking times multiplied by four to match
+its 20-lap races.
+The host also extends the arcade ranking-time formatter to two minute digits: the
+original prints only the last digit, so times of ten minutes or more wrap visually.
+Two-digit times move one tile right to leave space after the initials; single-digit
+times remain centered under GOAL TIME. Stored times and ranking comparisons remain unchanged.
 
 `make test-host-lan test-vr-lan` checks discovery/join/capacity/start, block delivery,
 host departure, socket reopen and packet encoding without ROMs or pixel checks.
