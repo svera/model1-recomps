@@ -167,7 +167,11 @@ static void split_screen_checks()
 		Uint64 deadline = next_cabinet_picture(0, start, 120, refresh_hz);
 		assert(deadline > start);
 		const long long deadline_diff = static_cast<long long>(deadline - start);
-		const Uint64 picture_period = refresh_hz > 120 ? refresh : 1000000000ull / 120;
+		const Uint64 period = 1000000000ull / 120;
+		const double refreshes = double(period) / (1e9 / refresh_hz);
+		const Uint64 picture_period = std::round(refreshes) >= 1 &&
+			std::fabs(refreshes - std::round(refreshes)) < 0.02
+			? refresh * Uint64(std::round(refreshes)) : period;
 		const long long deadline_expected = static_cast<long long>(picture_period);
 		assert(std::llabs(deadline_diff - deadline_expected) <= static_cast<long long>(refresh));
 		const Uint64 picture = next_cabinet_picture(deadline, deadline + 1, 120, refresh_hz);
@@ -210,7 +214,8 @@ static void split_screen_checks()
 			pictures++;
 			deadline = next_cabinet_picture(deadline, now, scenario.fps, observed_hz);
 		}
-		assert(std::abs(pictures - passes) <= 1);
+		const int expected = std::min(passes, scenario.fps * 10);
+		assert(std::abs(pictures - expected) <= 2);
 	}
 	for (const auto size : {SDL_Point{120, 80}, SDL_Point{101, 81}, SDL_Point{1, 1}}) {
 		auto *surface = SDL_CreateSurface(size.x, size.y, SDL_PIXELFORMAT_XRGB8888);

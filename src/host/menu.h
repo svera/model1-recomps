@@ -59,7 +59,7 @@ public:
 	void toast(const std::string &text, double seconds = 4,
 		toast_side side = toast_side::right);   // a temporary notice over the game ("": gone)
 	bool toast_visible() const { return !m_open && (m_toast_until || m_toast_wait > 0); }
-	void set_fps(const std::string &text);      // the small FPS at the top right; empty hides it
+	void set_fps(const std::string &text);      // the small FPS beside the HUD; empty hides it
 	bool fps_visible() const { return !m_open && !m_fps.empty(); }
 	enum class notice_style { banner, notification, progress };
 	bool set_notice(const std::string &text, bool over_menu = false,
@@ -89,7 +89,8 @@ public:
 	bool handle_event(const SDL_Event &e);
 	enum class render_layer { all, effects, other };
 	// The menu uses picture pixels; an optional game-picture rectangle anchors and scales the HUD.
-	void render(const SDL_FRect *game_viewport = nullptr, render_layer layer = render_layer::all);
+	void render(const SDL_FRect *game_viewport = nullptr, render_layer layer = render_layer::all,
+		const SDL_FRect *fps_viewport = nullptr);
 
 	struct impl;
 private:

@@ -4,7 +4,7 @@
 	<style>
 		/* drawn over the game: the frames per second, left of the lap times (Display > Show FPS) */
 		body { width: 100%; height: 100%; font-family: "Barlow Condensed"; pointer-events: none; }
-		#game-overlay {
+		#game-overlay, #fps-anchor {
 			position: absolute;
 			left: 0px;
 			top: 0px;
@@ -14,7 +14,6 @@
 		}
 		#fps {
 			position: absolute;
-			right: 20%;
 			top: 3.125%;
 			font-size: 22dp;
 			font-weight: 600;
@@ -253,8 +252,9 @@
 	</style>
 </head>
 <body>
+	<div id="fps-anchor"><div id="fps"></div></div>
 	<div id="game-overlay">
-		<div id="fps"></div><div id="toast"></div><div id="notice"></div>
+		<div id="toast"></div><div id="notice"></div>
 		<div id="replay-inputs">
 			<div id="replay-wheel">
 				<div id="replay-wheel-spokes">

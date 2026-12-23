@@ -310,6 +310,8 @@ struct game_menu::impl
 	bool rom_descriptions = false;
 	SDL_FRect overlay_viewport{};
 	float overlay_scale = 0;
+	SDL_FRect fps_viewport{};
+	float fps_scale = 0;
 	bool rows_dirty = true;
 	bool rom_layout_dirty = true;
 	float rom_layout_ratio = 0;
@@ -582,7 +584,8 @@ bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &asse
 	m->doc->SetClass("rom-titles", m->rom_titles);
 	m->doc->SetClass("rom-options", m->rom_options);
 	m->overlay = m->ctx->LoadDocument(assets + "/ui/overlay.rml");   // optional
-	if (m->overlay && !m->overlay->GetElementById("game-overlay")) {
+	if (m->overlay && (!m->overlay->GetElementById("game-overlay") ||
+		!m->overlay->GetElementById("fps-anchor"))) {
 		fprintf(stderr, "menu: missing game overlay viewport element\n");
 		return false;
 	}
@@ -1125,7 +1128,7 @@ bool game_menu::handle_event(const SDL_Event &e)
 	}
 }
 
-void game_menu::render(const SDL_FRect *game_viewport, render_layer layer)
+void game_menu::render(const SDL_FRect *game_viewport, render_layer layer, const SDL_FRect *fps_viewport)
 {
 	if (!m->ctx) return;   // (no menu: its files weren't found)
 	if (layer == render_layer::effects && (m_open || (m_fps.empty() && !toast_visible() &&
@@ -1220,6 +1223,52 @@ void game_menu::render(const SDL_FRect *game_viewport, render_layer layer)
 		m->overlay_viewport = overlay_viewport;
 		m->overlay_scale = overlay_scale;
 		m->replay_layout_dirty = true;
+	}
+	SDL_FRect fps_area = overlay_viewport;
+	float fps_scale = overlay_scale;
+	if (fps_viewport) {
+		fps_area = {fps_viewport->x - area.left, fps_viewport->y - area.top, fps_viewport->w, fps_viewport->h};
+		fps_scale = fps_area.h / float(area.height);
+		if (!std::isfinite(fps_area.x) || !std::isfinite(fps_area.y) ||
+			!std::isfinite(fps_area.w) || !std::isfinite(fps_area.h) ||
+			fps_area.w <= 0 || fps_area.h <= 0 || !std::isfinite(fps_scale) || fps_scale <= 0) {
+			fprintf(stderr, "menu: invalid FPS viewport\n");
+			restore_presentation();
+			return;
+		}
+		const float right = std::min(float(area.width), fps_area.x + fps_area.w);
+		const float bottom = std::min(float(area.height), fps_area.y + fps_area.h);
+		fps_area.x = std::max(0.0f, fps_area.x);
+		fps_area.y = std::max(0.0f, fps_area.y);
+		fps_area.w = right - fps_area.x;
+		fps_area.h = bottom - fps_area.y;
+		if (fps_area.w <= 0 || fps_area.h <= 0) {
+			fprintf(stderr, "menu: FPS viewport outside menu bounds\n");
+			restore_presentation();
+			return;
+		}
+	}
+	if (m->overlay && (m->fps_viewport.x != fps_area.x || m->fps_viewport.y != fps_area.y ||
+		m->fps_viewport.w != fps_area.w || m->fps_viewport.h != fps_area.h || m->fps_scale != fps_scale)) {
+		auto *anchor = m->overlay->GetElementById("fps-anchor");
+		auto *fps = m->overlay->GetElementById("fps");
+		const auto px = [](float value) { return Rml::Property(value, Rml::Unit::PX); };
+		char scale_text[32];
+		std::snprintf(scale_text, sizeof(scale_text), "%.9g", double(fps_scale));
+		// Preserve the original 4:3 inset beside the lap times as the HUD widens.
+		if (!anchor || !fps ||
+			!anchor->SetProperty(Rml::PropertyId::Left, px(fps_area.x)) ||
+			!anchor->SetProperty(Rml::PropertyId::Top, px(fps_area.y)) ||
+			!anchor->SetProperty(Rml::PropertyId::Width, px(fps_area.w / fps_scale)) ||
+			!anchor->SetProperty(Rml::PropertyId::Height, px(fps_area.h / fps_scale)) ||
+			!anchor->SetProperty("transform", "scale(" + std::string(scale_text) + ")") ||
+			!fps->SetProperty(Rml::PropertyId::Right, px(fps_area.h / fps_scale * (4.0f / 15)))) {
+			fprintf(stderr, "menu: could not position the FPS overlay\n");
+			restore_presentation();
+			return;
+		}
+		m->fps_viewport = fps_area;
+		m->fps_scale = fps_scale;
 	}
 	const Rml::Vector2i size(area.width, area.height);
 	const float dp_ratio = float(area.height) / 720.0f;

@@ -1,9 +1,31 @@
 #include "../src/host/audio_recovery.h"
 #include "../src/host/audio_frame_clock.h"
+#include "../src/host/cabinet_display.h"
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <utility>
 #include <vector>
+
+static void test_picture_limiter()
+{
+	for (const auto [refresh, fps] : {std::pair{120, 60}, std::pair{144, 120},
+		std::pair{240, 120}, std::pair{60, 120}}) {
+		Uint64 deadline = 0;
+		int pictures = 0;
+		for (int pass = 0; pass < refresh * 10; ++pass) {
+			const Uint64 now = 1000000000ull + Uint64(std::llround(pass * 1e9 / refresh));
+			if (deadline && now < deadline) continue;
+			++pictures;
+			deadline = next_cabinet_picture(deadline, now, fps, refresh);
+			assert(deadline > now);
+		}
+		assert(std::abs(pictures - std::min(refresh, fps) * 10) <= 2);
+	}
+	const Uint64 deadline = next_cabinet_picture(0, 1000000000ull, 60, 120);
+	const Uint64 late = deadline + 100000000ull;
+	assert(next_cabinet_picture(deadline, late, 60, 120) > late);
+}
 
 static void test_playback_speed()
 {
@@ -126,6 +148,7 @@ static void test_frame_clock()
 
 int main()
 {
+	test_picture_limiter();
 	test_frame_clock();
 	assert(SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy"));
 	assert(SDL_Init(SDL_INIT_AUDIO));
