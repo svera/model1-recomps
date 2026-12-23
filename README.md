@@ -225,8 +225,6 @@ the demo or course-selection screen, without interrupting Player 1's race.
 If a player's controller disconnects, only that player leaves. The remaining
 players continue the ongoing race with the corresponding split-screen layout.
 The game returns to a single-player view only when one player remains.
-**Show FPS** stays beside Player 1's HUD, scaled to that player's picture rather
-than the full window. During a replay, it follows the replaying player's picture.
 
 With three players and Live Monitor off, Player 1 occupies the top half; Players 2
 and 3 share the bottom half. With Live Monitor enabled, it occupies the top-left
