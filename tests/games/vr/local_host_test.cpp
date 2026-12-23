@@ -315,6 +315,10 @@ struct model1_video_test
 			assert(machine.frame_number() == live_frame_before_save &&
 				machine.work_ram()[0x1138] == live_ram_before_save);
 			assert(replay_file_store::load(saved_path, saved_file).empty());
+			size_t version_offset = 8;
+			uint32_t archive_version = 0;
+			assert(replay_blocks::detail::get32(saved_file, version_offset, archive_version) &&
+				archive_version == replay_blocks::GROUPED_VERSION);
 			assert(loaded && loaded->metadata == completed->metadata &&
 				loaded->cheats_used == completed->cheats_used &&
 				loaded->frames.size() == completed->frames.size() &&
@@ -1851,6 +1855,11 @@ static void replay_sound_commands_with_roms(const char *dir)
 				if (player.seeking()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			}
 		};
+		for (size_t position : {size_t(132), size_t(7), size_t(130), size_t(0)}) {
+			assert(player.seek(position).empty());
+			finish_seek();
+			assert(player.position() == position);
+		}
 		std::vector<int16_t> forward, reverse, split, backwards;
 		auto error = race_replay::append_audio(player, 0, 133, forward);
 		if (!error.empty()) fprintf(stderr, "Replay sound regeneration: %s\n", error.c_str());
@@ -1887,6 +1896,18 @@ static void replay_sound_commands_with_roms(const char *dir)
 	assert(race_replay_file::decode_progressive(race_replay_file::make_presentation_machine(live),
 		file, progressive).empty());
 	check(progressive);
+	{
+		std::shared_ptr<const model1::render_scene> retained;
+		while (!retained) {
+			assert(progressive->loading_scenes->get(progressive->frames.size() - 1, retained).empty());
+			if (!retained) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		const auto hash = progressive->frames.back().ram_hash;
+		progressive.reset();
+		auto retained_viewer = race_replay_file::make_presentation_machine(live);
+		assert(retained_viewer->load_render_scene(*retained).empty());
+		assert(input_replay::ram_hash(*retained_viewer) == hash);
+	}
 	struct delayed_scenes final : race_replay::scene_source {
 		std::shared_ptr<const race_replay::race_recording> recording;
 		bool ready = false;
@@ -1951,6 +1972,27 @@ static void replay_sound_commands_with_roms(const char *dir)
 		while ((error = bad->loading_scenes->get(bad->frames.size() - 1, scene)).empty() && !scene)
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		assert(!error.empty());
+	}
+	{
+		auto corrupt = file;
+		size_t offset = 12;
+		uint32_t blocks;
+		assert(replay_blocks::detail::get32(corrupt, offset, blocks));
+		offset = 20;
+		std::vector<replay_blocks::detail::group_header> groups;
+		assert(replay_blocks::detail::read_groups(corrupt, offset, blocks, groups).empty());
+		assert(groups.size() > 1);
+		corrupt[groups.back().offset] ^= 0x80;
+		const uint32_t checksum = uint32_t(crc32(0, corrupt.data(), corrupt.size() - 4));
+		for (int i = 0; i < 4; ++i) corrupt[corrupt.size() - 4 + i] = uint8_t(checksum >> (i * 8));
+		std::shared_ptr<race_replay::race_recording> bad;
+		assert(race_replay_file::decode_progressive(race_replay_file::make_presentation_machine(live),
+			corrupt, bad).empty());
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+		while (bad->loading_scenes->error().empty()) {
+			assert(std::chrono::steady_clock::now() < deadline);
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
 	}
 	auto valid_state = loaded->sound_checkpoints[0].state;
 	loaded->sound_checkpoints[0].state.resize(1);
@@ -4870,7 +4912,7 @@ static void compare_replay_disk_samples(const char *dir, const char *first, cons
 	};
 	model1 machine(load_regions(dir, game::vr::ID));
 	machine.enable_sound();
-	auto inspect = [&](const char *path) {
+	auto inspect = [&](const char *path, bool progressive) {
 		std::shared_ptr<race_replay::race_recording> recording;
 		const auto load_start = std::chrono::steady_clock::now();
 		std::string error;
@@ -4929,7 +4971,14 @@ static void compare_replay_disk_samples(const char *dir, const char *first, cons
 		for (size_t i = 0; i < 100; ++i) {
 			const size_t position = (i * 7919) % (recording->frames.size() + 1);
 			const auto seek_start = std::chrono::steady_clock::now();
-			assert(player.seek(position).empty() && !player.seeking() && player.position() == position);
+			assert(player.seek(position).empty());
+			const auto timeout = seek_start + std::chrono::seconds(120);
+			while (player.seeking()) {
+				assert(std::chrono::steady_clock::now() < timeout);
+				assert(player.advance(1).empty());
+				if (player.seeking()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+			assert(player.position() == position);
 			seek_ms.push_back(std::chrono::duration<double, std::milli>(
 				std::chrono::steady_clock::now() - seek_start).count());
 		}
@@ -4938,8 +4987,8 @@ static void compare_replay_disk_samples(const char *dir, const char *first, cons
 			path, progressive ? "progressive" : "full", load_seconds, seek_ms[49], seek_ms[94], seek_ms.back());
 		return result;
 	};
-	const auto baseline = inspect(first);
-	assert(inspect(second) == baseline);
+	const auto baseline = inspect(first, false);
+	assert(inspect(second, progressive) == baseline);
 	puts("Replay disk samples: native load, forward/reverse seeks, scene fields, RAM and audio match");
 }
 

@@ -167,6 +167,7 @@ private:
 				read_changed.notify_one();
 			}
 			builder = std::make_unique<replay_blocks::builder>(directory, stage_client);
+			builder->enable_grouped_pages();
 		} catch (const std::exception &exception) {
 			{
 				std::lock_guard lock(mutex);

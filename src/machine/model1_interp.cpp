@@ -221,6 +221,8 @@ struct scene_chunk {
 	std::vector<uint8_t> bytes;
 	std::shared_ptr<const scene_chunk> base;
 	mutable uint32_t index = UINT32_MAX;
+	std::shared_ptr<replay_blocks::grouped_page_loader> grouped_pages;
+	uint32_t grouped_index = UINT32_MAX;
 };
 using scene_chunks = std::unordered_multimap<uLong, std::weak_ptr<const scene_chunk>>;
 using scene_records = std::unordered_multimap<uLong, std::weak_ptr<const scene_chunk>>;
@@ -406,17 +408,18 @@ std::shared_ptr<const scene_chunk> compress_chunk(const uint8_t *data, size_t by
 bool decompress_chunk(const scene_chunk &chunk, uint8_t *data, size_t bytes)
 {
 	if (chunk.raw_size != bytes) return false;
-	uLongf size = bytes;
-	uLong source = chunk.bytes.size();
-	if (!chunk.base)
-		return uncompress2(data, &size, chunk.bytes.data(), &source) == Z_OK &&
+	auto read = [&](uint8_t *destination) {
+		if (chunk.grouped_pages)
+			return chunk.grouped_pages->read(chunk.grouped_index, std::span(destination, bytes)).empty();
+		uLongf size = bytes;
+		uLong source = chunk.bytes.size();
+		return uncompress2(destination, &size, chunk.bytes.data(), &source) == Z_OK &&
 			size == bytes && source == chunk.bytes.size();
+	};
+	if (!chunk.base) return read(data);
 	if (chunk.base->base || !decompress_chunk(*chunk.base, data, bytes)) return false;
 	std::array<uint8_t, SCENE_CHUNK_BYTES> delta;
-	if (bytes > delta.size() ||
-		uncompress2(delta.data(), &size, chunk.bytes.data(), &source) != Z_OK ||
-		size != bytes || source != chunk.bytes.size())
-		return false;
+	if (bytes > delta.size() || !read(delta.data())) return false;
 	for (size_t i = 0; i < bytes; ++i) data[i] ^= delta[i];
 	return true;
 }
@@ -1022,17 +1025,31 @@ std::string model1::decode_shared_scene(shared_scene_decoder &in, size_t record,
 					result = found->second;
 					return {};
 				}
-				const auto &stored = replay_blocks::block(archive, block);
+				const auto grouped = archive.grouped_pages;
+				const bool grouped_page = grouped && block < grouped->pages.size() &&
+					grouped->pages[block].group != UINT32_MAX;
+				const std::vector<uint8_t> *stored = nullptr;
 				size_t offset = 0;
 				uint32_t base;
-				if (!replay_blocks::detail::get32(stored, offset, base) ||
-					(full && base != UINT32_MAX) || (base != UINT32_MAX && base >= block))
+				if (grouped_page) {
+					if (grouped->pages[block].size != size) return "inconsistent replay page";
+					base = grouped->pages[block].anchor;
+				} else {
+					stored = &replay_blocks::block(archive, block);
+					if (!replay_blocks::detail::get32(*stored, offset, base)) return "invalid replay page base";
+				}
+				if ((full && base != UINT32_MAX) || (base != UINT32_MAX && base >= block))
 					return "invalid replay page base";
 				std::shared_ptr<const scene_chunk> anchor;
 				if (base != UINT32_MAX)
 					if (auto error = self(self, base, size, true, anchor); !error.empty()) return error;
-				auto chunk = std::make_shared<scene_chunk>(scene_chunk{
-					size, {stored.begin() + offset, stored.end()}, std::move(anchor)});
+				auto chunk = std::make_shared<scene_chunk>();
+				chunk->raw_size = size;
+				chunk->base = std::move(anchor);
+				if (grouped_page) {
+					chunk->grouped_pages = grouped;
+					chunk->grouped_index = block;
+				} else chunk->bytes.assign(stored->begin() + offset, stored->end());
 				allocated += sizeof(scene_chunk) + chunk->bytes.capacity() + 2 * sizeof(void *);
 				result = in.packet_chunks.emplace(block, std::move(chunk)).first->second;
 				return {};

@@ -70,7 +70,7 @@ public:
 		const auto payload = use_delta ? std::span(compressed_delta.data(), size_t(delta_count))
 			: std::span(compressed.data(), size_t(count));
 		stored.insert(stored.end(), payload.begin(), payload.end());
-		if (auto error = builder.add_block(stored, index, true); !error.empty())
+		if (auto error = builder.add_block(stored, index, true, uint16_t(page.size())); !error.empty())
 			return error;
 		if (use_delta) {
 			++anchor.updates;

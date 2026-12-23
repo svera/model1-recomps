@@ -6,6 +6,7 @@
 #include <functional>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -39,12 +40,29 @@ constexpr uint32_t GROUPED_VERSION = 3;
 constexpr size_t MAX_FILE_BYTES = MAX_TOTAL_BYTES + MAX_BLOCKS * 32 +
 	MAX_REFERENCES * 4 + MAX_RECORDS * 4 + 24;
 
+class grouped_page_loader;
+
 struct archive {
 	mutable std::vector<std::vector<uint8_t>> blocks;
 	std::function<std::string(size_t, std::vector<uint8_t> &)> staged_loader;
 	mutable std::vector<uint32_t> loaded_blocks;
 	std::vector<std::vector<uint32_t>> records;
 	std::vector<uint8_t> raw_blocks;
+	std::shared_ptr<grouped_page_loader> grouped_pages;
+};
+
+struct grouped_page {
+	uint32_t group = UINT32_MAX, size = 0, anchor = UINT32_MAX;
+};
+
+struct compressed_group {
+	uint32_t size = 0, checksum = 0;
+	std::vector<uint8_t> bytes;
+};
+
+struct grouped_output {
+	std::vector<grouped_page> pages;
+	std::vector<compressed_group> groups;
 };
 
 inline thread_local bool reading_staged_scene = false;
@@ -123,10 +141,13 @@ public:
 	builder(const builder &) = delete;
 	builder &operator=(const builder &) = delete;
 
-	std::string add_block(std::span<const uint8_t> bytes, uint32_t &index, bool already_compressed = false)
+	std::string add_block(std::span<const uint8_t> bytes, uint32_t &index, bool already_compressed = false,
+		uint16_t page_size = 0)
 	{
 		if (cancelled()) return "replay storage was cancelled";
 		if (bytes.empty() || bytes.size() > MAX_BLOCK_BYTES) return "invalid replay block size";
+		if (page_size && (!already_compressed || page_size > 4096 || bytes.size() <= 4))
+			return "invalid grouped replay page";
 		const uLong hash = crc32(0, bytes.data(), bytes.size());
 		const auto [begin, end] = m_index.equal_range(hash);
 		for (auto it = begin; it != end; ++it) {
@@ -143,6 +164,7 @@ public:
 			}
 			index = candidate;
 			if (already_compressed) m_archive.raw_blocks[index] = 1;
+			if (page_sizes[index] != page_size) page_sizes[index] = 0;
 			return {};
 		}
 		if (m_archive.blocks.size() >= MAX_BLOCKS) return "replay block count limit exceeded";
@@ -163,6 +185,7 @@ public:
 				lengths.push_back(uint32_t(bytes.size()));
 			} else m_archive.blocks.emplace_back(bytes.begin(), bytes.end());
 			m_archive.raw_blocks.push_back(already_compressed);
+			page_sizes.push_back(page_size);
 			m_index.emplace(hash, index);
 			m_total += bytes.size();
 			return {};
@@ -187,6 +210,7 @@ public:
 	}
 
 	const archive &data() const { return m_archive; }
+	void enable_grouped_pages() { grouped_pages = true; }
 	std::string finish(std::vector<uint8_t> &output);
 	std::string finish_stream();
 	std::string finish_stream(const std::filesystem::path &directory);
@@ -244,6 +268,7 @@ public:
 	{
 		size_t bytes = m_archive.blocks.capacity() * sizeof(m_archive.blocks[0]) +
 			m_archive.records.capacity() * sizeof(m_archive.records[0]) + m_archive.raw_blocks.capacity() +
+			page_sizes.capacity() * sizeof(page_sizes[0]) +
 			offsets.capacity() * sizeof(offsets[0]) + lengths.capacity() * sizeof(lengths[0]) + pending.capacity();
 		for (const auto &record : m_archive.records) bytes += record.capacity() * sizeof(uint32_t);
 		if (!disk) for (const auto &block : m_archive.blocks) bytes += block.capacity();
@@ -257,9 +282,11 @@ public:
 	}
 
 private:
+	std::string prepare_groups(grouped_output &output);
 	struct snapshot_tag {};
 	builder(const builder &source, snapshot_tag)
-		: m_archive(source.m_archive), m_total(source.m_total), m_references(source.m_references),
+		: m_archive(source.m_archive), page_sizes(source.page_sizes), grouped_pages(source.grouped_pages),
+		  m_total(source.m_total), m_references(source.m_references),
 		  pending(source.pending), flushed_bytes(source.flushed_bytes), disk(source.disk),
 		  offsets(source.offsets), lengths(source.lengths), stage_client(source.stage_client)
 	{
@@ -394,6 +421,8 @@ private:
 		std::vector<uint8_t> bytes;
 	};
 	archive m_archive;
+	std::vector<uint16_t> page_sizes;
+	bool grouped_pages = false;
 	std::unordered_multimap<uLong, uint32_t> m_index;
 	size_t m_total = 0, m_references = 0;
 	static constexpr size_t write_batch_bytes = 256 * 1024;
@@ -563,22 +592,99 @@ inline std::string encode(const archive &source, std::vector<uint8_t> &output)
 	}
 }
 
+inline std::string builder::prepare_groups(grouped_output &output)
+{
+	try {
+		grouped_output result;
+		result.pages.resize(m_archive.blocks.size());
+		std::vector<uint8_t> group, block;
+		size_t grouped_bytes = 0;
+		group.reserve(detail::MAX_GROUP_BYTES);
+		auto flush = [&]() -> std::string {
+			if (group.empty()) return {};
+			compressed_group item;
+			item.size = uint32_t(group.size());
+			item.checksum = uint32_t(crc32(0, group.data(), group.size()));
+			item.bytes.resize(compressBound(group.size()));
+			uLongf count = item.bytes.size();
+			if (compress2(item.bytes.data(), &count, group.data(), group.size(), Z_DEFAULT_COMPRESSION) != Z_OK)
+				return "replay group compression failed";
+			item.bytes.resize(count);
+			result.groups.push_back(std::move(item));
+			group.clear();
+			return {};
+		};
+		for (uint32_t i = 0; i < page_sizes.size(); ++i) {
+			if (cancelled()) return "replay storage was cancelled";
+			const size_t size = page_sizes[i];
+			if (!size || size > MAX_TOTAL_BYTES - grouped_bytes) continue;
+			if (disk) {
+				block.resize(lengths[i]);
+				if (auto error = read_cached(offsets[i], block); !error.empty()) return error;
+			} else block = m_archive.blocks[i];
+			size_t offset = 0;
+			uint32_t anchor;
+			if (!detail::get32(block, offset, anchor) || (anchor != UINT32_MAX && anchor >= i))
+				return "invalid replay page base";
+			if (group.size() + size > detail::MAX_GROUP_BYTES)
+				if (auto error = flush(); !error.empty()) return error;
+			const size_t start = group.size();
+			group.resize(start + size);
+			uLongf count = size;
+			uLong input = block.size() - offset;
+			if (uncompress2(group.data() + start, &count, block.data() + offset, &input) != Z_OK ||
+				count != size || input != block.size() - offset)
+				return "invalid compressed replay page";
+			result.pages[i] = {uint32_t(result.groups.size()), uint32_t(size), anchor};
+			grouped_bytes += size;
+		}
+		if (auto error = flush(); !error.empty()) return error;
+		output = std::move(result);
+		return {};
+	} catch (const std::bad_alloc &) {
+		return "could not allocate replay groups";
+	}
+}
+
 inline std::string builder::finish(std::vector<uint8_t> &output)
 {
-	if (!disk) return encode(m_archive, output);
-	if (auto error = flush_staging(); !error.empty()) return error;
-	if (!stream_directory.empty()) {
+	if (!disk && !grouped_pages) return encode(m_archive, output);
+	if (disk)
+		if (auto error = flush_staging(); !error.empty()) return error;
+	if (disk && !stream_directory.empty()) {
 		output.clear();
 		return finish_stream(stream_directory);
 	}
 	try {
+		grouped_output grouped;
+		if (grouped_pages)
+			if (auto error = prepare_groups(grouped); !error.empty()) return error;
 		std::vector<uint8_t> bytes{'M', '1', 'R', 'B', 'L', 'O', 'C', 'K'};
-		detail::put32(bytes, VERSION);
+		detail::put32(bytes, grouped_pages ? GROUPED_VERSION : VERSION);
 		detail::put32(bytes, uint32_t(m_archive.blocks.size()));
 		detail::put32(bytes, uint32_t(m_archive.records.size()));
+		if (grouped_pages) {
+			detail::put32(bytes, uint32_t(grouped.groups.size()));
+			for (const auto &group : grouped.groups) {
+				detail::put32(bytes, group.size);
+				detail::put32(bytes, uint32_t(group.bytes.size()));
+				detail::put32(bytes, group.checksum);
+				bytes.insert(bytes.end(), group.bytes.begin(), group.bytes.end());
+			}
+		}
 		std::vector<uint8_t> block;
 		for (uint32_t i = 0; i < m_archive.blocks.size(); ++i) {
-			if (auto error = read_block(i, block); !error.empty()) return error;
+			if (cancelled()) return "replay storage was cancelled";
+			if (grouped_pages && grouped.pages[i].group != UINT32_MAX) {
+				const auto &page = grouped.pages[i];
+				detail::put32(bytes, page.size);
+				detail::put32(bytes, detail::GROUPED_BLOCK | page.group);
+				detail::put32(bytes, page.anchor);
+				continue;
+			}
+			if (disk) {
+				if (auto error = read_block(i, block); !error.empty()) return error;
+			} else block = m_archive.blocks[i];
 			bool raw = m_archive.raw_blocks[i];
 			std::vector<uint8_t> compressed;
 			uLongf count = 0;
@@ -677,13 +783,32 @@ inline std::string builder::finish_stream(const std::filesystem::path &directory
 			return append(bytes, checksummed);
 		};
 		auto write_archive = [&]() -> std::string {
+			grouped_output grouped;
+			if (grouped_pages)
+				if (auto error = prepare_groups(grouped); !error.empty()) return error;
 			constexpr uint8_t magic[] = {'M', '1', 'R', 'B', 'L', 'O', 'C', 'K'};
 			if (auto error = append(magic); !error.empty()) return error;
-			for (auto value : {VERSION, uint32_t(m_archive.blocks.size()), uint32_t(m_archive.records.size())})
+			for (auto value : {grouped_pages ? GROUPED_VERSION : VERSION,
+				uint32_t(m_archive.blocks.size()), uint32_t(m_archive.records.size())})
 				if (auto error = word(value); !error.empty()) return error;
+			if (grouped_pages) {
+				if (auto error = word(uint32_t(grouped.groups.size())); !error.empty()) return error;
+				for (const auto &group : grouped.groups) {
+					if (cancelled()) return "replay storage was cancelled";
+					for (auto value : {group.size, uint32_t(group.bytes.size()), group.checksum})
+						if (auto error = word(value); !error.empty()) return error;
+					if (auto error = append(group.bytes); !error.empty()) return error;
+				}
+			}
 			std::vector<uint8_t> block;
 			for (uint32_t i = 0; i < m_archive.blocks.size(); ++i) {
 				if (cancelled()) return "replay storage was cancelled";
+				if (grouped_pages && grouped.pages[i].group != UINT32_MAX) {
+					const auto &page = grouped.pages[i];
+					for (auto value : {page.size, detail::GROUPED_BLOCK | page.group, page.anchor})
+						if (auto error = word(value); !error.empty()) return error;
+					continue;
+				}
 				if (auto error = read_block(i, block); !error.empty()) return error;
 				bool raw = m_archive.raw_blocks[i];
 				std::vector<uint8_t> compressed;
@@ -732,7 +857,83 @@ inline std::string builder::finish_stream(const std::filesystem::path &directory
 	return error;
 }
 
-inline std::string decode(std::span<const uint8_t> bytes, archive &output)
+class grouped_page_loader {
+	struct cache_entry {
+		uint32_t group;
+		std::vector<uint8_t> bytes;
+	};
+public:
+	std::vector<compressed_group> groups;
+	std::vector<grouped_page> pages;
+	std::vector<uint32_t> offsets;
+
+	size_t retained_bytes() const
+	{
+		size_t bytes = sizeof(*this) + cache_limit + groups.capacity() * sizeof(compressed_group) +
+			pages.capacity() * sizeof(grouped_page) + offsets.capacity() * sizeof(uint32_t);
+		for (const auto &group : groups) bytes += group.bytes.capacity();
+		return bytes;
+	}
+
+	std::string read(size_t index, std::span<uint8_t> output)
+	{
+		if (index >= pages.size() || pages[index].group >= groups.size())
+			return "invalid grouped replay page";
+		const auto &page = pages[index];
+		if (output.size() != page.size) return "invalid grouped replay page length";
+		std::lock_guard lock(mutex);
+		auto found = lookup.find(page.group);
+		if (found == lookup.end()) {
+			const auto &group = groups[page.group];
+			std::vector<uint8_t> decoded(group.size);
+			uLongf count = decoded.size();
+			uLong input = group.bytes.size();
+			if (uncompress2(decoded.data(), &count, group.bytes.data(), &input) != Z_OK ||
+				count != group.size || input != group.bytes.size() ||
+				crc32(0, decoded.data(), decoded.size()) != group.checksum)
+				return "invalid replay group data";
+			while (!cache.empty() && cache_bytes + decoded.size() > cache_limit) {
+				cache_bytes -= cache.back().bytes.size();
+				lookup.erase(cache.back().group);
+				cache.pop_back();
+			}
+			cache.push_front({page.group, std::move(decoded)});
+			found = lookup.emplace(page.group, cache.begin()).first;
+			cache_bytes += cache.front().bytes.size();
+		} else cache.splice(cache.begin(), cache, found->second);
+		const auto &decoded = found->second->bytes;
+		if (offsets[index] > decoded.size() || page.size > decoded.size() - offsets[index])
+			return "truncated grouped replay page";
+		std::copy_n(decoded.data() + offsets[index], page.size, output.data());
+		return {};
+	}
+
+	std::string load(size_t index, std::vector<uint8_t> &output)
+	{
+		if (index >= pages.size() || pages[index].group >= groups.size())
+			return "invalid grouped replay page";
+		const auto &page = pages[index];
+		std::vector<uint8_t> decoded(page.size);
+		if (auto error = read(index, decoded); !error.empty()) return error;
+		std::vector<uint8_t> result;
+		detail::put32(result, page.anchor);
+		result.resize(4 + compressBound(page.size));
+		uLongf count = result.size() - 4;
+		if (compress2(result.data() + 4, &count, decoded.data(), page.size,
+			Z_BEST_SPEED) != Z_OK) return "grouped replay page compression failed";
+		result.resize(4 + count);
+		output = std::move(result);
+		return {};
+	}
+private:
+	static constexpr size_t cache_limit = 8 * 1024 * 1024;
+	std::list<cache_entry> cache;
+	std::unordered_map<uint32_t, std::list<cache_entry>::iterator> lookup;
+	size_t cache_bytes = 0;
+	std::mutex mutex;
+};
+
+inline std::string decode(std::span<const uint8_t> bytes, archive &output, bool lazy_groups = false)
 {
 	if (bytes.size() < 24 || bytes.size() > MAX_FILE_BYTES) return "invalid replay archive size";
 	constexpr uint8_t magic[] = {'M', '1', 'R', 'B', 'L', 'O', 'C', 'K'};
@@ -754,6 +955,18 @@ inline std::string decode(std::span<const uint8_t> bytes, archive &output)
 		std::vector<detail::group_header> groups;
 		if (version == GROUPED_VERSION)
 			if (auto error = detail::read_groups(payload, offset, block_count, groups); !error.empty()) return error;
+		std::shared_ptr<grouped_page_loader> loader;
+		if (lazy_groups && !groups.empty()) {
+			loader = std::make_shared<grouped_page_loader>();
+			loader->pages.resize(block_count);
+			loader->offsets.resize(block_count);
+			loader->groups.reserve(groups.size());
+			for (const auto &group : groups) {
+				compressed_group copy{group.raw, group.checksum, {}};
+				copy.bytes.assign(payload.begin() + group.offset, payload.begin() + group.offset + group.stored);
+				loader->groups.push_back(std::move(copy));
+			}
+		}
 		if (block_count > (payload.size() - offset) / 12) return "truncated replay blocks";
 		result.blocks.reserve(block_count);
 		result.raw_blocks.reserve(block_count);
@@ -771,27 +984,34 @@ inline std::string decode(std::span<const uint8_t> bytes, archive &output)
 				if (header.group != current_group) {
 					if ((current_group == UINT32_MAX && header.group != 0) ||
 						(current_group != UINT32_MAX &&
-							(header.group != current_group + 1 || group_pos != group_data.size())))
+							(header.group != current_group + 1 || group_pos != groups[current_group].raw)))
 						return "invalid replay group order";
 					current_group = header.group;
 					group_pos = 0;
-					const auto &group = groups[current_group];
-					group_data.resize(group.raw);
-					uLongf size = group.raw;
-					uLong source = group.stored;
-					if (uncompress2(group_data.data(), &size, payload.data() + group.offset, &source) != Z_OK ||
-						size != group.raw || source != group.stored ||
-						crc32(0, group_data.data(), group_data.size()) != group.checksum)
-						return "invalid replay group data";
+					if (!loader) {
+						const auto &group = groups[current_group];
+						group_data.resize(group.raw);
+						uLongf size = group.raw;
+						uLong source = group.stored;
+						if (uncompress2(group_data.data(), &size, payload.data() + group.offset, &source) != Z_OK ||
+							size != group.raw || source != group.stored ||
+							crc32(0, group_data.data(), group_data.size()) != group.checksum)
+							return "invalid replay group data";
+					}
 				}
-				if (header.raw > group_data.size() - group_pos) return "truncated grouped replay page";
-				detail::put32(block, header.checksum);
-				const size_t max_size = compressBound(header.raw);
-				block.resize(4 + max_size);
-				uLongf size = max_size;
-				if (compress2(block.data() + 4, &size, group_data.data() + group_pos, header.raw,
-					Z_BEST_SPEED) != Z_OK) return "grouped replay page compression failed";
-				block.resize(4 + size);
+				if (header.raw > groups[current_group].raw - group_pos) return "truncated grouped replay page";
+				if (loader) {
+					loader->pages[i] = {header.group, header.raw, header.checksum};
+					loader->offsets[i] = uint32_t(group_pos);
+				} else {
+					detail::put32(block, header.checksum);
+					const size_t max_size = compressBound(header.raw);
+					block.resize(4 + max_size);
+					uLongf size = max_size;
+					if (compress2(block.data() + 4, &size, group_data.data() + group_pos, header.raw,
+						Z_BEST_SPEED) != Z_OK) return "grouped replay page compression failed";
+					block.resize(4 + size);
+				}
 				group_pos += header.raw;
 			} else {
 				if (auto error = detail::decode_block(payload.subspan(offset, header.stored), header, block);
@@ -804,8 +1024,14 @@ inline std::string decode(std::span<const uint8_t> bytes, archive &output)
 			result.raw_blocks.push_back(header.grouped || header.uncompressed);
 		}
 		if (!groups.empty() &&
-			(current_group != groups.size() - 1 || group_pos != group_data.size()))
+			(current_group != groups.size() - 1 || group_pos != groups.back().raw))
 			return "incomplete replay groups";
+		if (loader) {
+			result.grouped_pages = loader;
+			result.staged_loader = [loader](size_t index, std::vector<uint8_t> &block) {
+				return loader->load(index, block);
+			};
+		}
 		if (record_count > (payload.size() - offset) / 4) return "truncated replay records";
 		result.records.reserve(record_count);
 		for (uint32_t i = 0; i < record_count; ++i) {

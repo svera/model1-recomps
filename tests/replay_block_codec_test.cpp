@@ -6,10 +6,41 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <thread>
 
 int main()
 {
 	using namespace replay_blocks;
+	{
+		race_replay_file::detail::progressive_scene_order order;
+		std::array<bool, 8> ready{};
+		const auto next = [&] { return order.next(ready.size(), [&](size_t i) { return ready[i]; }); };
+		assert(next() == 0);
+		ready[0] = true;
+		order.request(5);
+		order.request(7);
+		order.prefetch(6);
+		assert(next() == 7);
+		ready[7] = true;
+		assert(next() == 1);
+		ready[1] = true;
+		order.prefetch(6);
+		order.request(4);
+		assert(next() == 4);
+		ready[4] = true;
+		order.request(4);
+		assert(next() == 2);
+		ready[2] = true;
+		order.request(6);
+		order.cancel();
+		assert(next() == 3);
+		ready[3] = true;
+		assert(next() == 5);
+		ready[5] = true;
+		assert(next() == 6);
+		ready[6] = true;
+		assert(!next());
+	}
 	builder source;
 	std::vector<uint8_t> first(4096, 42), second(4096, 17);
 	uint32_t a, b, same;
@@ -111,10 +142,50 @@ int main()
 			std::equal(short_page.begin(), short_page.end(), group1.begin()));
 		race_replay_file::detail::archive_index index;
 		assert(race_replay_file::detail::index_archive(grouped, index).empty());
+		archive lazy;
+		assert(decode(grouped, lazy, true).empty());
+		auto retained_pages = lazy.grouped_pages;
+		assert(retained_pages);
+		std::array<uint8_t, 4096> raw_page;
+		assert(retained_pages->read(2, raw_page).empty() &&
+			std::equal(raw_page.begin(), raw_page.end(), group0.begin() + 4096));
+		assert(!retained_pages->read(1, raw_page).empty());
+		assert(replay_pages::read_delta_page(lazy, 2, page).empty() &&
+			page[0] == (42 ^ 3) && page[1] == 42);
+		release_staged_blocks(lazy);
+		assert(replay_pages::read_delta_page(lazy, 3, short_page).empty() &&
+			std::equal(short_page.begin(), short_page.end(), group1.begin()));
+		lazy = {};
+		std::atomic<bool> concurrent_ok{true};
+		std::vector<std::thread> readers;
+		for (int i = 0; i < 4; ++i) readers.emplace_back([&, i] {
+			for (int n = 0; n < 100; ++n) {
+				if (i % 2) {
+					std::array<uint8_t, 67> data;
+					if (!retained_pages->read(3, data).empty() ||
+						!std::equal(data.begin(), data.end(), group1.begin())) concurrent_ok = false;
+				} else {
+					std::array<uint8_t, 4096> data;
+					if (!retained_pages->read(0, data).empty() ||
+						!std::equal(data.begin(), data.end(), group0.begin())) concurrent_ok = false;
+				}
+			}
+		});
+		for (auto &reader : readers) reader.join();
+		assert(concurrent_ok);
 		auto bad = grouped;
 		bad[32] ^= 0x80;
 		checksum(bad);
 		assert(!decode(bad, restored).empty());
+		assert(decode(bad, lazy, true).empty());
+		assert(!lazy.grouped_pages->read(0, raw_page).empty());
+		bool rejected = false;
+		try {
+			(void)replay_pages::read_delta_page(lazy, 0, page);
+		} catch (const std::runtime_error &) {
+			rejected = true;
+		}
+		assert(rejected);
 		bad = grouped;
 		bad[headers + 4] = 1;
 		checksum(bad);
@@ -124,6 +195,72 @@ int main()
 		bad[headers + 1] = 0;
 		checksum(bad);
 		assert(!decode(bad, restored).empty() && !race_replay_file::detail::index_archive(bad, index).empty());
+	}
+	{
+		builder pages;
+		pages.enable_grouped_pages();
+		replay_pages::encoder encoder(pages);
+		std::array<uint8_t, 4096> page{};
+		page[17] = 4;
+		uint32_t first_page, next_page;
+		assert(encoder.add_page(0, 0, page, first_page).empty());
+		page[18] = 8;
+		assert(encoder.add_page(0, 0, page, next_page).empty());
+		const std::array refs{first_page, next_page};
+		assert(pages.add_record(refs).empty());
+		std::vector<uint8_t> grouped;
+		assert(pages.finish(grouped).empty());
+		size_t offset = 8;
+		uint32_t version;
+		assert(detail::get32(grouped, offset, version) && version == GROUPED_VERSION);
+		race_replay_file::detail::archive_index grouped_index;
+		assert(race_replay_file::detail::index_archive(grouped, grouped_index).empty());
+		assert(grouped_index.blocks[first_page].header.grouped && grouped_index.blocks[next_page].header.grouped);
+		archive restored;
+		assert(decode(grouped, restored, true).empty());
+		std::array<uint8_t, 4096> decoded_page{};
+		assert(replay_pages::read_delta_page(restored, next_page, decoded_page).empty() && decoded_page == page);
+		auto snapshot = pages.snapshot();
+		std::vector<uint8_t> snapshot_file;
+		assert(snapshot->finish(snapshot_file).empty() && snapshot_file == grouped);
+		uint32_t duplicate;
+		assert(pages.add_block(pages.data().blocks[first_page], duplicate, true).empty() && duplicate == first_page);
+		assert(pages.finish(grouped).empty());
+		assert(race_replay_file::detail::index_archive(grouped, grouped_index).empty());
+		assert(!grouped_index.blocks[first_page].header.grouped && grouped_index.blocks[next_page].header.grouped);
+		assert(decode(grouped, restored, true).empty());
+		assert(replay_pages::read_delta_page(restored, next_page, decoded_page).empty() && decoded_page == page);
+	}
+	{
+		const auto directory = std::filesystem::temp_directory_path() /
+			("m1-grouped-save-test-" +
+				std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+		assert(std::filesystem::create_directory(directory));
+		{
+			builder staged(directory);
+			staged.enable_grouped_pages();
+			assert(staged.set_output_directory(directory).empty());
+			replay_pages::encoder encoder(staged);
+			std::array<uint8_t, 4096> page;
+			uint32_t state = 0x12345678, index = 0;
+			for (size_t i = 0; i < 200; ++i) {
+				for (auto &byte : page) {
+					state ^= state << 13;
+					state ^= state >> 17;
+					state ^= state << 5;
+					byte = uint8_t(state);
+				}
+				assert(encoder.add_page(0, i * page.size(), page, index).empty());
+			}
+			assert(staged.add_record(std::span(&index, 1)).empty());
+			assert(setenv("M1_BENCH_ENOSPC_SAVE", "1", 1) == 0);
+			std::vector<uint8_t> file;
+			const auto error = staged.finish(file);
+			assert(unsetenv("M1_BENCH_ENOSPC_SAVE") == 0);
+			assert(error.find("archive write failed") != std::string::npos);
+			assert(std::filesystem::is_empty(directory));
+		}
+		assert(std::filesystem::remove(directory));
 	}
 	{
 		auto legacy = bytes;

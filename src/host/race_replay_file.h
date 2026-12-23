@@ -294,10 +294,11 @@ inline std::string encode_manifest(replay_blocks::builder &builder, const record
 	}
 }
 
-inline std::string decode_manifest(std::span<const uint8_t> file, recording_data &output)
+inline std::string decode_manifest(std::span<const uint8_t> file, recording_data &output,
+	bool lazy_groups = false)
 {
 	replay_blocks::archive archive;
-	if (auto error = replay_blocks::decode(file, archive); !error.empty()) return error;
+	if (auto error = replay_blocks::decode(file, archive, lazy_groups); !error.empty()) return error;
 	if (archive.records.empty() || archive.records.back().size() != 1 ||
 		archive.records.back()[0] >= archive.blocks.size()) return "invalid replay root record";
 	const uint32_t root_index = archive.records.back()[0];
@@ -487,6 +488,7 @@ inline std::string encode_presentation(model1 &machine, const race_replay::race_
 		return "invalid replay race metadata";
 	try {
 		replay_blocks::builder builder;
+		builder.enable_grouped_pages();
 		auto scenes = machine.make_shared_scene_encoder(builder);
 		recording_data data;
 		data.game = std::string(machine.title().name);
@@ -575,6 +577,33 @@ inline std::string decode(model1 &machine, std::span<const uint8_t> file,
 	}
 }
 
+namespace detail {
+
+class progressive_scene_order {
+public:
+	void request(size_t frame) { pending = frame; }
+	void prefetch(size_t frame) { if (!pending) pending = frame; }
+	void cancel() { pending.reset(); }
+
+	template <typename Ready> std::optional<size_t> next(size_t count, Ready ready)
+	{
+		if (pending) {
+			const size_t frame = *pending;
+			pending.reset();
+			if (frame < count && !ready(frame)) return frame;
+		}
+		while (cursor < count && ready(cursor)) ++cursor;
+		if (cursor == count) return std::nullopt;
+		return cursor++;
+	}
+
+private:
+	size_t cursor = 0;
+	std::optional<size_t> pending;
+};
+
+}
+
 class progressive_scenes final : public race_replay::scene_source {
 public:
 	progressive_scenes(std::unique_ptr<model1> machine, replay_blocks::archive archive,
@@ -594,11 +623,18 @@ public:
 	{
 		decoder = machine->make_shared_scene_decoder(archive);
 		size_t allocated = 0;
-		if (auto error = machine->decode_shared_scene(*decoder, initial_record, initial, allocated); !error.empty())
-			return error;
-		if (allocated > race_replay::race_recording::MAX_SCENE_BYTES)
+		try {
+			auto error = machine->decode_shared_scene(*decoder, initial_record, initial, allocated);
+			replay_blocks::release_staged_blocks(archive);
+			if (!error.empty()) return error;
+		} catch (const std::runtime_error &error) {
+			return error.what();
+		}
+		const size_t retained = archive.grouped_pages ? archive.grouped_pages->retained_bytes() : 0;
+		if (retained > race_replay::race_recording::MAX_SCENE_BYTES ||
+			allocated > race_replay::race_recording::MAX_SCENE_BYTES - retained)
 			return "replay scene recording memory limit reached";
-		scene_bytes = allocated;
+		scene_bytes = allocated + retained;
 		return {};
 	}
 
@@ -608,7 +644,16 @@ public:
 		if (!failure.empty()) return failure;
 		if (frame >= scenes.size()) return "invalid replay scene position";
 		scene = scenes[frame];
+		if (scene) order.cancel();
+		else order.request(frame);
 		return {};
+	}
+
+	void prefetch(size_t frame, int) const override
+	{
+		std::lock_guard lock(mutex);
+		if (failure.empty() && frame < scenes.size() && !scenes[frame])
+			order.prefetch(frame);
 	}
 
 	std::string error() const override
@@ -621,10 +666,18 @@ private:
 	void run()
 	{
 		try {
-			for (size_t i = 0; i < records.size() && !cancelled.load(std::memory_order_relaxed); ++i) {
+			while (!cancelled.load(std::memory_order_relaxed)) {
+				std::optional<size_t> next;
+				{
+					std::lock_guard lock(mutex);
+					next = order.next(scenes.size(), [&](size_t i) { return bool(scenes[i]); });
+				}
+				if (!next) break;
+				const size_t i = *next;
 				std::shared_ptr<const model1::render_scene> scene;
 				size_t allocated = 0;
 				auto error = machine->decode_shared_scene(*decoder, records[i], scene, allocated);
+				replay_blocks::release_staged_blocks(archive);
 				if (error.empty() && allocated > race_replay::race_recording::MAX_SCENE_BYTES - scene_bytes)
 					error = "replay scene recording memory limit reached";
 				if (!error.empty()) {
@@ -653,6 +706,7 @@ private:
 	std::vector<std::shared_ptr<const model1::render_scene>> scenes;
 	size_t scene_bytes = 0;
 	mutable std::mutex mutex;
+	mutable detail::progressive_scene_order order;
 	std::string failure;
 	std::atomic<bool> cancelled{false};
 	std::thread worker;
@@ -664,7 +718,7 @@ inline std::string decode_progressive(std::unique_ptr<model1> machine, std::span
 	if (machine->title().name != "vr") return "disk replay format is only available for Virtua Racing";
 	try {
 		recording_data data;
-		if (auto error = detail::decode_manifest(file, data); !error.empty()) return error;
+		if (auto error = detail::decode_manifest(file, data, true); !error.empty()) return error;
 		if (data.game != machine->title().name) return "replay game differs";
 		auto restored = std::make_shared<race_replay::race_recording>();
 		restored->metadata = data.metadata;

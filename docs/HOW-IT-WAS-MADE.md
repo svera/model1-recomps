@@ -2737,11 +2737,12 @@ multi-view format are not supported.
 The disk-staged recording prototype is opt-in via
 `M1_EXPERIMENTAL_STAGED_REPLAY=1`. It uses a helper process and a bounded
 shutdown wait, but helper startup can still block; interrupted publication may
-have an uncertain result. It is not production-ready. The grouped-page archive
-prototype can be created offline with the scripts in `tools/replay_experiments/`;
-normal recording does not write that format. Grouped pages are reconstructed
-before progressive playback starts, which currently makes startup slower. Older
-builds cannot read grouped archives. To build and verify an experimental copy:
+have an uncertain result. It is not production-ready. Saved replays group compressed
+scene pages to reduce disk usage. Progressive loading reads scene pages directly
+from shared compressed groups without recompressing each page. The synchronized
+group cache is bounded, and retained groups count against the scene-memory limit.
+Older builds cannot read grouped archives. The
+offline prototype can still be built and verified from an older ungrouped file:
 
 ```sh
 python3 tools/replay_experiments/build_grouped_replay.py input.m1r grouped.m1r
@@ -2782,9 +2783,10 @@ separate confirmation before deleting a file. Each host save writes one view
 per file; the multi-cabinet menu saves the primary cabinet's recording.
 Reading the replay catalog and decoding a selected recording run in the background,
 with loading status in the menu. The archive, manifest, audio and initial scene are
-validated before playback starts; subsequent scenes are validated in order by a
-background worker. Playback buffers when it reaches an unfinished scene, and a
-later scene error stops playback with a message. Rewinding into already loaded scenes
+validated before playback starts; a background worker validates subsequent scenes,
+prioritizing requested and upcoming scenes before resuming the remaining work.
+Playback buffers when it reaches an unfinished scene, and a later scene error stops
+playback with a message. Rewinding into already loaded scenes
 remains available, and stopping playback cancels the remaining scene work. Leaving
 the loading page prevents automatic playback; initial load failures are reported even
 if the page is no longer open. The host waits for outstanding initial loads when it exits.
