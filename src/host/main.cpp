@@ -281,7 +281,7 @@ static menu_page make_display_menu(display_menu_actions actions)
 		[shared] { return shared->frame_rate(); },
 		[shared](int d) { shared->change_frame_rate(d); }});
 	if (shared->has_show_fps)
-		picture.items.push_back({"Show FPS", "Shows the frame rate in the top right corner.",
+		picture.items.push_back({"Show FPS", "Shows the frame rate beside the game's HUD.",
 			[shared] { return shared->show_fps(); },
 			[shared](int d) { shared->change_show_fps(d); }});
 	picture.items.push_back({"Fullscreen", "Play fullscreen or in a window. (F11, F or Alt+Enter)",
@@ -1261,10 +1261,8 @@ struct local_cabinet
 	bool replay_camera_was = false;
 	bool replay_live_was = false, replay_vr_was = false;
 	int replay_target_was = 0;
-#ifdef __ANDROID__
 	bool arcade_picture_pending = false;
 	int next_arcade_frame = 0;
-#endif
 	std::string gpu_notice;
 	uint64_t gpu_failed = 0, replay_gpu_failed = 0;
 };
@@ -3954,6 +3952,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 							fprintf(stderr, "two cabinets: player=%d phase=%02x subphase=%02x role=%u participants=%u machine_frame=%llu\n",
 								p + 1, cabinet_status.phase, cabinet_status.subphase, cabinet_status.role,
 								cabinet_status.participants, (unsigned long long)cabinets[p]->machine.frame_number());
+							fprintf(stderr, "two cabinets: player=%d arcade_draws=%llu\n", p + 1,
+								(unsigned long long)cabinets[p]->machine.m_work.arcade_draws);
 							fprintf(stderr, "two cabinets: picture player=%d aspect=%.6f picture_shape=%d\n",
 								p + 1, cabinets[p]->machine.aspect(), cabinets[p]->config.aspect);
 							if (cabinets[p]->replay_active) {
@@ -4802,6 +4802,14 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			frame_clock.update(paced_elapsed,
 				audio && !menu_plays_attract ? SDL_GetAudioStreamQueued(audio.get()) / frame_bytes : -1);
 		}
+		auto arcade_skip_allowed = [&](const local_cabinet &c) {
+#ifdef __ANDROID__
+			return !c.machine.smooth() && !lan_booting;
+#else
+			return !c.machine.smooth() && !lan_booting &&
+				&c != cabinets[monitor_slot].get() && !c.replay_active;
+#endif
+		};
 		bool lan_waiting = false;
 		while (frame_clock.due() && (quit_after < 0 || frames < quit_after)) {
 			if (network_cabinet.paused()) {
@@ -4828,15 +4836,12 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				lan_waiting = true;
 				break;
 			}
-#ifdef __ANDROID__
 			std::array<bool, 5> arcade_draws{};
-#endif
 			for (int p = 0; p < cabinet_count; p++) {
 				auto &c = *cabinets[p];
 				c.machine.set_attract_menu_open(join_overlay.is_open() && menu_plays_attract);
 				c.machine.set_parts_mode(c.compose_enabled);
-#ifdef __ANDROID__
-				const bool arcade_skip = !c.machine.smooth() && !lan_booting;
+				const bool arcade_skip = arcade_skip_allowed(c);
 				if (arcade_skip && c.gpu_enabled && c.machine.gpu3d_target())
 					prepare_gpu_targets(c);
 				c.machine.set_arcade_parts_mode(arcade_skip && c.compose_enabled &&
@@ -4849,7 +4854,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					c.arcade_picture_pending = false;
 					c.next_arcade_frame = frames;
 				}
-#endif
 				read_cabinet_inputs(p);
 				c.game->before_frame();
 				if (menu_plays_attract) suppress_game_inputs(c.machine);
@@ -4881,13 +4885,11 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			display_trace.log("simulation begin", cabinets[0]->display->window);
 			run_frame();
 			display_trace.log("simulation returned", cabinets[0]->display->window);
-#ifdef __ANDROID__
 			for (int p = 0; p < cabinet_count; p++)
 				if (arcade_draws[p]) {
 					cabinets[p]->arcade_picture_pending = true;
 					cabinets[p]->next_arcade_frame = frames + 2;
 				}
-#endif
 			if (!finish_frame(lan_boot_frame, perf_enabled ? SDL_GetTicksNS() - frame_started : 0)) return 1;
 			if (network_cabinet.active() && !network_cabinet.update(lan, SDL_GetTicks(), cabinets[0]->machine)) {
 				if (!finish_lan(false)) return 1;
@@ -5174,13 +5176,11 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				}
 				display_trace.log("aspect change/redraw returned", c.display->window);
 			}
-#ifdef __ANDROID__
-			if (!replay_active && !c.machine.smooth() && !c.arcade_picture_pending &&
+			if (!replay_active && arcade_skip_allowed(c) && !c.arcade_picture_pending &&
 				!shape_changed && !hud_changed && (c.texture || c.composed)) {
 				updated[p] = join_overlay.is_open() || shot_due || screenshot_pending;
 				continue;
 			}
-#endif
 			bool composed = false;
 			bool whole_picture = true;
 			if (replay_active) {
@@ -5265,8 +5265,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				}
 			} else if (!replay_active && c.machine.smooth())
 				c.machine.render_smooth(double(c.machine.frame_number() - 1) + frame_clock.fraction());
-#ifdef __ANDROID__
-			else if (!replay_active && !shape_changed && c.arcade_picture_pending) {
+			else if (!replay_active && arcade_skip_allowed(c) && !shape_changed && c.arcade_picture_pending) {
 				if (const auto *parts = c.machine.arcade_parts()) {
 					const int aa = c.machine.render_scale() / std::max(1, c.config.scale);
 					composed = c.compose_enabled &&
@@ -5284,7 +5283,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				}
 			}
 			c.arcade_picture_pending = false;
-#endif
 			if (c.gpu_enabled && (c.machine.m_g3.failed > c.gpu_failed ||
 				(c.replay_machine && c.replay_machine->m_g3.failed > c.replay_gpu_failed))) {
 				if (c.replay_machine) c.replay_gpu_failed = c.replay_machine->m_g3.failed;
@@ -5389,6 +5387,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			const bool full_overlay_pass = menu_pass || fps_pass || toast_pass;
 			const bool replay_hud_pass = replay_view >= 0 && !join_overlay.is_open() &&
 				join_overlay.replay_inputs_enabled();
+			const SDL_FRect fps_viewport = replay_view >= 0 ? replay_viewport :
+				cabinet_picture_rect(viewports[0], picture_aspects[0]);
 			display_trace.log("clear returned; picture/filter draw begin", window);
 			const auto draw_picture = [&](int view, bool with_replay) {
 				auto &cabinet = *cabinets[view];
@@ -5463,7 +5463,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 						}
 					}
 					join_overlay.render(replay_view >= 0 ? &replay_viewport : nullptr,
-						menu_pass ? game_menu::render_layer::all : game_menu::render_layer::effects);
+						menu_pass ? game_menu::render_layer::all : game_menu::render_layer::effects, &fps_viewport);
 					if (composite_menu) {
 						int width = 0, height = 0;
 						if (!SDL_GetRenderOutputSize(renderer, &width, &height)) {
@@ -5481,10 +5481,12 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 						if (cabinets[view] && cabinets[view]->display == cabinets[p]->display &&
 							!draw_filter(renderer, view, viewports[view], picture_aspects[view])) return 1;
 					if (fps_pass || toast_pass)
-						join_overlay.render(replay_view >= 0 ? &replay_viewport : nullptr, game_menu::render_layer::other);
+						join_overlay.render(replay_view >= 0 ? &replay_viewport : nullptr,
+							game_menu::render_layer::other, &fps_viewport);
 				} else {
 					join_overlay.render(replay_view >= 0 ? &replay_viewport : nullptr,
-						replay_hud_pass && !lan_booting ? game_menu::render_layer::other : game_menu::render_layer::all);
+						replay_hud_pass && !lan_booting ? game_menu::render_layer::other : game_menu::render_layer::all,
+						&fps_viewport);
 				}
 				display_trace.log("menu render returned", window);
 			}
@@ -5500,11 +5502,9 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				if (!paused && !controller_restart_pending && !join_overlay.is_open() && !shape_restart &&
 					!cabinets[0]->service.left_test_menu) {
 					machine.set_parts_mode(cabinets[0]->compose_enabled);
-#ifdef __ANDROID__
 					machine.set_arcade_parts_mode(false);
 					machine.set_arcade_skip_mode(false);
 					machine.set_arcade_draw_next(true);
-#endif
 					start_ahead(false);
 				}
 			}

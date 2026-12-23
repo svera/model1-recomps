@@ -32,6 +32,7 @@ void model1::capture_arcade_frame()
 
 void model1::draw_arcade_frame()
 {
+	++m_work.arcade_draws;
 	m_last_parts = nullptr;
 	m_frame_parts = m_unshown = false;
 	if (!m_arcade_parts_mode || !m_parts_mode || !gpu3d_on() || !m_g3_target ||
