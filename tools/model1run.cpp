@@ -1,9 +1,11 @@
 // Shared Model 1 runner: boots a title on the interpreter and writes frames as PNGs.
 //   model1run [--game vf|vr] [--scenario NAME] <regions dir> <frames> [every N] [outdir]
+// M1_CHAR_RAM_DUMP and M1_PALETTE_RAM_DUMP write RAM after the run; M1_VR_LANGUAGE selects VR's language.
 #include "../src/host/regions.h"
 #include "../src/host/png.h"
 #include "../src/host/backgrounds.h"
 #include "../src/games/script.h"
+#include "../src/games/vr/gameplay.h"
 #include "tool_args.h"
 #include "tool_game.h"
 #include <tuple>
@@ -50,6 +52,35 @@ static void dump_ring(int)
 		fprintf(stderr, "\n");
 	}
 	_exit(1);
+}
+
+template<typename ReadWord>
+static bool dump_words(const char *path, uint32_t word_count, ReadWord read_word)
+{
+	FILE *out = fopen(path, "wb");
+	if (!out) {
+		perror(path);
+		return false;
+	}
+	uint8_t bytes[8192];
+	for (uint32_t first = 0; first < word_count; first += sizeof(bytes) / 2) {
+		const uint32_t count = std::min<uint32_t>(sizeof(bytes) / 2, word_count - first);
+		for (uint32_t i = 0; i < count; i++) {
+			const uint16_t word = read_word(first + i);
+			bytes[i * 2] = uint8_t(word >> 8);
+			bytes[i * 2 + 1] = uint8_t(word);
+		}
+		if (fwrite(bytes, 2, count, out) != count) {
+			perror(path);
+			fclose(out);
+			return false;
+		}
+	}
+	if (fclose(out) != 0) {
+		perror(path);
+		return false;
+	}
+	return true;
 }
 
 int main(int argc, char **argv)
@@ -150,6 +181,24 @@ int main(int argc, char **argv)
 		game_part->pc_mode();
 	}
 	m.reset();
+	if (getenv("M1_VR_LANGUAGE")) {
+		int language;
+		if (title.name != "vr") {
+			fprintf(stderr, "M1_VR_LANGUAGE is only valid for VR\n");
+			return 1;
+		}
+		if (!read_int_env("M1_VR_LANGUAGE", 0, 0, 1, language)) return 1;
+		for (int i = 0; i < 900 && !m.past_boot(); i++) m.run_frame();
+		if (!m.past_boot()) {
+			fprintf(stderr, "M1_VR_LANGUAGE: VR did not finish booting\n");
+			return 1;
+		}
+		if (!game::vr::set_language(m, language) && game::vr::language_value(m) != language) {
+			fprintf(stderr, "M1_VR_LANGUAGE: could not set language\n");
+			return 1;
+		}
+		m.reset();
+	}
 	g_m = &m;
 	if (getenv("M1_REC")) {
 		rec::attach(m.cpu(), title.name);
@@ -232,6 +281,12 @@ int main(int argc, char **argv)
 				printf("frame %d pc=%06x\n", f, m.cpu().pc());
 			}
 		}
+	}
+	if (const char *path = getenv("M1_CHAR_RAM_DUMP")) {
+		if (!dump_words(path, 0x40000, [&](uint32_t i) { return m.char_word(i); })) return 1;
+	}
+	if (const char *path = getenv("M1_PALETTE_RAM_DUMP")) {
+		if (!dump_words(path, 0x1000, [&](uint32_t i) { return m.palette_word(i); })) return 1;
 	}
 	if (raw) fclose(raw);
 	if (profile_frames) {

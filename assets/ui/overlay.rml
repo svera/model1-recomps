@@ -2,7 +2,7 @@
 <head>
 	<title>Overlay</title>
 	<style>
-		/* drawn over the game: the frames per second, small, at the top right (Display > Show FPS) */
+		/* drawn over the game: the frames per second, left of the lap times (Display > Show FPS) */
 		body { width: 100%; height: 100%; font-family: "Barlow Condensed"; pointer-events: none; }
 		#game-overlay {
 			position: absolute;
@@ -14,17 +14,15 @@
 		}
 		#fps {
 			position: absolute;
-			right: 18dp;
-			top: 12dp;
+			right: 20%;
+			top: 3.125%;
 			font-size: 22dp;
 			font-weight: 600;
 			color: #ffd23f;
 			font-effect: outline(2dp #0b1430);
 		}
-		/* Android: below the status bar (the battery), and larger on a phone's screen */
+		/* Android: larger on a phone's screen */
 		body.android #fps {
-			right: 28dp;
-			top: 52dp;
 			font-size: 34dp;
 			font-effect: outline(3dp #0b1430);
 		}
@@ -32,10 +30,10 @@
 		#toast, #notice.notification {
 			position: absolute;
 			right: 24dp;
-			bottom: 40dp;
+			bottom: 4.166667%;
 			max-width: 560dp;
 		}
-		#toast span, #notice.notification span {
+		#toast > span, #notice.notification > span {
 			display: block;
 			padding: 8dp 20dp;
 			font-size: 22dp;
@@ -51,10 +49,10 @@
 			position: absolute;
 			left: 5%;
 			width: 90%;
-			bottom: 12dp;
+			bottom: 4.166667%;
 			text-align: center;
 		}
-		#notice span {
+		#notice > span {
 			display: block;
 			padding: 6dp 18dp;
 			font-size: 22dp;
@@ -69,14 +67,14 @@
 			width: auto;
 			text-align: left;
 		}
-		#notice.notification span, #toast.left span {
+		#notice.notification > span, #toast.left > span {
 			text-align: left;
 		}
 		#notice.progress {
 			left: 24dp;
 			right: 24dp;
 			width: auto;
-			bottom: 2dp;
+			bottom: 4.166667%;
 			height: 26dp;
 			font-size: 24dp;
 			font-weight: 600;
@@ -89,6 +87,7 @@
 			top: 11dp;
 			height: 4dp;
 			background-color: #0b1430cc;
+			border: 1dp #000000;
 		}
 		#replay-fill {
 			position: absolute;
@@ -218,6 +217,39 @@
 		.rom-inputs #replay-wheel {
 			border-width: 0dp;
 		}
+		.rom-replay #replay-fill, .rom-replay #replay-marker, .rom-replay .replay-pedal-fill {
+			decorator: none;
+			background-color: #ffef42;
+		}
+		.rom-replay #fps, .rom-replay #replay-inputs, .rom-replay #notice.progress { color: #ffef42; }
+		.rom-replay #toast > span {
+			color: #0b1430;
+			decorator: none;
+			background-color: #ffef42;
+			font-style: normal;
+		}
+		.rom-replay #toast .rom-option-glyph { image-color: #0b1430; }
+		.rom-replay #replay-wheel, .rom-replay .replay-pedal-track { border-color: #ffef42; }
+		.rom-replay #replay-wheel-top, .rom-replay #replay-wheel-left,
+		.rom-replay #replay-wheel-right, .rom-replay #replay-wheel-hub { background-color: #ffef42; }
+		.rom-replay .rom-option-word { display: inline-block; max-width: 100%; vertical-align: middle; }
+		.rom-replay .rom-option-glyph {
+			display: inline-block;
+			width: var(--replay-option-width, 12dp);
+			height: var(--replay-option-height, 24dp);
+			margin-right: var(--replay-option-gap, 2dp);
+			vertical-align: middle;
+		}
+		.rom-replay #notice.progress .rom-option-word { position: relative; top: -5dp; }
+		.rom-replay #replay-marker .rom-option-glyph { image-color: #404040; }
+		.rom-replay .rom-hint-glyph {
+			display: inline-block;
+			width: var(--replay-small-width, 9dp);
+			height: var(--replay-small-height, 9dp);
+			vertical-align: middle;
+			image-color: #ffef42;
+		}
+		.rom-replay .replay-pedal-label { white-space: nowrap; }
 	</style>
 </head>
 <body>
@@ -231,11 +263,11 @@
 				<div id="replay-wheel-hub"></div>
 			</div>
 			<div class="replay-pedal" id="replay-accelerator">
-				<div class="replay-pedal-label">ACCEL</div>
+				<div class="replay-pedal-label">ACC</div>
 				<div class="replay-pedal-track"><div class="replay-pedal-fill" id="replay-accelerator-fill"></div></div>
 			</div>
 			<div class="replay-pedal" id="replay-brake">
-				<div class="replay-pedal-label">BRAKE</div>
+				<div class="replay-pedal-label">BRK</div>
 				<div class="replay-pedal-track"><div class="replay-pedal-fill" id="replay-brake-fill"></div></div>
 			</div>
 		</div>

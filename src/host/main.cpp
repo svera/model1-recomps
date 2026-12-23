@@ -8,6 +8,7 @@
 #include "png.h"
 #include "menu.h"
 #include "crt_colours.h"
+#include "screen_composite.h"
 #include "backgrounds.h"
 #include "scene_sync.h"
 #include "gpu_compose.h"
@@ -127,17 +128,27 @@ static constexpr const char *ASPECT_NAMES[] = { "auto", "4:3", "16:10", "16:9", 
 static constexpr int N_ASPECTS = sizeof(ASPECTS) / sizeof(ASPECTS[0]);
 static_assert(sizeof(ASPECT_NAMES) / sizeof(ASPECT_NAMES[0]) == N_ASPECTS);
 
-static SDL_Point initial_window_size(int width, int height, float aspect)
+static SDL_Point initial_window_size(int scale, float aspect, float default_aspect, bool high_density)
 {
+	const SDL_DisplayID display = SDL_GetPrimaryDisplay();
 	SDL_Rect usable{};
-	if (!SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable)) {
+	if (!SDL_GetDisplayUsableBounds(display, &usable)) {
 		fprintf(stderr, "display: couldn't get usable bounds for startup sizing: %s\n", SDL_GetError());
 		usable = {};
 	} else if (usable.w <= 0 || usable.h <= 0) {
 		fprintf(stderr, "display: invalid usable bounds for startup sizing: %dx%d\n", usable.w, usable.h);
 		usable = {};
 	}
-	return startup_window_size(width, height, aspect, {usable.w, usable.h});
+	float density = 1.0f;
+	if (high_density) {
+		const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(display);
+		if (!mode)
+			fprintf(stderr, "display: couldn't get pixel density for startup sizing: %s\n", SDL_GetError());
+		else if (!std::isfinite(mode->pixel_density) || mode->pixel_density <= 0)
+			fprintf(stderr, "display: invalid pixel density for startup sizing: %g\n", double(mode->pixel_density));
+		else density = mode->pixel_density;
+	}
+	return startup_window_size(scale, aspect > 0 ? aspect : default_aspect, {usable.w, usable.h}, density);
 }
 
 static void log_display_state(const char *stage, SDL_Window *window, SDL_Renderer *renderer)
@@ -285,26 +296,26 @@ static menu_page make_display_menu(display_menu_actions actions)
 
 	menu_page quality{"Quality", "", {}};
 	quality.items.push_back({"Render scale",
-		"How sharp the 3D is. 1x is the original arcade resolution; higher is sharper but needs a faster computer. (F5)",
+		"1x is arcade resolution. Higher makes 3D sharper but costs more. (F5)",
 		[shared] { return shared->render_scale(); },
 		[shared](int d) { shared->change_render_scale(d); }});
 	quality.items.push_back({"Antialiasing",
-		"Smooths jagged edges on the 3D. Low smooths the edges for little cost; 2x and 3x draw the 3D larger and look cleanest, but take a lot more power (lower the render scale if the game slows down).",
+		"Smooths 3D edges. Low costs little; 2x and 3x are cleaner but need more power. Lower render scale if needed.",
 		[shared] { return shared->antialiasing(); },
 		[shared](int d) { shared->change_antialiasing(d); }});
 	quality.items.push_back({"3D renderer",
-		"Which draws the 3D: the CPU, or the graphics card (GPU). Auto uses the GPU whenever it works here (the CPU if it can't).",
+		"Draw 3D with the CPU or GPU. Auto uses the GPU when supported, otherwise the CPU.",
 		[shared] { return shared->renderer(); },
 		[shared](int d) { shared->change_renderer(d); }});
 	if (shared->has_graphics_driver)
 		quality.items.push_back({"Graphics driver",
-			"Choose which graphics driver the GPU uses. Takes effect the next time the game starts.",
+			"Choose the GPU driver. Takes effect on the next launch.",
 			[shared] { return shared->graphics_driver(); },
 			[shared](int d) { shared->change_graphics_driver(d); }});
 	for (auto &item : shared->quality_items) quality.items.push_back(std::move(item));
 	if (shared->has_background_filter)
 		quality.items.push_back({"Background filter",
-			"Smooth softens the stage backgrounds so they don't look blocky when enlarged. Off keeps their original pixels. Only matters above 1x.",
+			"Smooth softens enlarged backgrounds; Off keeps their pixels. Only affects scales above 1x.",
 			[shared] { return shared->background_filter(); },
 			[shared](int d) { shared->change_background_filter(d); }});
 	quality.items.push_back(shared->back_item());
@@ -1182,6 +1193,7 @@ struct local_display
 	~local_display()
 	{
 		crt_paint.release();
+		screen_picture.release();
 		for (auto *texture : glass) if (texture) SDL_DestroyTexture(texture);
 		if (renderer) SDL_DestroyRenderer(renderer);
 		if (window) SDL_DestroyWindow(window);
@@ -1190,6 +1202,7 @@ struct local_display
 	SDL_Renderer *renderer = nullptr;
 	window_fullscreen fullscreen;
 	crt::Colours crt_paint;
+	screen_composite screen_picture;
 	bool icon_set = false;
 	bool renderer_vulkan = false;
 	// A cabinet set up its compositor on this renderer. Then the textures and GPU handles of that cabinet (and the
@@ -1257,7 +1270,7 @@ struct local_cabinet
 };
 
 int run_two_cabinets(model1::regions regions, const std::string &data_dir, const std::string &assets,
-					 int arg_scale, int arg_aspect, bool interp, cabinet_layout layout, int fullscreen)
+					 int arg_scale, int arg_aspect, bool interp, cabinet_layout layout, int fullscreen, bool bitmap_fonts)
 {
 	constexpr int monitor_slot = 4;
 	std::array<std::unique_ptr<local_cabinet>, 5> cabinets;
@@ -1611,9 +1624,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		const bool split = layout != cabinet_layout::windows;
 		const std::string title = split ? host_window_title() :
 			std::string(host_window_title()) + " - Cabinet " + std::to_string(p + 1) + " (P/Esc pause both, F3 reset both)";
-		const int width = layout == cabinet_layout::side_by_side ? 1280 : split ? 800 : 640;
-		const int height = split ? (layout == cabinet_layout::side_by_side ? 480 : 600) : 480;
-		const auto size = initial_window_size(width, height, ASPECTS[c.config.aspect]);
+		const float default_aspect = layout == cabinet_layout::side_by_side ? 8.0f / 3.0f : 4.0f / 3.0f;
+		const auto size = initial_window_size(c.config.scale, ASPECTS[c.config.aspect], default_aspect, split);
 		const bool start_fullscreen = fullscreen > 0 || (fullscreen < 0 && c.config.fullscreen);
 		c.display->window = SDL_CreateWindow(title.c_str(), size.x, size.y, SDL_WINDOW_RESIZABLE |
 			(split ? SDL_WINDOW_HIGH_PIXEL_DENSITY : 0) | (hidden ? SDL_WINDOW_HIDDEN : 0) |
@@ -1873,7 +1885,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		else {
 			c.display = std::make_shared<local_display>();
 			const std::string title = std::string(host_window_title()) + " - Live Monitor";
-			const auto size = initial_window_size(640, 480, ASPECTS[c.config.aspect]);
+			const auto size = initial_window_size(c.config.scale, ASPECTS[c.config.aspect], 4.0f / 3.0f, true);
 			c.display->window = SDL_CreateWindow(title.c_str(), size.x, size.y,
 				SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (hidden ? SDL_WINDOW_HIDDEN : 0));
 			if (!c.display->window) { fprintf(stderr, "Live Monitor: window: %s\n", SDL_GetError()); return false; }
@@ -2075,7 +2087,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	game_menu join_overlay;
 	if (on_demand) {
 		if (!join_overlay.init(cabinets[0]->display->window, cabinets[0]->display->renderer, assets,
-			cabinets[0]->game->replay_wheel_image())) {
+			cabinets[0]->game->replay_wheel_image(),
+			bitmap_fonts ? cabinets[0]->game->menu_titles() : menu_title_images{})) {
 			fprintf(stderr, "two cabinets: could not initialize join overlay from %s\n", assets.c_str());
 			return 1;
 		}
@@ -2978,11 +2991,11 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				!network_cabinet.active() && !cabinets[0]->machine.free_cam() &&
 				race_replay_available(*cabinets[0]->game);
 			if (prepare_pause_replay && !cabinets[0]->replay_active) return;
-			menu_plays_attract = !paused && !network_cabinet.active();
+			menu_plays_attract = !paused && (!network_cabinet.active() || host_game().name == "vr");
 			for (int p = 0; p < cabinet_count; ++p)
 				menu_plays_attract &= !cabinets[p]->replay_active && cabinets[p]->game->in_attract_mode();
 			join_overlay.open(main_page(), !menu_plays_attract);
-			if (network_cabinet.active() && network_cabinet.host()) {
+			if (network_cabinet.active() && network_cabinet.host() && !menu_plays_attract) {
 				network_cabinet.pause(true, SDL_GetTicks());
 				paused = true;
 			}
@@ -3271,16 +3284,37 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			fprintf(stderr, "two cabinets: current picture: %s\n", SDL_GetError());
 			return false;
 		}
+		const bool menu_pass = join_overlay.is_open();
+		const bool fps_pass = join_overlay.fps_visible();
+		const bool effects_pass = fps_pass || join_overlay.toast_visible();
+		const bool composite_overlay = (menu_pass || effects_pass) &&
+			(first.config.crt_colours || first.config.brightness != 100 || first.config.gamma != 100);
+		if (composite_overlay && !first.display->screen_picture.begin(renderer)) {
+			fprintf(stderr, "two cabinets: begin linked overlay composition: %s\n", SDL_GetError());
+			return false;
+		}
 		if (first.texture) {
 			const SDL_FRect dst = cabinet_picture_rect({0, 0, width, height}, first.machine.aspect());
-			if (!first.display->crt_paint.draw(renderer, first.texture, &dst, first.config.crt_colours,
-				first.config.brightness, first.config.gamma)) {
+			if (!(composite_overlay ? SDL_RenderTexture(renderer, first.texture, nullptr, &dst) :
+				first.display->crt_paint.draw(renderer, first.texture, &dst, first.config.crt_colours,
+					first.config.brightness, first.config.gamma))) {
 				fprintf(stderr, "two cabinets: current picture: %s\n", SDL_GetError());
 				return false;
 			}
 		}
 		join_overlay.set_picture_aspect(ASPECTS[first.config.aspect]);
-		join_overlay.render();
+		join_overlay.render(nullptr, effects_pass ? game_menu::render_layer::effects : game_menu::render_layer::all);
+		if (composite_overlay) {
+			const SDL_FRect output{0, 0, float(width), float(height)};
+			if (!first.display->screen_picture.finish(renderer, output, first.display->crt_paint,
+				first.config.crt_colours, first.config.brightness, first.config.gamma)) {
+				fprintf(stderr, "two cabinets: finish linked overlay composition: %s\n", SDL_GetError());
+				return false;
+			}
+		}
+		if ((menu_pass || effects_pass) &&
+			!draw_filter(renderer, 0, {0, 0, width, height}, first.machine.aspect())) return false;
+		if (effects_pass) join_overlay.render(nullptr, game_menu::render_layer::other);
 		if (!SDL_RenderPresent(renderer)) {
 			fprintf(stderr, "two cabinets: current picture present: %s\n", SDL_GetError());
 			return false;
@@ -4445,6 +4479,12 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					}
 				if ((!replay_active && event.key.scancode == SDL_SCANCODE_P) ||
 					replay_key == replay_control_action::end) {
+					if (host_game().name == "vr" && !replay_active && !paused) {
+						bool attract = true;
+						for (int p = 0; p < cabinet_count; ++p)
+							attract &= cabinets[p]->game->in_attract_mode();
+						if (attract) continue;
+					}
 					if (network_cabinet.active() && !replay_active) {
 						if (network_cabinet.host()) network_cabinet.pause(!network_cabinet.paused() ||
 							network_cabinet.countdown() != 0, SDL_GetTicks());
@@ -4513,8 +4553,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				}
 			} else if (event.type == SDL_EVENT_RENDER_DEVICE_RESET) {
 				for (int p = 0; p < instance_count(); p++)
-					if (cabinets[p] && cabinets[p]->display)
+					if (cabinets[p] && cabinets[p]->display) {
 						cabinets[p]->display->crt_paint.lost();
+						cabinets[p]->display->screen_picture.release();
+					}
 				for (int p = 0; p < instance_count(); p++) {
 					if (!cabinets[p]) continue;
 					auto &c = cabinets[p];
@@ -4539,8 +4581,9 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		const bool replay_menu_held = join_overlay.is_open() || menu_was_open;
 		if (join_overlay.is_open() != menu_was_open) {
 			menu_was_open = join_overlay.is_open();
+			const bool attract_menu = menu_plays_attract;
 			if (!menu_was_open) menu_plays_attract = false;
-			if (network_cabinet.active() && network_cabinet.host())
+			if (network_cabinet.active() && network_cabinet.host() && !attract_menu)
 				network_cabinet.pause(menu_was_open, SDL_GetTicks());
 			paused = ((menu_was_open && !menu_plays_attract) || replay_pauses_live) && !network_cabinet.active();
 			if (audio) {
@@ -4639,7 +4682,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		if (lan_open_requested) {
 			lan_open_requested = false;
 			ensure_lan_name();
-			menu_plays_attract = lan_open_plays_attract && !paused && !network_cabinet.active() &&
+			menu_plays_attract = lan_open_plays_attract && !paused &&
+				(!network_cabinet.active() || host_game().name == "vr") &&
 				!cabinets[0]->replay_active;
 			join_overlay.open(main_page(), !menu_plays_attract);
 			join_overlay.push(lan_page());
@@ -5296,49 +5340,14 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				fprintf(stderr, "two cabinets: clear: %s\n", SDL_GetError());
 				return 1;
 			}
-			display_trace.log("clear returned; picture/filter draw begin", window);
-			for (int view = 0; view < instance_count(); view++) {
-				if (!cabinets[view]) continue;
-				if (cabinets[view]->display != cabinets[p]->display) continue;
-				if (lan_booting) continue;
-				auto &cabinet = *cabinets[view];
-				SDL_Texture *picture = cabinet.composed
-					? (cabinet.machine.render_scale() == cabinet.config.scale ? cabinet.compose.target() : cabinet.compose.resolved())
-					: cabinet.texture;
-				const SDL_FRect dst = cabinet_picture_rect(viewports[view], picture_aspects[view]);
-				if (!cabinet.display->crt_paint.draw(renderer, picture, &dst,
-					cabinet.config.crt_colours, cabinet.config.brightness, cabinet.config.gamma)) {
-					fprintf(stderr, "two cabinets: draw cabinet %d: %s\n", view + 1, SDL_GetError());
-					return 1;
-				}
-				if (!draw_filter(renderer, view, viewports[view], picture_aspects[view])) return 1;
-			}
-			display_trace.log("picture/filter draw returned", window);
-			if (screenshot_pending && p == 0) {
-				const std::string folder = data_dir + "/Screenshots";
-				std::error_code ec;
-				std::filesystem::create_directories(folder, ec);
-				if (ec) { fprintf(stderr, "two cabinets: screenshot folder: %s\n", ec.message().c_str()); return 1; }
-				std::string path;
-				bool exists = false;
-				do {
-					char name[64];
-					snprintf(name, sizeof name, "/%s_%04d.png", host_game().name.data(), ++screenshot_number);
-					path = folder + name;
-					exists = std::filesystem::exists(path, ec);
-					if (ec) { fprintf(stderr, "two cabinets: screenshot path: %s\n", ec.message().c_str()); return 1; }
-				} while (exists);
-				if (!save_picture(renderer, path)) return 1;
-				screenshot_pending = false;
-			}
+			int replay_view = -1;
+			SDL_FRect replay_viewport{};
 			if (on_demand && p == 0) {
 				std::string notice;
-				bool replay_notice_active = false;
 				bool progress_ready = true;
-				SDL_FRect replay_viewport{};
 				for (int player = 0; player < cabinet_count; player++)
 					if (cabinets[player]->replay_active) {
-						replay_notice_active = true;
+						replay_view = player;
 						const auto &c = *cabinets[player];
 						replay_viewport = cabinet_picture_rect(viewports[player], picture_aspects[player]);
 						progress_ready = join_overlay.set_replay_progress(
@@ -5358,23 +5367,125 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 						} else progress_ready = false;
 						break;
 					}
-				if (!replay_notice_active) join_overlay.clear_replay_inputs();
-				const bool paused_notice_active = !replay_notice_active && paused && host_game().name == "vr" &&
+				if (replay_view < 0) join_overlay.clear_replay_inputs();
+				const bool paused_notice_active = replay_view < 0 && paused && host_game().name == "vr" &&
 					cabinet_count == 1 && !network_cabinet.active();
 				if (paused_notice_active) notice = "Paused";
 				for (int view = 0; view < instance_count(); view++)
-					if (!replay_notice_active && cabinets[view] && !cabinets[view]->gpu_notice.empty())
+					if (replay_view < 0 && cabinets[view] && !cabinets[view]->gpu_notice.empty())
 						notice += (notice.empty() ? "" : "\n") +
 							(view == monitor_slot ? std::string("Live Monitor: ") : cabinet_count == 1 ? "" : player_name(view) + ": ") +
 							cabinets[view]->gpu_notice;
-				if (!progress_ready || (!replay_notice_active && !join_overlay.set_notice(notice, false, paused_notice_active
+				if (!progress_ready || (replay_view < 0 && !join_overlay.set_notice(notice, false, paused_notice_active
 					? game_menu::notice_style::notification : game_menu::notice_style::banner))) {
 					fprintf(stderr, "two cabinets: session status notice unavailable\n");
 					return 1;
 				}
-				display_trace.log("menu render begin", window);
 				join_overlay.set_picture_aspect(ASPECTS[cabinets[0]->config.aspect]);
-				join_overlay.render(replay_notice_active ? &replay_viewport : nullptr);
+			}
+			const bool menu_pass = on_demand && p == 0 && join_overlay.is_open();
+			const bool fps_pass = on_demand && p == 0 && join_overlay.fps_visible();
+			const bool toast_pass = on_demand && p == 0 && join_overlay.toast_visible();
+			const bool full_overlay_pass = menu_pass || fps_pass || toast_pass;
+			const bool replay_hud_pass = replay_view >= 0 && !join_overlay.is_open() &&
+				join_overlay.replay_inputs_enabled();
+			display_trace.log("clear returned; picture/filter draw begin", window);
+			const auto draw_picture = [&](int view, bool with_replay) {
+				auto &cabinet = *cabinets[view];
+				SDL_Texture *picture = cabinet.composed
+					? (cabinet.machine.render_scale() == cabinet.config.scale ? cabinet.compose.target() : cabinet.compose.resolved())
+					: cabinet.texture;
+				const SDL_FRect dst = cabinet_picture_rect(viewports[view], picture_aspects[view]);
+				const bool composite_replay = with_replay &&
+					(cabinet.config.crt_colours || cabinet.config.brightness != 100 || cabinet.config.gamma != 100);
+				if (composite_replay && !cabinet.display->screen_picture.begin(renderer)) {
+					fprintf(stderr, "two cabinets: begin replay composition: %s\n", SDL_GetError());
+					return false;
+				}
+				if (!(composite_replay ? SDL_RenderTexture(renderer, picture, nullptr, &dst) :
+					cabinet.display->crt_paint.draw(renderer, picture, &dst,
+						cabinet.config.crt_colours, cabinet.config.brightness, cabinet.config.gamma))) {
+					fprintf(stderr, "two cabinets: draw cabinet %d: %s\n", view + 1, SDL_GetError());
+					return false;
+				}
+				if (with_replay) join_overlay.render(&replay_viewport, game_menu::render_layer::effects);
+				if (composite_replay && !cabinet.display->screen_picture.finish(renderer, dst, cabinet.display->crt_paint,
+					cabinet.config.crt_colours, cabinet.config.brightness, cabinet.config.gamma)) {
+					fprintf(stderr, "two cabinets: finish replay composition: %s\n", SDL_GetError());
+					return false;
+				}
+				return draw_filter(renderer, view, viewports[view], picture_aspects[view]);
+			};
+			const bool screenshot_before_replay = replay_hud_pass && screenshot_pending && p == 0;
+			if (!full_overlay_pass || screenshot_pending)
+				for (int view = 0; view < instance_count(); view++) {
+					if (!cabinets[view] || cabinets[view]->display != cabinets[p]->display || lan_booting) continue;
+					if (!draw_picture(view, replay_hud_pass && view == replay_view && !screenshot_before_replay)) return 1;
+				}
+			display_trace.log("picture/filter draw returned", window);
+			if (screenshot_pending && p == 0) {
+				const std::string folder = data_dir + "/Screenshots";
+				std::error_code ec;
+				std::filesystem::create_directories(folder, ec);
+				if (ec) { fprintf(stderr, "two cabinets: screenshot folder: %s\n", ec.message().c_str()); return 1; }
+				std::string path;
+				bool exists = false;
+				do {
+					char name[64];
+					snprintf(name, sizeof name, "/%s_%04d.png", host_game().name.data(), ++screenshot_number);
+					path = folder + name;
+					exists = std::filesystem::exists(path, ec);
+					if (ec) { fprintf(stderr, "two cabinets: screenshot path: %s\n", ec.message().c_str()); return 1; }
+				} while (exists);
+				if (!save_picture(renderer, path)) return 1;
+				screenshot_pending = false;
+			}
+			if (screenshot_before_replay && !full_overlay_pass && !lan_booting && !draw_picture(replay_view, true)) return 1;
+			if (on_demand && p == 0) {
+				display_trace.log("menu render begin", window);
+				if (full_overlay_pass) {
+					const auto &config = cabinets[0]->config;
+					const bool composite_menu = config.crt_colours || config.brightness != 100 || config.gamma != 100;
+					if (composite_menu && !cabinets[p]->display->screen_picture.begin(renderer)) {
+						fprintf(stderr, "two cabinets: begin overlay composition: %s\n", SDL_GetError());
+						return 1;
+					}
+					for (int view = 0; view < instance_count(); view++) {
+						if (!cabinets[view] || cabinets[view]->display != cabinets[p]->display || lan_booting) continue;
+						auto &cabinet = *cabinets[view];
+						SDL_Texture *picture = cabinet.composed
+							? (cabinet.machine.render_scale() == cabinet.config.scale ? cabinet.compose.target() : cabinet.compose.resolved())
+							: cabinet.texture;
+						const SDL_FRect dst = cabinet_picture_rect(viewports[view], picture_aspects[view]);
+						if (!SDL_RenderTexture(renderer, picture, nullptr, &dst)) {
+							fprintf(stderr, "two cabinets: draw menu background: %s\n", SDL_GetError());
+							return 1;
+						}
+					}
+					join_overlay.render(replay_view >= 0 ? &replay_viewport : nullptr,
+						menu_pass ? game_menu::render_layer::all : game_menu::render_layer::effects);
+					if (composite_menu) {
+						int width = 0, height = 0;
+						if (!SDL_GetRenderOutputSize(renderer, &width, &height)) {
+							fprintf(stderr, "two cabinets: menu output size: %s\n", SDL_GetError());
+							return 1;
+						}
+						const SDL_FRect output{0, 0, float(width), float(height)};
+						if (!cabinets[p]->display->screen_picture.finish(renderer, output, cabinets[p]->display->crt_paint,
+							config.crt_colours, config.brightness, config.gamma)) {
+							fprintf(stderr, "two cabinets: finish overlay composition: %s\n", SDL_GetError());
+							return 1;
+						}
+					}
+					for (int view = 0; view < instance_count(); view++)
+						if (cabinets[view] && cabinets[view]->display == cabinets[p]->display &&
+							!draw_filter(renderer, view, viewports[view], picture_aspects[view])) return 1;
+					if (fps_pass || toast_pass)
+						join_overlay.render(replay_view >= 0 ? &replay_viewport : nullptr, game_menu::render_layer::other);
+				} else {
+					join_overlay.render(replay_view >= 0 ? &replay_viewport : nullptr,
+						replay_hud_pass && !lan_booting ? game_menu::render_layer::other : game_menu::render_layer::all);
+				}
 				display_trace.log("menu render returned", window);
 			}
 			if (shot_due && p == 0) {
@@ -5612,6 +5723,7 @@ int main(int argc, char **argv)
 	}
 	// the command line wins over settings.ini, which is found in the data directory
 	int arg_scale = 0, arg_aspect = -1, arg_full = -1;
+	bool bitmap_fonts = true;
 #ifdef M1_NATIVE
 	bool interp = false;
 #else
@@ -5631,6 +5743,13 @@ int main(int argc, char **argv)
 	for (int i = 1; i < argc; i++) {
 		std::string a = argv[i];
 		if (a == "--scale" && i + 1 < argc) arg_scale = atoi(argv[++i]);
+		else if (a == "--ui-font") {
+			if (++i == argc || (strcmp(argv[i], "bitmap") && strcmp(argv[i], "ttf"))) {
+				fprintf(stderr, "--ui-font needs bitmap or ttf\n");
+				return 2;
+			}
+			bitmap_fonts = !strcmp(argv[i], "bitmap");
+		}
 		else if (a == "--split-screen" || a == "--local-multiplayer") split_screen = true;
 		else if (a == "--split-layout") {
 			if (++i == argc || (strcmp(argv[i], "side-by-side") && strcmp(argv[i], "top-bottom"))) {
@@ -5834,7 +5953,7 @@ int main(int argc, char **argv)
 	if (local_pair_mode) {
 #ifdef M1_NATIVE
 		return run_two_cabinets(std::move(game), dir, find_assets(), arg_scale, arg_aspect, interp,
-			(split_screen || automatic_local_multiplayer) ? layout : cabinet_layout::windows, arg_full);
+			(split_screen || automatic_local_multiplayer) ? layout : cabinet_layout::windows, arg_full, bitmap_fonts);
 #else
 		fprintf(stderr, "two-cabinet modes require the native host build\n");
 		return 2;
@@ -6073,12 +6192,12 @@ int main(int argc, char **argv)
 	if (!SDL_Init(SDL_INIT_VIDEO)) return fail("Couldn't start the video");
 	if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) fprintf(stderr, "no gamepads: %s\n", SDL_GetError());
 	if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) fprintf(stderr, "no sound: %s\n", SDL_GetError());
-	// Match the saved picture shape at roughly the old window's area, capped to the usable display.
+	// Match the render scale and picture shape, capped to the usable display.
 	int win_w = 1366, win_h = 768;
 	// testing: M1_WINDOW=WxH, the window's size in points (a hidden one as large as a player's screen)
 	const bool fixed_window = getenv("M1_WINDOW") && sscanf(getenv("M1_WINDOW"), "%dx%d", &win_w, &win_h) == 2;
 	if (!fixed_window) {
-		const auto size = initial_window_size(win_w, win_h, ASPECTS[aspect_i]);
+		const auto size = initial_window_size(cfg.scale, ASPECTS[aspect_i], 16.0f / 9.0f, true);
 		win_w = size.x;
 		win_h = size.y;
 	}
@@ -6668,6 +6787,7 @@ int main(int argc, char **argv)
 	int glass_w = 0, glass_h = 0, glass_kind = 0;
 	// CRT colours, brightness and gamma (crt_colours.h): the game's picture drawn through them as it goes to the window
 	crt::Colours crt_paint;
+	screen_composite screen_picture;
 	bool crt_on = false;   // (any of them set: the menu says when this renderer can't)
 	auto draw_filter = [&] {
 		SDL_FRect picture;
@@ -6832,7 +6952,8 @@ int main(int argc, char **argv)
 
 	// ---- the menu (Esc, or View on a pad) ----
 	game_menu menu;
-	if (!menu.init(win, ren, find_assets(), game_part.replay_wheel_image()))
+	if (!menu.init(win, ren, find_assets(), game_part.replay_wheel_image(),
+		bitmap_fonts ? game_part.menu_titles() : menu_title_images{}))
 		fprintf(stderr, "menu: couldn't load assets/ui (the game runs without it)\n");
 	menu.set_footer(host_display_app_name() + " " + M1_VERSION + (*M1_DATE ? std::string(" \u00b7 ") + M1_DATE : ""));
 	// a new scale or shape reallocates the picture: draw it again at once when the game is stopped
@@ -7383,7 +7504,8 @@ int main(int argc, char **argv)
 			prepare_pause_replay = pause_into_replay && game_ctx.race_replay_enabled && !link_player && !m.free_cam() &&
 				race_replay_available(game_part);
 			if (prepare_pause_replay && !race_replay_active) return;
-			menu_plays_attract = !paused && !race_replay_active && !link_player && game_part.in_attract_mode();
+			menu_plays_attract = !paused && !race_replay_active &&
+				(!link_player || host_game().name == "vr") && game_part.in_attract_mode();
 			menu.open(main_page(), !menu_plays_attract);
 		}
 	};
@@ -8236,6 +8358,7 @@ int main(int argc, char **argv)
 			if (e.type == SDL_EVENT_QUIT) running = false;
 			else if (e.type == SDL_EVENT_DID_ENTER_FOREGROUND) { fprintf(stderr, "clock: back in the foreground, restarted\n"); resume_clock(true); }
 			else if (e.type == SDL_EVENT_RENDER_TARGETS_RESET || e.type == SDL_EVENT_RENDER_DEVICE_RESET) {
+				screen_picture.release();
 				// Direct3D lost what render targets held (a device reset: every texture). The GPU's
 				// parts are made again whatever is on show (their old textures can't be used), and
 				// after a device reset the picture's texture and the screen filter's glass too; the
@@ -8353,6 +8476,8 @@ int main(int argc, char **argv)
 				}
 				else if (e.key.scancode == SDL_SCANCODE_P) {
 					gt.wait();
+					if (host_game().name == "vr" && !paused && !race_replay_active &&
+						game_part.in_attract_mode()) continue;
 					if (menu.ready() && game_ctx.race_replay_enabled && !link_player && game_part.in_active_race()) {
 						open_menu(false);
 					} else if (!paused && game_ctx.race_replay_enabled && !link_player && !m.free_cam() &&
@@ -9105,20 +9230,6 @@ int main(int argc, char **argv)
 			if (show_frame) still_dirty = false;
 		}
 		if (recorder.active()) show_frame = true;
-		display_trace.log("clear begin", win);
-		SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
-		SDL_RenderClear(ren);
-		display_trace.log("clear returned; picture/filter draw begin", win);
-		// A game can suppress a transition without hiding the host menu.
-		if (!(hide_early >= 0 ? hide_early != 0 : game_part.hide_frame()) &&
-			!crt_paint.draw(ren, show_target ? (aa_now() > 1 && gc.resolved() ? gc.resolved() : gc.target()) : tex,
-				nullptr, cfg.crt_colours, cfg.brightness, cfg.gamma)) {
-			fprintf(stderr, "CRT colours: picture draw failed: %s\n", SDL_GetError());
-			return 1;
-		}
-		crt_on = cfg.crt_colours || cfg.brightness != 100 || cfg.gamma != 100;
-		draw_filter();
-		display_trace.log("picture/filter draw returned; menu render begin", win);
 		bool status_ready = true;
 		if (!menu.ready()) menu.clear_replay_inputs();
 		else if (race_replay_active) {
@@ -9146,11 +9257,44 @@ int main(int argc, char **argv)
 		}
 		menu.set_picture_aspect(shape_now);
 		SDL_FRect replay_viewport{};
-		if (race_replay_active && !SDL_GetRenderLogicalPresentationRect(ren, &replay_viewport)) {
-			fprintf(stderr, "replay: could not get the game picture bounds: %s\n", SDL_GetError());
+		const bool menu_pass = menu.ready() && menu.is_open();
+		const bool fps_pass = menu.ready() && menu.fps_visible();
+		if ((race_replay_active || menu_pass || fps_pass) && !SDL_GetRenderLogicalPresentationRect(ren, &replay_viewport)) {
+			fprintf(stderr, "overlay: could not get the game picture bounds: %s\n", SDL_GetError());
 			return 1;
 		}
-		menu.render(race_replay_active ? &replay_viewport : nullptr);
+		const bool replay_hud_pass = race_replay_active && menu.ready() && !menu.is_open() && menu.replay_inputs_enabled();
+		const bool effects_pass = replay_hud_pass || fps_pass || (menu.ready() && menu.toast_visible());
+		crt_on = cfg.crt_colours || cfg.brightness != 100 || cfg.gamma != 100;
+		const bool composite_replay = (effects_pass || menu_pass) && crt_on;
+		display_trace.log("clear begin", win);
+		SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+		SDL_RenderClear(ren);
+		display_trace.log("clear returned; picture/filter draw begin", win);
+		if (composite_replay && !screen_picture.begin(ren)) {
+			fprintf(stderr, "replay: could not begin picture composition: %s\n", SDL_GetError());
+			return 1;
+		}
+		// A game can suppress a transition without hiding the host menu.
+		SDL_Texture *picture = show_target ? (aa_now() > 1 && gc.resolved() ? gc.resolved() : gc.target()) : tex;
+		if (!(hide_early >= 0 ? hide_early != 0 : game_part.hide_frame()) &&
+			!(composite_replay ? SDL_RenderTexture(ren, picture, nullptr, nullptr) :
+				crt_paint.draw(ren, picture, nullptr, cfg.crt_colours, cfg.brightness, cfg.gamma))) {
+			fprintf(stderr, "CRT colours: picture draw failed: %s\n", SDL_GetError());
+			return 1;
+		}
+		if (effects_pass) menu.render(race_replay_active ? &replay_viewport : nullptr, game_menu::render_layer::effects);
+		else if (menu_pass) menu.render(race_replay_active ? &replay_viewport : nullptr);
+		if (composite_replay && !screen_picture.finish(ren, replay_viewport, crt_paint,
+			cfg.crt_colours, cfg.brightness, cfg.gamma)) {
+			fprintf(stderr, "replay: could not finish picture composition: %s\n", SDL_GetError());
+			return 1;
+		}
+		draw_filter();
+		display_trace.log("picture/filter draw returned; menu render begin", win);
+		if (!menu_pass)
+			menu.render(race_replay_active ? &replay_viewport : nullptr,
+				effects_pass ? game_menu::render_layer::other : game_menu::render_layer::all);
 		display_trace.log("menu render returned", win);
 		for (uint64_t i = 0; i < record_frames_due && recorder.active(); i++) {
 			if (!recorder.write_frame(ren)) {
@@ -9375,6 +9519,7 @@ int main(int argc, char **argv)
 	m.set_gpu3d(nullptr);
 	g3.reset();                          // (its device goes before SDL does)
 	crt_paint.release();
+	screen_picture.release();
 	if (gpu_check) fprintf(stderr, "gpu check: %d pictures put together on the GPU checked, %d differ\n", gpu_checked, gpu_differ);
 	gc.release();                          // (its textures go before the renderer)
 	save_recording("quit");

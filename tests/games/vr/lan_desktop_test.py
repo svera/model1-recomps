@@ -12,15 +12,17 @@ count = int(sys.argv[3]) if len(sys.argv) > 3 else 2
 time_scale = float(sys.argv[4]) if len(sys.argv) > 4 else 2.0
 test_worker = os.environ.get("M1_MULTIPLAYER_GAME_THREAD") is not None
 quit_race = os.environ.get("M1_TEST_QUIT_RACE")
+attract_no_pause = os.environ.get("M1_TEST_ATTRACT_NO_PAUSE")
 assert 2 <= count <= 4
 assert time_scale > 0
 assert not quit_race or (count == 2 and quit_race in ("host", "guest"))
+assert not attract_no_pause or (count == 2 and not quit_race)
 
 
 def menu_events(first):
     events = [f"{first}:escape"]
-    events += [f"{first + 2 + i * 2}:down" for i in range(4)]
-    return events + [f"{first + 14}:return"]
+    events += [f"{first + 2 + i * 2}:down" for i in range(5)]
+    return events + [f"{first + 16}:return"]
 
 
 with tempfile.TemporaryDirectory(prefix="vr-lan-desktop-") as directory:
@@ -59,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix="vr-lan-desktop-") as directory:
             else:
                 events += ["65000:close"]
         if quit_race:
-            events = events[:6]
+            events = events[:7]
             events += (["2000:return", "6500:return"] if player == 0 else
                        ["2000:down", "2200:return", "4500:down", "4700:return"])
             events += ["10000:status", "20000:1", "21000:1", "55000:status"]
@@ -68,7 +70,19 @@ with tempfile.TemporaryDirectory(prefix="vr-lan-desktop-") as directory:
             else:
                 events += ["62000:status"]
             events += ["65000:close"]
-        if not quit_race:
+        if attract_no_pause:
+            events = ["1000:escape", "1080:down", "1160:down", "1240:down",
+                      "1320:down", "1400:down", "1560:return"]
+            events += (["2000:return", "6500:return"] if player == 0 else
+                       ["2000:down", "2200:return", "4500:down", "4700:return"])
+            events += (["10500:status", "10700:p", "11000:status", "11200:escape",
+                        "11300:down", "11400:down", "11500:down", "11600:down", "11700:down",
+                        "11900:return", "12500:status", "13000:status", "13200:escape",
+                        "13400:escape", "14000:status", "15000:close"]
+                       if player == 0 else
+                       ["10500:status", "11000:status", "12000:status", "13000:status",
+                        "14000:status", "15000:close"])
+        if not quit_race and not attract_no_pause:
             events += [f"{18500 if count > 2 else 10000}:status"]
         events = [f"{int(int(at) * time_scale) if int(at) >= 20000 else at}:{name}"
                   for at, name in (event.split(":", 1) for event in events)]
@@ -76,6 +90,7 @@ with tempfile.TemporaryDirectory(prefix="vr-lan-desktop-") as directory:
                    M1_EVENTS_MS=",".join(events), M1_CPU_2D="1",
                    SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software", SDL_AUDIODRIVER="dummy",
                    SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0x1209/0x0001")
+        env["M1_EVENTS_AT"] = "10:tab,600:up-tab"
         log = (root / f"{player}.log").open("w+")
         logs.append(log)
         processes.append(subprocess.Popen([str(binary), str(data)], env=env,
@@ -119,6 +134,17 @@ with tempfile.TemporaryDirectory(prefix="vr-lan-desktop-") as directory:
         assert output.index(f"LAN: preparing cabinet {player}") < output.index(boot_complete)
         assert output.index(boot_complete) < output.index(f"LAN: status cabinet={player}"), output
     assert sorted(identities) == list(range(1, count + 1)), identities
+    if attract_no_pause:
+        for player, output in enumerate(outputs):
+            states = re.findall(
+                r"LAN: status cabinet=\d+ running=(\d+) ticks=(\d+) phase=(\w+) .*menu=(\d+) "
+                r"frame=(\d+) ready=\d+ paused=(\d+)", output)
+            assert len(states) == 5, output
+            assert all(row[0] == "1" and row[2] in ("03", "07") and row[5] == "0" for row in states), output
+            assert [row[3] for row in states] == (["0", "0", "1", "1", "0"] if player == 0 else ["0"] * 5), output
+            assert all(int(states[i + 1][1]) > int(states[i][1]) for i in range(4)), output
+        print("LAN attract: host pause and menu leave both cabinets running")
+        sys.exit(0)
     if quit_race:
         leaving = outputs[0 if quit_race == "host" else 1]
         staying = outputs[1 if quit_race == "host" else 0]

@@ -10,17 +10,22 @@ import tempfile
 binary, regions = (Path(arg).resolve() for arg in sys.argv[1:3])
 
 
-def run_session(events, bootstrap="10:resize,20:1,30:tab,300:1,600:up-tab"):
+def run_session(events, bootstrap="10:resize,20:1,30:tab,300:1,600:up-tab", filtered=False, show_fps=True):
     with tempfile.TemporaryDirectory(prefix="vr-replay-") as directory:
         data = Path(directory)
         for region in regions.glob("*.bin"):
             (data / region.name).symlink_to(region)
         (data / "settings.ini").write_text(
-            "renderer_3d = 0\nlive_monitor = 0\nscale = 1\nfps = 60\n", encoding="utf-8")
+            "renderer_3d = 0\nlive_monitor = 0\nscale = 1\nfps = 60\n" +
+            (f"screen_filter = 2\ncrt_colours = 1\nshow_fps = {int(show_fps)}\n" if filtered else ""),
+            encoding="utf-8")
         env = {key: value for key, value in os.environ.items() if not key.startswith("M1_")}
         env.update(
             M1_HIDDEN="1", M1_NO_GPU_RENDERER="1", SDL_RENDER_DRIVER="software",
             SDL_AUDIO_DRIVER="dummy", M1_QUIT_AFTER="200000", M1_EVENTS_MS=events)
+        if filtered:
+            del env["M1_NO_GPU_RENDERER"]
+            env["SDL_RENDER_DRIVER"] = "gpu"
         if bootstrap:
             env["M1_EVENTS_AT"] = bootstrap
         try:
@@ -31,6 +36,8 @@ def run_session(events, bootstrap="10:resize,20:1,30:tab,300:1,600:up-tab"):
             raise AssertionError((error.stderr or b"").decode()) from error
         assert result.returncode == 0, result.stderr
         assert "replay failed" not in result.stderr.lower(), result.stderr
+        if filtered:
+            assert "CRT colours, brightness and gamma: not on this renderer" not in result.stderr, result.stderr
         samples = [tuple(map(int, row)) for row in re.findall(
             r"replay player=1 position=(\d+) speed=[\d.]+ paused=(\d) "
             r"elapsed_ms=\d+ length=(\d+)", result.stderr)]
@@ -87,6 +94,20 @@ def boundary_directions():
         r"two cabinets: audio paused=-?\d+ queued=-?\d+ speed=[\d.]+ replay=(\d+)", log)]
     assert audio == [0, 0, 1, 0, 0, 1], log
 
+
+if sys.argv[3:] == ["--filtered-composition"]:
+    for show_fps in (False, True):
+        samples, _, log = run_session(
+            "3500:p,3520:down,3540:return,6000:status,6100:left,6200:f4,6600:status,"
+            "6700:escape,6800:status,7000:escape,7400:status,7600:close",
+            filtered=True, show_fps=show_fps)
+        assert len(samples) == 4 and samples[0][2] > 0, log
+        menus = re.findall(r"two cabinets: status frame=\d+ .*menu=(\d+)", log)
+        assert menus[-2:] == ["1", "0"], log
+        assert "two cabinets: free camera on" in log, log
+        assert "unsupported ROM font character" not in log, log
+    print("Replay, menu, FPS and toast: filtered composition completes with the GPU renderer")
+    sys.exit(0)
 
 if sys.argv[3:] == ["--boundary-controls"]:
     boundary_directions()
