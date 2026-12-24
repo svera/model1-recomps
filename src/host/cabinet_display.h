@@ -58,7 +58,7 @@ inline Uint64 next_cabinet_picture(Uint64 deadline, Uint64 now, int fps, double 
 				return ((first + refresh_period_ns / 2) / refresh_period_ns) * refresh_period_ns;
 			}
 			if (now < deadline) return deadline;
-			return deadline + refresh_aligned_period;
+			return deadline + ((now - deadline) / refresh_aligned_period + 1) * refresh_aligned_period;
 		}
 	}
 	if (!deadline) return now + period;
