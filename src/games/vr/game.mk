@@ -68,6 +68,9 @@ test-vr-local-host-desktop: $(BIN)/vr-native $(BIN)/wingwar-native $(BIN)/vr_loc
 	python3 tests/games/vr/local_host_desktop_test.py $(BIN)/vr-native $(BIN)/wingwar-native build/vr $(BIN)/vr_local_menu_host --single-restart-race
 test-vr-replay-desktop: $(BIN)/vr-native vr-regions
 	python3 tests/games/vr/replay_desktop_test.py $(BIN)/vr-native build/vr
+test-vr-pacing-trace: $(BIN)/vr-native vr-regions
+	python3 tests/games/vr/pacing_desktop_test.py $(BIN)/vr-native build/vr
+.PHONY: test-vr-pacing-trace
 
 $(BIN)/vr_tgp_track_test: tests/games/vr/tgp_track_test.cpp src/games/vr/tgp.h
 	@mkdir -p $(dir $@)

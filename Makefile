@@ -309,6 +309,12 @@ $(BIN)/host_graphics_test: $(OBJ)/tests/host_graphics_test.o $(OBJ)/src/host/men
 test-host-graphics: $(BIN)/host_graphics_test
 	$(BIN)/host_graphics_test
 .PHONY: test-host-graphics
+$(BIN)/host_pacing_sim: tests/host_pacing_sim.cpp src/host/cabinet_display.h src/host/audio_frame_clock.h
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) $< -o $@
+test-host-pacing: $(BIN)/host_pacing_sim
+	$(BIN)/host_pacing_sim
+.PHONY: test-host-pacing
 $(OBJ)/tests/host_ui_transform_test.o: CXXFLAGS += $(SDL_CFLAGS) $(RML_CFLAGS)
 $(BIN)/host_ui_transform_test: $(OBJ)/tests/host_ui_transform_test.o $(call objs,$(filter-out third_party/rmlui/Backends/RmlUi_Renderer_SDL.cpp,$(RML_SRC)))
 	@mkdir -p $(dir $@)
