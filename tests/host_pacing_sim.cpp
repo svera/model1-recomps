@@ -103,15 +103,21 @@ int main()
 {
 	for (int fps : {60, 120})
 		for (double refresh_hz : {119.88, 120.0, 144.0, 240.0}) {
-			const Uint64 period = Uint64(std::llround(1e9 / refresh_hz));
+			const Uint64 period = NS / fps;
 			const Uint64 deadline = NS;
+			const double refresh_period = 1e9 / refresh_hz;
+			const double picture_refreshes = period / refresh_period;
+			const double whole_refreshes = std::round(picture_refreshes);
+			const Uint64 aligned_period = whole_refreshes >= 1 &&
+				std::fabs(picture_refreshes - whole_refreshes) < 0.02 ?
+				Uint64(std::llround(refresh_period)) * Uint64(whole_refreshes) : period;
 			assert(next_cabinet_picture(deadline, deadline - 1, fps, refresh_hz) == deadline);
-			assert(next_cabinet_picture(deadline, deadline, fps, refresh_hz) == deadline + period);
-			assert(next_cabinet_picture(deadline, deadline + 5 * period, fps, refresh_hz) == deadline + 6 * period);
-			const Uint64 late = deadline + 5 * period + period / 2;
+			assert(next_cabinet_picture(deadline, deadline, fps, refresh_hz) == deadline + aligned_period);
+			assert(next_cabinet_picture(deadline, deadline + 5 * aligned_period, fps, refresh_hz) == deadline + 6 * aligned_period);
+			const Uint64 late = deadline + 5 * aligned_period + aligned_period / 2;
 			const Uint64 next = next_cabinet_picture(deadline, late, fps, refresh_hz);
-			assert(next == deadline + 6 * period);
-			assert(next > late && next - late <= period);
+			assert(next == deadline + 6 * aligned_period);
+			assert(next > late && next - late <= aligned_period);
 		}
 	const scenario scenarios[] = {
 		{"120 FPS, fast renderer", 120, workload::constant, 6000000},
