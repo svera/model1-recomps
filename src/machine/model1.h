@@ -115,6 +115,7 @@ public:
 	struct work_trace {
 		int tiles_full = 0, layers = 0, sky_build = 0, sky_scale = 0, sky_scale_sync = 0, padded = 0;
 		uint64_t replay_logic_decodes = 0;
+		uint64_t arcade_draws = 0;
 		uint64_t tiles_ns = 0, layers_ns = 0, sky_build_ns = 0, sky_scale_ns = 0, padded_ns = 0, edge_ns = 0;
 		uint64_t screen_ns = 0, scene_3d_ns = 0;
 	} m_work;

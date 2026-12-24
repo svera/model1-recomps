@@ -48,10 +48,9 @@ inline Uint64 next_cabinet_picture(Uint64 deadline, Uint64 now, int fps, double 
 		const double refresh_period = 1e9 / refresh_hz;
 		const double picture_refreshes = period / refresh_period;
 		const double whole_refreshes = std::round(picture_refreshes);
-		// When the display is faster than the configured cap, interpolate a picture each refresh.
-		if (refresh_hz > fps || std::fabs(picture_refreshes - whole_refreshes) < 0.02) {
+		if (whole_refreshes >= 1 && std::fabs(picture_refreshes - whole_refreshes) < 0.02) {
 			const Uint64 refresh_period_ns = Uint64(std::llround(refresh_period));
-			const Uint64 refreshes = refresh_hz > fps ? 1 : Uint64(std::max(1.0, whole_refreshes));
+			const Uint64 refreshes = Uint64(whole_refreshes);
 			const Uint64 refresh_aligned_period = refresh_period_ns * refreshes;
 			if (!deadline) {
 				const Uint64 first = now + refresh_aligned_period;

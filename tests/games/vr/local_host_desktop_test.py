@@ -29,6 +29,39 @@ with tempfile.TemporaryDirectory(prefix="vr-local-host-") as directory:
         assert result.returncode == 0, result.stderr
         return result.stderr
 
+    if sys.argv[5:] == ["--solo-arcade-cadence"]:
+        for fps in (30, 120):
+            (data / "settings.ini").write_text(f"renderer_3d = 0\nfps = {fps}\n", encoding="utf-8")
+            output = run("200:status,600:status,610:close", frames=10000)
+            frames = [int(value) for value in re.findall(
+                r"two cabinets: player=1 .*machine_frame=(\d+)", output)]
+            draws = [int(value) for value in re.findall(
+                r"two cabinets: player=1 arcade_draws=(\d+)", output)]
+            assert len(frames) == len(draws) == 2, output
+            frame_delta, draw_delta = frames[1] - frames[0], draws[1] - draws[0]
+            assert frame_delta > 20, output
+            if fps == 30:
+                assert 0.3 * frame_delta <= draw_delta <= 0.6 * frame_delta, output
+            else:
+                assert draw_delta == 0, output
+        print("VR solo arcade cadence: skipped board ticks and smooth rendering passed")
+        sys.exit(0)
+
+    if sys.argv[5:] == ["--split-arcade-cadence"]:
+        (data / "settings.ini").write_text("renderer_3d = 0\nfps = 30\n", encoding="utf-8")
+        output = run("10:2,250:status,650:status,660:close", frames=10000)
+        assert "player 2 joined" in output, output
+        for player in (1, 2):
+            frames = [int(value) for value in re.findall(
+                rf"two cabinets: player={player} .*machine_frame=(\d+)", output)]
+            draws = [int(value) for value in re.findall(
+                rf"two cabinets: player={player} arcade_draws=(\d+)", output)]
+            assert len(frames) == len(draws) == 2, output
+            frame_delta, draw_delta = frames[1] - frames[0], draws[1] - draws[0]
+            assert frame_delta > 20 and 0.3 * frame_delta <= draw_delta <= 0.6 * frame_delta, output
+        print("VR split-screen arcade cadence: both cabinets skip undisplayed board ticks")
+        sys.exit(0)
+
     if sys.argv[5:] == ["--rankings-files"]:
         for single in (False, True):
             folder = data / ("single" if single else "local")

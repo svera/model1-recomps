@@ -143,6 +143,14 @@ with tempfile.TemporaryDirectory(prefix="vr-lan-desktop-") as directory:
             assert all(row[0] == "1" and row[2] in ("03", "07") and row[5] == "0" for row in states), output
             assert [row[3] for row in states] == (["0", "0", "1", "1", "0"] if player == 0 else ["0"] * 5), output
             assert all(int(states[i + 1][1]) > int(states[i][1]) for i in range(4)), output
+            if not test_worker:
+                frames = [int(value) for value in re.findall(
+                    r"two cabinets: player=1 .*machine_frame=(\d+)", output)]
+                draws = [int(value) for value in re.findall(
+                    r"two cabinets: player=1 arcade_draws=(\d+)", output)]
+                assert len(frames) == len(draws) == len(states), output
+                frame_delta, draw_delta = frames[-1] - frames[0], draws[-1] - draws[0]
+                assert frame_delta > 20 and 0.3 * frame_delta <= draw_delta <= 0.6 * frame_delta, output
         print("LAN attract: host pause and menu leave both cabinets running")
         sys.exit(0)
     if quit_race:
