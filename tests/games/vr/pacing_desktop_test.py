@@ -16,19 +16,22 @@ with tempfile.TemporaryDirectory(prefix="vr-pacing-") as directory:
     env = dict(os.environ, M1_HIDDEN="1", M1_QUIT_AFTER="160", M1_NO_GPU_RENDERER="1",
                SDL_RENDER_DRIVER="software", SDL_AUDIO_DRIVER="dummy")
     for key in ("M1_SCRIPT", "M1_SHOT_AT", "M1_EVENTS_AT", "M1_EVENTS_MS",
-                "M1_CABINET_TEST_STALL", "M1_CABINET_TEST_REFRESH_HZ", "M1_NO_EVEN_PACE"):
+                "M1_CABINET_TEST_STALL", "M1_CABINET_TEST_REFRESH_HZ", "M1_NO_EVEN_PACE",
+                "M1_CABINET_PICTURE_NOW"):
         env.pop(key, None)
 
     def run(test_env):
         return subprocess.run([str(vr), str(data), "--scale", "1"], env=test_env,
                               capture_output=True, text=True, timeout=120)
 
-    for name in ("baseline", "stall"):
+    for name in ("baseline", "stall", "late-picture"):
         trace = data / (name + ".csv")
         test_env = dict(env, M1_CABINET_TRACE=str(trace))
         if name == "stall":
             test_env["M1_CABINET_TEST_STALL"] = "25:20"
             test_env["M1_CABINET_TEST_REFRESH_HZ"] = "120"
+        elif name == "late-picture":
+            test_env["M1_CABINET_PICTURE_NOW"] = "1"
         result = run(test_env)
         assert result.returncode == 0, result.stderr
         with trace.open(newline="", encoding="utf-8") as file:
@@ -51,6 +54,21 @@ with tempfile.TemporaryDirectory(prefix="vr-pacing-") as directory:
             assert any(0 < int(row["old_deadline_ns"]) + 8_333_333 <= int(row["picture_ns"])
                        for row in pictures)
             assert all(int(row["new_deadline_ns"]) > int(row["picture_ns"]) for row in pictures)
+        if name in ("baseline", "late-picture"):
+            sampled = [row for row in pictures if int(row["picture_sample_ns"]) and
+                       0 < float(row["base_picture_frame"]) % 1 < 0.9]
+            assert sampled
+            for row in sampled:
+                base = float(row["base_picture_frame"])
+                actual = float(row["picture_frame"])
+                elapsed = (int(row["picture_sample_ns"]) - int(row["clock_ns"])) / 1e9
+                assert elapsed >= 0
+                correction = min(elapsed * (16_000_000 / (656 * 424)), 1 - base % 1)
+                expected = base + (correction if name == "late-picture" else 0)
+                assert abs(actual - expected) < 1e-6
+            if name == "late-picture":
+                assert any(float(row["picture_frame"]) - float(row["base_picture_frame"]) > 0.001
+                           for row in sampled)
 
     result = run(dict(env, M1_CABINET_TRACE=str(data)))
     assert result.returncode != 0 and "cannot open timing trace" in result.stderr, result.stderr

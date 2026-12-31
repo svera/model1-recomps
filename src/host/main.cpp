@@ -3012,6 +3012,9 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	double cabinet_pass_avg = 0, cabinet_even_real = 0, cabinet_even_shown = 0;
 	double cabinet_measured_hz = 0;
 	const char *cabinet_trace_path = getenv("M1_CABINET_TRACE");
+	const bool late_picture_time = getenv("M1_CABINET_PICTURE_NOW") != nullptr;
+	if (late_picture_time)
+		fprintf(stderr, "two cabinets: experimental late picture interpolation enabled for offline solo play\n");
 	std::unique_ptr<FILE, decltype(&fclose)> cabinet_trace(nullptr, fclose);
 	if (cabinet_trace_path) {
 		cabinet_trace.reset(fopen(cabinet_trace_path, "w"));
@@ -3021,7 +3024,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		}
 		if (fprintf(cabinet_trace.get(), "loop_ns,clock_ns,elapsed_ns,paced_ns,nominal_hz,pacing_hz,measured_hz,audio_frames,"
 			"picture_ns,old_deadline_ns,new_deadline_ns,picture_frame,render_done_ns,present_begin_ns,"
-			"present_end_ns,vsync,visible,fps,paused,fast_forward\n") < 0) {
+			"present_end_ns,vsync,visible,fps,paused,fast_forward,picture_sample_ns,base_picture_frame\n") < 0) {
 			fprintf(stderr, "two cabinets: cannot write timing trace '%s': %s\n", cabinet_trace_path, strerror(errno));
 			return 1;
 		}
@@ -3863,8 +3866,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		const uint64_t trace_loop_ns = cabinet_trace ? SDL_GetTicksNS() : 0;
 		uint64_t trace_clock_ns = 0, trace_elapsed_ns = 0, trace_paced_ns = 0, trace_picture_ns = 0;
 		uint64_t trace_old_deadline = 0, trace_new_deadline = 0, trace_render_done = 0;
-		uint64_t trace_present_begin = 0, trace_present_end = 0;
-		double trace_nominal_hz = 0, trace_pacing_hz = 0, trace_measured_hz = 0;
+		uint64_t trace_present_begin = 0, trace_present_end = 0, trace_picture_sample = 0;
+		double trace_nominal_hz = 0, trace_pacing_hz = 0, trace_measured_hz = 0, trace_base_picture_frame = -1;
 		double trace_audio_frames = -1, trace_picture_frame = -1;
 		int trace_vsync = -1, trace_visible = -1;
 		if (controller_restart_pending) {
@@ -5251,6 +5254,24 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			}
 			bool composed = false;
 			bool whole_picture = true;
+			const auto live_picture_time = [&] {
+				const double frame = double(c.machine.frame_number() - 1);
+				const double base = frame + frame_clock.fraction();
+				const bool use_late_time = late_picture_time && on_demand && cabinet_count == 1 &&
+					instance_count() == 1 && lan.role() == LAN_OFF && !network_cabinet.active() &&
+					!paused && !fast_forward && !lan_booting && !menu_plays_attract && !join_overlay.is_open() &&
+					(!audio || SDL_GetAudioStreamQueued(audio.get()) <=
+						double(m1audio::OUT_RATE) * 2 * sizeof(int16_t) * 0.3);
+				const uint64_t sampled = (use_late_time || (cabinet_trace && p == 0)) ? SDL_GetTicksNS() : now;
+				const double result = use_late_time ?
+					frame + frame_clock.picture_fraction(double(sampled - now) / 1e9) : base;
+				if (cabinet_trace && p == 0) {
+					trace_picture_sample = sampled;
+					trace_base_picture_frame = base;
+					trace_picture_frame = result;
+				}
+				return result;
+			};
 			if (replay_active) {
 				if (c.replay_machine->smooth()) {
 					const double now = double(c.replay_machine->frame_number() - 1) +
@@ -5292,7 +5313,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			} else if (c.machine.smooth() && c.compose_enabled) {
 				display_trace.log("GPU targets/parts begin", c.display->window);
 				prepare_gpu_targets(c);
-				const double now = double(c.machine.frame_number() - 1) + frame_clock.fraction();
+				const double now = live_picture_time();
 				if (p == 0 && !getenv("M1_NO_EARLY_FRAME") && ahead_possible()) {
 					const hotkey action = read_cabinet_inputs(0);
 					inputs_ahead = action == hotkey::none && !paused && !join_overlay.is_open() &&
@@ -5332,7 +5353,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					} else whole_picture = false;
 				}
 			} else if (!replay_active && c.machine.smooth())
-				c.machine.render_smooth(double(c.machine.frame_number() - 1) + frame_clock.fraction());
+				c.machine.render_smooth(live_picture_time());
 			else if (!replay_active && arcade_skip_allowed(c) && !shape_changed && c.arcade_picture_pending) {
 				if (const auto *parts = c.machine.arcade_parts()) {
 					const int aa = c.machine.render_scale() / std::max(1, c.config.scale);
@@ -5672,7 +5693,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			}
 		const uint64_t wait_started = SDL_GetTicksNS();
 		if (cabinet_trace && fprintf(cabinet_trace.get(),
-			"%llu,%llu,%llu,%llu,%.6f,%.6f,%.6f,%.6f,%llu,%llu,%llu,%.9f,%llu,%llu,%llu,%d,%d,%d,%d,%d\n",
+			"%llu,%llu,%llu,%llu,%.6f,%.6f,%.6f,%.6f,%llu,%llu,%llu,%.9f,%llu,%llu,%llu,%d,%d,%d,%d,%d,%llu,%.9f\n",
 			(unsigned long long)trace_loop_ns, (unsigned long long)trace_clock_ns,
 			(unsigned long long)trace_elapsed_ns, (unsigned long long)trace_paced_ns,
 			trace_nominal_hz, trace_pacing_hz, trace_measured_hz, trace_audio_frames,
@@ -5680,7 +5701,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			(unsigned long long)trace_new_deadline, trace_picture_frame,
 			(unsigned long long)trace_render_done, (unsigned long long)trace_present_begin,
 			(unsigned long long)trace_present_end, trace_vsync, trace_visible, cabinets[0]->config.fps,
-			int(paused), int(fast_forward)) < 0) {
+			int(paused), int(fast_forward), (unsigned long long)trace_picture_sample, trace_base_picture_frame) < 0) {
 			fprintf(stderr, "two cabinets: cannot write timing trace '%s': %s\n", cabinet_trace_path, strerror(errno));
 			return 1;
 		}

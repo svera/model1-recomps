@@ -4294,6 +4294,14 @@ Prompt before starting the game. For a controlled nonvisual test, `M1_CABINET_TE
 delays every twentieth present by 25 ms; `M1_CABINET_TEST_REFRESH_HZ=120` supplies a synthetic
 refresh rate to a hidden test window. Neither should be set for a normal performance report.
 
+`M1_CABINET_PICTURE_NOW=1` enables an experimental late interpolation sample in offline solo live
+cabinet play. It projects only the picture fraction from the last game-clock sample to picture
+preparation, bounded by the newest available game frame; simulation and audio timing are unchanged.
+It is inactive while paused, fast-forwarding, in a menu, replay, LAN session or multiple cabinets,
+and while an excessive audio queue holds the clock. The trace's `picture_sample_ns` and
+`base_picture_frame` show the sample time and unadjusted interpolation moment. This experiment
+does not measure scanout and requires comparison on the affected display.
+
 To check the change, hidden-window runs used local VR ROMs, `--split-screen --scale 1` and
 `M1_QUIT_AFTER=600`, both with one cabinet and with a second cabinet joining at frame 10. Statistics
 reset on join so the second result reflects linked play rather than its boot pause. Repeated steady
