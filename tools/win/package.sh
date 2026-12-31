@@ -11,6 +11,7 @@ cd "$(dirname "$0")/../.."
 . tools/release/games.sh
 . tools/release/deps.sh
 release_games "$@"
+release_pack_games
 release_deps zlib
 tools/release/licenses.sh   # build/LICENSES.txt
 T=x86_64-w64-mingw32
@@ -134,3 +135,5 @@ RC
 	(cd "$W" && zip -qr "$ZIP" "$EXE")
 	ls -la "$P" "$W/$ZIP"
 done
+
+if [ "${M1_PACK:-}" = 1 ]; then bash tools/release/pack.sh win; fi
