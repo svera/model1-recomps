@@ -101,6 +101,42 @@ double percentile(std::vector<double> values, double fraction)
 
 int main()
 {
+	{
+		audio_frame_clock clock(FRAME_HZ);
+		clock.update(0.2 / FRAME_HZ);
+		const double before = clock.fraction();
+		assert(std::fabs(clock.picture_fraction(0.3 / FRAME_HZ) - 0.5) < 1e-9);
+		assert(clock.picture_fraction(-1) == before);
+		assert(clock.picture_fraction(2 / FRAME_HZ) == 1.0);
+		assert(clock.fraction() == before && !clock.due());
+		clock.update(0.9 / FRAME_HZ);
+		assert(clock.due());
+		clock.advance();
+		assert(std::fabs(clock.fraction() - 0.1) < 1e-9);
+	}
+	{
+		audio_frame_clock clock(FRAME_HZ);
+		const double clock_times[] = {0.1, 0.2, 1.1, 1.2};
+		const double picture_times[] = {0.15, 0.9, 1.15, 1.9};
+		double last_clock = 0, previous_base = 0, previous_late = 0;
+		double base_error = 0, late_error = 0;
+		int frames = 0;
+		for (int i = 0; i < 4; i++) {
+			clock.update((clock_times[i] - last_clock) / FRAME_HZ);
+			while (clock.due()) { clock.advance(); frames++; }
+			const double base = frames + clock.fraction();
+			const double late = frames + clock.picture_fraction((picture_times[i] - clock_times[i]) / FRAME_HZ);
+			if (i) {
+				const double step = picture_times[i] - picture_times[i - 1];
+				base_error += std::fabs(base - previous_base - step);
+				late_error += std::fabs(late - previous_late - step);
+			}
+			previous_base = base;
+			previous_late = late;
+			last_clock = clock_times[i];
+		}
+		assert(base_error > 1 && late_error < 1e-9);
+	}
 	for (int fps : {60, 120})
 		for (double refresh_hz : {119.88, 120.0, 144.0, 240.0}) {
 			const Uint64 period = NS / fps;
