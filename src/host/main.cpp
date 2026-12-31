@@ -5832,6 +5832,7 @@ int main(int argc, char **argv)
 	input_replay::recording replay, record;
 	bool recording = false;
 	std::string arg_roms;   // --roms <folder>: where the player's zip is (over M1_ROMS and settings.ini's roms_folder)
+	std::string arg_game_zip, arg_io_zip;
 	for (int i = 1; i < argc; i++) {
 		std::string a = argv[i];
 		if (a == "--scale" && i + 1 < argc) arg_scale = atoi(argv[++i]);
@@ -5864,6 +5865,12 @@ int main(int argc, char **argv)
 		}
 		else if (a == "--roms" && i + 1 < argc) arg_roms = argv[++i];
 		else if (a.rfind("--roms=", 0) == 0) arg_roms = a.substr(7);
+		else if (a.rfind("--game-zip=", 0) == 0 || a.rfind("--io-zip=", 0) == 0) {
+			const bool is_game = a.rfind("--game-zip=", 0) == 0;
+			std::string value = a.substr(is_game ? 11 : 9);
+			if (value.empty()) { fprintf(stderr, "%s needs a file path\n", is_game ? "--game-zip" : "--io-zip"); return 2; }
+			(is_game ? arg_game_zip : arg_io_zip) = std::move(value);
+		}
 		else if (a == "--interp") interp = true;      // MAME's V60 interpreter instead of the recompiled code
 		else if (a == "--recompiler-map") {
 			if (i + 1 == argc || argv[i + 1][0] == '-') {
@@ -5895,6 +5902,10 @@ int main(int argc, char **argv)
 			if (!std::filesystem::is_directory(a, ec)) { fprintf(stderr, "%s: no such folder (options start with --)\n", a.c_str()); return 2; }
 			dir = a;
 		}
+	}
+	if ((!arg_io_zip.empty() && arg_game_zip.empty()) || (!arg_roms.empty() && !arg_game_zip.empty())) {
+		fprintf(stderr, "--io-zip requires --game-zip, and --game-zip cannot be combined with --roms\n");
+		return 2;
 	}
 	if (preview_credits) {
 		if (host_game().name != "swa" || !replay_path.empty() || !record_path.empty() || replay_until > 0) {
@@ -5988,9 +5999,11 @@ int main(int argc, char **argv)
 	model1::regions game;
 	game.title = host_game();
 	const char *portable = nullptr;   // (portable mode: the marker's name)
+	const char *launcher_data = getenv("RECOMPLAUNCHER_DATA");
+	if (launcher_data && !*launcher_data) launcher_data = nullptr;
 	{
 		std::error_code ec;
-		if (std::filesystem::exists(dir + "/maincpu.bin", ec)) {
+		if (arg_game_zip.empty() && !launcher_data && std::filesystem::exists(dir + "/maincpu.bin", ec)) {
 			game = load_regions(dir, host_game());
 		} else {
 			// portable mode (a file named portable.txt beside the program, or beside a Mac's .app)
@@ -6001,13 +6014,17 @@ int main(int argc, char **argv)
 			const char *base = SDL_GetBasePath();
 			const std::string here = base ? std::string(base) : std::string();
 			const std::string home = program_folder();
-			portable = portable_marker(home);
+			portable = launcher_data ? nullptr : portable_marker(home);
 			const std::string app_name = host_app_name();
-			char *pref = portable ? nullptr : SDL_GetPrefPath(nullptr, app_name.c_str());
+			char *pref = portable || launcher_data ? nullptr : SDL_GetPrefPath(nullptr, app_name.c_str());
 			std::string keep = pref ? pref : "";                                 // (the zips kept across updates)
 			if (getenv("M1_DATA")) keep.clear();                                 // (testing: the player's own left alone)
 			if (const char *k = getenv("M1_KEEP"); k && !portable) keep = k;     // testing: another user's data folder
-			if (getenv("M1_DATA")) dir = getenv("M1_DATA");                     // testing
+			if (launcher_data) {
+				dir = (std::filesystem::path(launcher_data) / std::string(host_game().name)).string();
+				keep.clear();
+			}
+			else if (getenv("M1_DATA")) dir = getenv("M1_DATA");                 // testing
 			else if (portable) dir = home;
 			else if (!here.empty() && std::filesystem::is_directory(here + "roms", ec)) dir = here;
 			else dir = pref ? pref : ".";
@@ -6039,7 +6056,31 @@ int main(int argc, char **argv)
 			}
 			if (!roms_folder.empty()) fprintf(stderr, "ROM folder (%s): %s\n", from.c_str(), roms_folder.c_str());
 			else fprintf(stderr, "ROM folder: %s\n", (std::filesystem::path(dir) / "roms").string().c_str());
-			if (!first_launch(game_part.romset(), dir, keep == dir ? std::string() : keep, roms_folder, game)) return getenv("M1_HIDDEN") ? 1 : 0;   // (a test run without the game: an error)
+			if (!arg_game_zip.empty()) {
+				const auto &set = game_part.romset();
+				std::vector<std::string> zips{arg_game_zip};
+				if (arg_io_zip.empty()) {
+					const auto io_name = set.use_advanced_ioboard ? "model1io2.zip" : "model1io.zip";
+					const auto beside = std::filesystem::path(arg_game_zip).parent_path() / io_name;
+					if (std::filesystem::is_regular_file(beside, ec)) arg_io_zip = beside.string();
+					else {
+						const auto saved = std::filesystem::path(dir) / "roms" / io_name;
+						if (std::filesystem::is_regular_file(saved, ec)) arg_io_zip = saved.string();
+					}
+				}
+				if (!arg_io_zip.empty()) zips.push_back(arg_io_zip);
+				romset::result result = romset::load(set, zips);
+				if (!result.ok) {
+					fprintf(stderr, "ROM archives: %s\n", result.error.c_str());
+					if (!getenv("M1_HIDDEN")) {
+						SDL_Init(SDL_INIT_VIDEO);
+						message_box(SDL_MESSAGEBOX_ERROR, set.display_name, result.error);
+					}
+					return 1;
+				}
+				game = std::move(result.regions);
+			} else if (!first_launch(game_part.romset(), dir, keep == dir ? std::string() : keep, roms_folder, game)) return getenv("M1_HIDDEN") ? 1 : 0;
+			if (getenv("M1_VALIDATE_ROMS")) return 0;
 		}
 	}
 	if (local_pair_mode) {

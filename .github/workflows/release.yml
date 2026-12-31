@@ -22,21 +22,25 @@ jobs:
         include:
           - platform: mac
             runner: macos-15
+            pack: build/mac/Model1Recomp-pack-macOS-universal.zip
             archive: build/mac/vr/VirtuaRacingRefueled-mac.zip
             swa_archive: build/mac/swa/StarWarsArcadeRecomp-mac.zip
             wingwar_archive: build/mac/wingwar/WingWarRecomp-mac.zip
           - platform: win
             runner: ubuntu-24.04
+            pack: build/win/Model1Recomp-pack-Windows-x64.zip
             archive: build/win/vr/VirtuaRacingRefueled-windows.zip
             swa_archive: build/win/swa/StarWarsArcadeRecomp-windows.zip
             wingwar_archive: build/win/wingwar/WingWarRecomp-windows.zip
           - platform: linux
             runner: ubuntu-24.04
+            pack: build/linux/Model1Recomp-pack-Linux-x86_64.AppImage
             archive: build/linux/vr/VirtuaRacingRefueled-linux.tar.gz
             swa_archive: build/linux/swa/StarWarsArcadeRecomp-linux.tar.gz
             wingwar_archive: build/linux/wingwar/WingWarRecomp-linux.tar.gz
     env:
       M1_VERSION: ${{ github.event.release.tag_name }}
+      M1_PACK: '1'
     steps:
       - name: Check out release tag
         uses: actions/checkout@v7
@@ -62,10 +66,33 @@ jobs:
           VR_ARCHIVE: ${{ matrix.archive }}
           SWA_ARCHIVE: ${{ matrix.swa_archive }}
           WINGWAR_ARCHIVE: ${{ matrix.wingwar_archive }}
+          PACK: ${{ matrix.pack }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
           test -s "$VR_ARCHIVE"
           test -s "$SWA_ARCHIVE"
           test -s "$WINGWAR_ARCHIVE"
+          test -s "$PACK"
+          if [ "$PLATFORM" = linux ]; then
+            test -s build/linux/Model1Recomp-pack-Linux-x86_64.tar.gz
+            python3 tests/recomplauncher_archive_test.py linux build/linux/Model1Recomp-pack-Linux-x86_64.tar.gz
+            mkdir -p "$RUNNER_TEMP/model1-appimage"
+            (cd "$RUNNER_TEMP/model1-appimage" && "$GITHUB_WORKSPACE/$PACK" --appimage-extract >/dev/null)
+            ROOT="$RUNNER_TEMP/model1-appimage/squashfs-root"
+            cmp tools/release/recomplauncher.json "$ROOT/recomplauncher.json"
+            test -x "$ROOT/AppRun"
+            for game in vr swa wingwar; do test -x "$ROOT/games/$game/$game"; done
+            python3 tests/recomplauncher_pack_test.py "$ROOT/Model1Recomp"
+          else
+            python3 tests/recomplauncher_archive_test.py "$PLATFORM" "$PACK"
+          fi
+          if [ "$PLATFORM" = mac ]; then
+            python3 tests/recomplauncher_pack_test.py build/mac/model1-pack/Model1Recomp.app
+            python3 tests/recomplauncher_host_test.py \
+              "build/mac/model1-pack/games/vr/Virtua Racing Refueled.app/Contents/MacOS/Virtua Racing Refueled" \
+              "build/mac/model1-pack/games/swa/Star Wars Arcade Recomp.app/Contents/MacOS/Star Wars Arcade Recomp" \
+              "build/mac/model1-pack/games/wingwar/Wing War Recomp.app/Contents/MacOS/Wing War Recomp"
+          fi
 
       - name: Store package
         uses: actions/upload-artifact@v7
@@ -75,6 +102,7 @@ jobs:
             ${{ matrix.archive }}
             ${{ matrix.swa_archive }}
             ${{ matrix.wingwar_archive }}
+            build/${{ matrix.platform }}/Model1Recomp-pack-*
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -156,6 +184,10 @@ jobs:
             packages/wingwar/WingWarRecomp-mac.zip \
             packages/wingwar/WingWarRecomp-windows.zip \
             packages/wingwar/WingWarRecomp-linux.tar.gz \
+            packages/Model1Recomp-pack-macOS-universal.zip \
+            packages/Model1Recomp-pack-Windows-x64.zip \
+            packages/Model1Recomp-pack-Linux-x86_64.AppImage \
+            packages/Model1Recomp-pack-Linux-x86_64.tar.gz \
             packages/VirtuaRacingRefueled-android.apk \
             packages/StarWarsArcadeRecomp-android.apk \
             packages/WingWarRecomp-android.apk \

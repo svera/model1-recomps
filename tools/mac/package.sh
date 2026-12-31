@@ -11,6 +11,7 @@ cd "$(dirname "$0")/../.."
 . tools/release/games.sh
 . tools/release/deps.sh
 release_games "$@"
+release_pack_games
 release_deps
 tools/release/licenses.sh   # build/LICENSES.txt
 VERSION=${M1_VERSION:-$(git describe --tags --always 2>/dev/null || echo dev)}   # (M1_VERSION=v1.1.11 for a release)
@@ -104,3 +105,5 @@ PLIST
 	(cd "$W" && ditto -c -k --norsrc --keepParent "$NAME" "$ZIP")
 	ls -la "$P" "$W/$ZIP"
 done
+
+if [ "${M1_PACK:-}" = 1 ]; then bash tools/release/pack.sh mac; fi
