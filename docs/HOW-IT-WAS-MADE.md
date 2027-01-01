@@ -4370,6 +4370,25 @@ Pausing removes the game-frame deadline but continues to schedule pictures. The 
 report separates emulation, per-view rendering and composition/presentation costs, and records frame
 interval percentiles, late frames and time spent idle.
 
+For investigating uneven live-cabinet motion, `M1_CABINET_TRACE` names a CSV file written at each
+host-loop pass. It records the clock and picture deadlines, interpolation moment, audio queue,
+nominal and pacing rates, and CPU timestamps around picture preparation and `SDL_RenderPresent`.
+These timestamps are not display scanout times. The file is overwritten on launch and finished on
+normal exit; collecting it can itself affect timing. Missing timestamps are zero, unsampled
+vsync/visibility and unavailable audio/interpolation values are -1, and elapsed time is capped at
+100 ms. On Windows, for example, set `M1_CABINET_TRACE` to `%TEMP%\vr-pacing.csv` in Command
+Prompt before starting the game. For a controlled nonvisual test, `M1_CABINET_TEST_STALL=25:20`
+delays every twentieth present by 25 ms; `M1_CABINET_TEST_REFRESH_HZ=120` supplies a synthetic
+refresh rate to a hidden test window. Neither should be set for a normal performance report.
+
+`M1_CABINET_PICTURE_NOW=1` enables an experimental late interpolation sample in offline solo live
+cabinet play. It projects only the picture fraction from the last game-clock sample to picture
+preparation, bounded by the newest available game frame; simulation and audio timing are unchanged.
+It is inactive while paused, fast-forwarding, in a menu, replay, LAN session or multiple cabinets,
+and while an excessive audio queue holds the clock. The trace's `picture_sample_ns` and
+`base_picture_frame` show the sample time and unadjusted interpolation moment. This experiment
+does not measure scanout and requires comparison on the affected display.
+
 To check the change, hidden-window runs used local VR ROMs, `--split-screen --scale 1` and
 `M1_QUIT_AFTER=600`, both with one cabinet and with a second cabinet joining at frame 10. Statistics
 reset on join so the second result reflects linked play rather than its boot pause. Repeated steady

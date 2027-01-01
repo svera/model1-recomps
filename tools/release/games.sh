@@ -24,6 +24,17 @@ release_games()
 	done
 }
 
+release_pack_games()
+{
+	[ "${M1_PACK:-}" = 1 ] || return 0
+	for G in vr swa wingwar; do
+		case " $GAMES " in
+			*" $G "*) ;;
+			*) echo "M1_PACK=1 requires all three games in the same build" >&2; exit 2 ;;
+		esac
+	done
+}
+
 # the settings of game $1 (R: its release folder)
 release_game()
 {

@@ -77,3 +77,5 @@ for G in $GAMES; do
 	fi
 	ls -la "$P" $W/$TAR
 done
+
+if [ "${M1_PACK:-}" = 1 ]; then bash tools/release/pack.sh linux; fi

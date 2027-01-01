@@ -62,3 +62,6 @@ jobs:
             test-vr-gameplay \
             test-vr-tgp-track \
             test-wingwar-profile
+
+      - name: Check RecompLauncher pack manifest
+        run: python3 tests/recomplauncher_pack_test.py

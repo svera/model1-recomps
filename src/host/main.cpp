@@ -287,7 +287,7 @@ static menu_page make_display_menu(display_menu_actions actions)
 		[shared] { return shared->frame_rate(); },
 		[shared](int d) { shared->change_frame_rate(d); }});
 	if (shared->has_show_fps)
-		picture.items.push_back({"Show FPS", "Shows the frame rate in the top right corner.",
+		picture.items.push_back({"Show FPS", "Shows the frame rate beside the game's HUD.",
 			[shared] { return shared->show_fps(); },
 			[shared](int d) { shared->change_show_fps(d); }});
 	picture.items.push_back({"Fullscreen", "Play fullscreen or in a window. (F11, F or Alt+Enter)",
@@ -1488,10 +1488,8 @@ struct local_cabinet
 	bool replay_camera_was = false;
 	bool replay_live_was = false, replay_vr_was = false;
 	int replay_target_was = 0;
-#ifdef __ANDROID__
 	bool arcade_picture_pending = false;
 	int next_arcade_frame = 0;
-#endif
 	std::string gpu_notice;
 	uint64_t gpu_failed = 0, replay_gpu_failed = 0;
 };
@@ -3277,6 +3275,48 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	uint64_t cabinet_screen_hz_checked = 0;
 	double cabinet_pass_avg = 0, cabinet_even_real = 0, cabinet_even_shown = 0;
 	double cabinet_measured_hz = 0;
+	const char *cabinet_trace_path = getenv("M1_CABINET_TRACE");
+	const bool late_picture_time = getenv("M1_CABINET_PICTURE_NOW") != nullptr;
+	if (late_picture_time)
+		fprintf(stderr, "two cabinets: experimental late picture interpolation enabled for offline solo play\n");
+	std::unique_ptr<FILE, decltype(&fclose)> cabinet_trace(nullptr, fclose);
+	if (cabinet_trace_path) {
+		cabinet_trace.reset(fopen(cabinet_trace_path, "w"));
+		if (!cabinet_trace) {
+			fprintf(stderr, "two cabinets: cannot open timing trace '%s': %s\n", cabinet_trace_path, strerror(errno));
+			return 1;
+		}
+		if (fprintf(cabinet_trace.get(), "loop_ns,clock_ns,elapsed_ns,paced_ns,nominal_hz,pacing_hz,measured_hz,audio_frames,"
+			"picture_ns,old_deadline_ns,new_deadline_ns,picture_frame,render_done_ns,present_begin_ns,"
+			"present_end_ns,vsync,visible,fps,paused,fast_forward,picture_sample_ns,base_picture_frame\n") < 0) {
+			fprintf(stderr, "two cabinets: cannot write timing trace '%s': %s\n", cabinet_trace_path, strerror(errno));
+			return 1;
+		}
+	}
+	int test_stall_ms = 0, test_stall_every = 0, test_stall_count = 0;
+	if (const char *stall = getenv("M1_CABINET_TEST_STALL")) {
+		char *middle = nullptr, *end = nullptr;
+		errno = 0;
+		const long ms = strtol(stall, &middle, 10);
+		const long every = *middle == ':' ? strtol(middle + 1, &end, 10) : 0;
+		if (errno == ERANGE || middle == stall || *middle != ':' || end == middle + 1 || *end ||
+			ms < 1 || ms > 1000 || every < 1 || every > INT_MAX) {
+			fprintf(stderr, "two cabinets: M1_CABINET_TEST_STALL must be milliseconds:picture_interval (1-1000 ms)\n");
+			return 1;
+		}
+		test_stall_ms = int(ms);
+		test_stall_every = int(every);
+	}
+	double test_refresh_hz = 0;
+	if (const char *refresh = getenv("M1_CABINET_TEST_REFRESH_HZ")) {
+		char *end = nullptr;
+		test_refresh_hz = strtod(refresh, &end);
+		if (!hidden || end == refresh || *end || !std::isfinite(test_refresh_hz) ||
+			test_refresh_hz < 1 || test_refresh_hz > 1000) {
+			fprintf(stderr, "two cabinets: M1_CABINET_TEST_REFRESH_HZ requires a hidden window and a rate from 1 to 1000\n");
+			return 1;
+		}
+	}
 	int frames = 0;
 	bool perf_enabled = cabinets[0]->config.timings || getenv("M1_PERF") != nullptr;
 #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
@@ -4095,6 +4135,13 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	bool android_lan_active = false;
 #endif
 	while (running && (quit_after < 0 || frames < quit_after)) {
+		const uint64_t trace_loop_ns = cabinet_trace ? SDL_GetTicksNS() : 0;
+		uint64_t trace_clock_ns = 0, trace_elapsed_ns = 0, trace_paced_ns = 0, trace_picture_ns = 0;
+		uint64_t trace_old_deadline = 0, trace_new_deadline = 0, trace_render_done = 0;
+		uint64_t trace_present_begin = 0, trace_present_end = 0, trace_picture_sample = 0;
+		double trace_nominal_hz = 0, trace_pacing_hz = 0, trace_measured_hz = 0, trace_base_picture_frame = -1;
+		double trace_audio_frames = -1, trace_picture_frame = -1;
+		int trace_vsync = -1, trace_visible = -1;
 #ifdef REPLAY_DESKTOP_SHUTDOWN_TESTING
 		if (frames >= 30 && getenv("M1_DESKTOP_SHUTDOWN_MARKER")) {
 			const auto error = start_desktop_shutdown_fixture(cabinets[0]->machine, replay_save,
@@ -4245,6 +4292,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 							fprintf(stderr, "two cabinets: player=%d phase=%02x subphase=%02x role=%u participants=%u machine_frame=%llu\n",
 								p + 1, cabinet_status.phase, cabinet_status.subphase, cabinet_status.role,
 								cabinet_status.participants, (unsigned long long)cabinets[p]->machine.frame_number());
+							fprintf(stderr, "two cabinets: player=%d arcade_draws=%llu\n", p + 1,
+								(unsigned long long)cabinets[p]->machine.m_work.arcade_draws);
 							fprintf(stderr, "two cabinets: picture player=%d aspect=%.6f picture_shape=%d\n",
 								p + 1, cabinets[p]->machine.aspect(), cabinets[p]->config.aspect);
 							if (cabinets[p]->replay_active) {
@@ -5062,6 +5111,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		const double elapsed = std::min(0.1, double(now - last) / 1e9);
 		if (audio && !replay_active() && !set_audio_playback_speed(audio.get(), 1)) return 1;
 		last = now;
+		if (cabinet_trace) {
+			trace_clock_ns = now;
+			trace_elapsed_ns = uint64_t(elapsed * 1e9);
+		}
 		if (paused) {
 			frame_clock.reset();
 			cabinet_pass_avg = cabinet_even_real = cabinet_even_shown = 0;
@@ -5082,20 +5135,38 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			int cabinet_vsync = 0;
 			const bool cabinet_visible = !hidden &&
 				!(SDL_GetWindowFlags(cabinets[0]->display->window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED));
-			const bool cabinet_vsync_on = SDL_GetRenderVSync(cabinets[0]->display->renderer, &cabinet_vsync) &&
-				cabinet_vsync != 0;
+			const bool cabinet_vsync_read = SDL_GetRenderVSync(cabinets[0]->display->renderer, &cabinet_vsync);
+			const bool cabinet_vsync_on = cabinet_vsync_read && cabinet_vsync != 0;
 			const bool cabinet_smooth = cabinet_count > 0 &&
 				std::all_of(cabinets.begin(), cabinets.begin() + cabinet_count,
 					[](const auto &cabinet) { return cabinet && cabinet->machine.smooth() && !cabinet->replay_active; });
 			static const bool cabinet_no_even = getenv("M1_NO_EVEN_PACE") != nullptr;
-			const double cabinet_refresh_hz = !cabinet_no_even && cabinet_visible && cabinet_vsync_on &&
-				cabinet_smooth ? cabinet_screen_hz : 0;
+			const double cabinet_refresh_hz = !cabinet_no_even && cabinet_smooth &&
+				(test_refresh_hz > 0 || (cabinet_visible && cabinet_vsync_on)) ?
+				(test_refresh_hz > 0 ? test_refresh_hz : cabinet_screen_hz) : 0;
 			paced_elapsed = refresh_paced_elapsed(paced_elapsed, cabinet_refresh_hz, cabinet_pass_avg,
 				cabinet_even_real, cabinet_even_shown);
 			cabinet_measured_hz = measured_refresh_hz(cabinet_pass_avg, cabinet_refresh_hz);
-			frame_clock.update(paced_elapsed,
-				audio && !menu_plays_attract ? SDL_GetAudioStreamQueued(audio.get()) / frame_bytes : -1);
+			const double queued = audio && !menu_plays_attract ? SDL_GetAudioStreamQueued(audio.get()) / frame_bytes : -1;
+			frame_clock.update(paced_elapsed, queued);
+			if (cabinet_trace) {
+				trace_paced_ns = uint64_t(paced_elapsed * 1e9);
+				trace_nominal_hz = cabinet_screen_hz;
+				trace_pacing_hz = cabinet_refresh_hz;
+				trace_measured_hz = cabinet_measured_hz;
+				trace_audio_frames = queued;
+				trace_vsync = cabinet_vsync_read ? cabinet_vsync : -1;
+				trace_visible = cabinet_visible;
+			}
 		}
+		auto arcade_skip_allowed = [&](const local_cabinet &c) {
+#ifdef __ANDROID__
+			return !c.machine.smooth() && !lan_booting;
+#else
+			return !c.machine.smooth() && !lan_booting &&
+				&c != cabinets[monitor_slot].get() && !c.replay_active;
+#endif
+		};
 		bool lan_waiting = false;
 		while (frame_clock.due() && (quit_after < 0 || frames < quit_after)) {
 			if (network_cabinet.paused()) {
@@ -5122,15 +5193,12 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				lan_waiting = true;
 				break;
 			}
-#ifdef __ANDROID__
 			std::array<bool, 5> arcade_draws{};
-#endif
 			for (int p = 0; p < cabinet_count; p++) {
 				auto &c = *cabinets[p];
 				c.machine.set_attract_menu_open(join_overlay.is_open() && menu_plays_attract);
 				c.machine.set_parts_mode(c.compose_enabled);
-#ifdef __ANDROID__
-				const bool arcade_skip = !c.machine.smooth() && !lan_booting;
+				const bool arcade_skip = arcade_skip_allowed(c);
 				if (arcade_skip && c.gpu_enabled && c.machine.gpu3d_target())
 					prepare_gpu_targets(c);
 				c.machine.set_arcade_parts_mode(arcade_skip && c.compose_enabled &&
@@ -5143,7 +5211,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					c.arcade_picture_pending = false;
 					c.next_arcade_frame = frames;
 				}
-#endif
 				read_cabinet_inputs(p);
 				c.game->before_frame();
 				if (menu_plays_attract) suppress_game_inputs(c.machine);
@@ -5175,13 +5242,11 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			display_trace.log("simulation begin", cabinets[0]->display->window);
 			run_frame();
 			display_trace.log("simulation returned", cabinets[0]->display->window);
-#ifdef __ANDROID__
 			for (int p = 0; p < cabinet_count; p++)
 				if (arcade_draws[p]) {
 					cabinets[p]->arcade_picture_pending = true;
 					cabinets[p]->next_arcade_frame = frames + 2;
 				}
-#endif
 			if (!finish_frame(lan_boot_frame, perf_enabled ? SDL_GetTicksNS() - frame_started : 0)) return 1;
 			if (network_cabinet.active() && !network_cabinet.update(lan, SDL_GetTicks(), cabinets[0]->machine)) {
 				if (!finish_lan(false)) return 1;
@@ -5447,12 +5512,20 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			static const bool live_no_even = getenv("M1_NO_EVEN_PACE") != nullptr;
 			const bool live_visible = !hidden &&
 				!(SDL_GetWindowFlags(c.display->window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED));
-			const double live_nominal_hz = !live_no_even && live_visible && cabinet_screen_hz > 0 &&
-				SDL_GetRenderVSync(c.display->renderer, &live_vsync) && live_vsync != 0 &&
-				c.machine.smooth() && !c.replay_active ? cabinet_screen_hz : 0;
+			const double live_nominal_hz = !live_no_even && c.machine.smooth() && !c.replay_active &&
+				(test_refresh_hz > 0 || (live_visible && cabinet_screen_hz > 0 &&
+				SDL_GetRenderVSync(c.display->renderer, &live_vsync) && live_vsync != 0)) ?
+				(test_refresh_hz > 0 ? test_refresh_hz : cabinet_screen_hz) : 0;
 			const double live_refresh_hz = live_nominal_hz > 0 ? cabinet_measured_hz > 0 ?
 				cabinet_measured_hz : live_nominal_hz : 0;
+			if (cabinet_trace && p == 0) {
+				trace_picture_ns = picture_now;
+				trace_old_deadline = next_picture[p];
+				if (!replay_active && c.machine.smooth())
+					trace_picture_frame = double(c.machine.frame_number() - 1) + frame_clock.fraction();
+			}
 			next_picture[p] = next_cabinet_picture(next_picture[p], picture_now, c.config.fps, live_refresh_hz);
+			if (cabinet_trace && p == 0) trace_new_deadline = next_picture[p];
 			if (lan_booting) {
 				updated[p] = true;
 				continue;
@@ -5468,15 +5541,31 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				}
 				display_trace.log("aspect change/redraw returned", c.display->window);
 			}
-#ifdef __ANDROID__
-			if (!replay_active && !c.machine.smooth() && !c.arcade_picture_pending &&
+			if (!replay_active && arcade_skip_allowed(c) && !c.arcade_picture_pending &&
 				!shape_changed && !hud_changed && (c.texture || c.composed)) {
 				updated[p] = join_overlay.is_open() || shot_due || screenshot_pending;
 				continue;
 			}
-#endif
 			bool composed = false;
 			bool whole_picture = true;
+			const auto live_picture_time = [&] {
+				const double frame = double(c.machine.frame_number() - 1);
+				const double base = frame + frame_clock.fraction();
+				const bool use_late_time = late_picture_time && on_demand && cabinet_count == 1 &&
+					instance_count() == 1 && lan.role() == LAN_OFF && !network_cabinet.active() &&
+					!paused && !fast_forward && !lan_booting && !menu_plays_attract && !join_overlay.is_open() &&
+					(!audio || SDL_GetAudioStreamQueued(audio.get()) <=
+						double(m1audio::OUT_RATE) * 2 * sizeof(int16_t) * 0.3);
+				const uint64_t sampled = (use_late_time || (cabinet_trace && p == 0)) ? SDL_GetTicksNS() : now;
+				const double result = use_late_time ?
+					frame + frame_clock.picture_fraction(double(sampled - now) / 1e9) : base;
+				if (cabinet_trace && p == 0) {
+					trace_picture_sample = sampled;
+					trace_base_picture_frame = base;
+					trace_picture_frame = result;
+				}
+				return result;
+			};
 			if (replay_active) {
 				if (c.replay_machine->smooth()) {
 					const double now = double(c.replay_machine->frame_number() - 1) +
@@ -5518,7 +5607,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			} else if (c.machine.smooth() && c.compose_enabled) {
 				display_trace.log("GPU targets/parts begin", c.display->window);
 				prepare_gpu_targets(c);
-				const double now = double(c.machine.frame_number() - 1) + frame_clock.fraction();
+				const double now = live_picture_time();
 				if (p == 0 && !getenv("M1_NO_EARLY_FRAME") && ahead_possible()) {
 					const hotkey action = read_cabinet_inputs(0);
 					inputs_ahead = action == hotkey::none && !paused && !join_overlay.is_open() &&
@@ -5558,9 +5647,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 					} else whole_picture = false;
 				}
 			} else if (!replay_active && c.machine.smooth())
-				c.machine.render_smooth(double(c.machine.frame_number() - 1) + frame_clock.fraction());
-#ifdef __ANDROID__
-			else if (!replay_active && !shape_changed && c.arcade_picture_pending) {
+				c.machine.render_smooth(live_picture_time());
+			else if (!replay_active && arcade_skip_allowed(c) && !shape_changed && c.arcade_picture_pending) {
 				if (const auto *parts = c.machine.arcade_parts()) {
 					const int aa = c.machine.render_scale() / std::max(1, c.config.scale);
 					composed = c.compose_enabled &&
@@ -5578,7 +5666,6 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				}
 			}
 			c.arcade_picture_pending = false;
-#endif
 			if (c.gpu_enabled && (c.machine.m_g3.failed > c.gpu_failed ||
 				(c.replay_machine && c.replay_machine->m_g3.failed > c.replay_gpu_failed))) {
 				if (c.replay_machine) c.replay_gpu_failed = c.replay_machine->m_g3.failed;
@@ -5609,6 +5696,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			}
 			updated[p] = true;
 			display_trace.log("picture preparation returned", c.display->window);
+			if (cabinet_trace && p == 0) trace_render_done = SDL_GetTicksNS();
 			if (perf_enabled) {
 				const uint64_t render_ns = SDL_GetTicksNS() - render_started;
 				perf_render_total[p] += render_ns;
@@ -5683,6 +5771,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			const bool full_overlay_pass = menu_pass || fps_pass || toast_pass;
 			const bool replay_hud_pass = replay_view >= 0 && !join_overlay.is_open() &&
 				join_overlay.replay_inputs_enabled();
+			const SDL_FRect fps_viewport = replay_view >= 0 ? replay_viewport :
+				cabinet_picture_rect(viewports[0], picture_aspects[0]);
 			display_trace.log("clear returned; picture/filter draw begin", window);
 			const auto draw_picture = [&](int view, bool with_replay) {
 				auto &cabinet = *cabinets[view];
@@ -5757,7 +5847,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 						}
 					}
 					join_overlay.render(replay_view >= 0 ? &replay_viewport : nullptr,
-						menu_pass ? game_menu::render_layer::all : game_menu::render_layer::effects);
+						menu_pass ? game_menu::render_layer::all : game_menu::render_layer::effects, &fps_viewport);
 					if (composite_menu) {
 						int width = 0, height = 0;
 						if (!SDL_GetRenderOutputSize(renderer, &width, &height)) {
@@ -5775,10 +5865,12 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 						if (cabinets[view] && cabinets[view]->display == cabinets[p]->display &&
 							!draw_filter(renderer, view, viewports[view], picture_aspects[view])) return 1;
 					if (fps_pass || toast_pass)
-						join_overlay.render(replay_view >= 0 ? &replay_viewport : nullptr, game_menu::render_layer::other);
+						join_overlay.render(replay_view >= 0 ? &replay_viewport : nullptr,
+							game_menu::render_layer::other, &fps_viewport);
 				} else {
 					join_overlay.render(replay_view >= 0 ? &replay_viewport : nullptr,
-						replay_hud_pass && !lan_booting ? game_menu::render_layer::other : game_menu::render_layer::all);
+						replay_hud_pass && !lan_booting ? game_menu::render_layer::other : game_menu::render_layer::all,
+						&fps_viewport);
 				}
 				display_trace.log("menu render returned", window);
 			}
@@ -5794,16 +5886,20 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				if (!paused && !controller_restart_pending && !join_overlay.is_open() && !shape_restart &&
 					!cabinets[0]->service.left_test_menu) {
 					machine.set_parts_mode(cabinets[0]->compose_enabled);
-#ifdef __ANDROID__
 					machine.set_arcade_parts_mode(false);
 					machine.set_arcade_skip_mode(false);
 					machine.set_arcade_draw_next(true);
-#endif
 					start_ahead(false);
 				}
 			}
 			display_trace.log("SDL_RenderPresent begin", window);
+			if (p == 0 && test_stall_every && ++test_stall_count == test_stall_every) {
+				test_stall_count = 0;
+				SDL_DelayNS(uint64_t(test_stall_ms) * 1000000);
+			}
+			if (cabinet_trace && p == 0) trace_present_begin = SDL_GetTicksNS();
 			const bool presented = SDL_RenderPresent(renderer);
+			if (cabinet_trace && p == 0) trace_present_end = SDL_GetTicksNS();
 			if (!presented) {
 				if (ahead) game_worker.wait("M1 multiplayer game-thread handoff");
 				fprintf(stderr, "two cabinets: present: %s\n", SDL_GetError());
@@ -5890,6 +5986,19 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 				}
 			}
 		const uint64_t wait_started = SDL_GetTicksNS();
+		if (cabinet_trace && fprintf(cabinet_trace.get(),
+			"%llu,%llu,%llu,%llu,%.6f,%.6f,%.6f,%.6f,%llu,%llu,%llu,%.9f,%llu,%llu,%llu,%d,%d,%d,%d,%d,%llu,%.9f\n",
+			(unsigned long long)trace_loop_ns, (unsigned long long)trace_clock_ns,
+			(unsigned long long)trace_elapsed_ns, (unsigned long long)trace_paced_ns,
+			trace_nominal_hz, trace_pacing_hz, trace_measured_hz, trace_audio_frames,
+			(unsigned long long)trace_picture_ns, (unsigned long long)trace_old_deadline,
+			(unsigned long long)trace_new_deadline, trace_picture_frame,
+			(unsigned long long)trace_render_done, (unsigned long long)trace_present_begin,
+			(unsigned long long)trace_present_end, trace_vsync, trace_visible, cabinets[0]->config.fps,
+			int(paused), int(fast_forward), (unsigned long long)trace_picture_sample, trace_base_picture_frame) < 0) {
+			fprintf(stderr, "two cabinets: cannot write timing trace '%s': %s\n", cabinet_trace_path, strerror(errno));
+			return 1;
+		}
 		uint64_t deadline = wait_started + ((defer_lan_picture || (lan_booting && lan_waiting)) ? 1000000ull : 8000000ull);
 		if (!paused && !frame_clock.due()) {
 			const uint64_t next_frame = last + uint64_t(frame_clock.until_next() * 1e9);
@@ -5906,6 +6015,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		(unsigned long long)(pair ? pair->status(0).exchanges : 0),
 		(unsigned long long)(pair ? pair->status(1).exchanges : 0), (unsigned long long)ahead_frames,
 		(unsigned long long)ahead_lan_frames, (unsigned long long)early_frames);
+	if (cabinet_trace && fclose(cabinet_trace.release()) != 0) {
+		fprintf(stderr, "two cabinets: cannot finish timing trace '%s': %s\n", cabinet_trace_path, strerror(errno));
+		return 1;
+	}
 	return quit_after >= 0 && !getenv("M1_SAVE") ? 0 : save() ? 0 : 1;
 }
 #endif
@@ -6034,6 +6147,7 @@ int main(int argc, char **argv)
 	input_replay::recording replay, record;
 	bool recording = false;
 	std::string arg_roms;   // --roms <folder>: where the player's zip is (over M1_ROMS and settings.ini's roms_folder)
+	std::string arg_game_zip, arg_io_zip;
 	for (int i = 1; i < argc; i++) {
 		std::string a = argv[i];
 		if (a == "--scale" && i + 1 < argc) arg_scale = atoi(argv[++i]);
@@ -6066,6 +6180,12 @@ int main(int argc, char **argv)
 		}
 		else if (a == "--roms" && i + 1 < argc) arg_roms = argv[++i];
 		else if (a.rfind("--roms=", 0) == 0) arg_roms = a.substr(7);
+		else if (a.rfind("--game-zip=", 0) == 0 || a.rfind("--io-zip=", 0) == 0) {
+			const bool is_game = a.rfind("--game-zip=", 0) == 0;
+			std::string value = a.substr(is_game ? 11 : 9);
+			if (value.empty()) { fprintf(stderr, "%s needs a file path\n", is_game ? "--game-zip" : "--io-zip"); return 2; }
+			(is_game ? arg_game_zip : arg_io_zip) = std::move(value);
+		}
 		else if (a == "--interp") interp = true;      // MAME's V60 interpreter instead of the recompiled code
 		else if (a == "--recompiler-map") {
 			if (i + 1 == argc || argv[i + 1][0] == '-') {
@@ -6097,6 +6217,10 @@ int main(int argc, char **argv)
 			if (!std::filesystem::is_directory(a, ec)) { fprintf(stderr, "%s: no such folder (options start with --)\n", a.c_str()); return 2; }
 			dir = a;
 		}
+	}
+	if ((!arg_io_zip.empty() && arg_game_zip.empty()) || (!arg_roms.empty() && !arg_game_zip.empty())) {
+		fprintf(stderr, "--io-zip requires --game-zip, and --game-zip cannot be combined with --roms\n");
+		return 2;
 	}
 	if (preview_credits) {
 		if (host_game().name != "swa" || !replay_path.empty() || !record_path.empty() || replay_until > 0) {
@@ -6190,9 +6314,11 @@ int main(int argc, char **argv)
 	model1::regions game;
 	game.title = host_game();
 	const char *portable = nullptr;   // (portable mode: the marker's name)
+	const char *launcher_data = getenv("RECOMPLAUNCHER_DATA");
+	if (launcher_data && !*launcher_data) launcher_data = nullptr;
 	{
 		std::error_code ec;
-		if (std::filesystem::exists(dir + "/maincpu.bin", ec)) {
+		if (arg_game_zip.empty() && !launcher_data && std::filesystem::exists(dir + "/maincpu.bin", ec)) {
 			game = load_regions(dir, host_game());
 			if (const char *data = std::getenv("M1_DATA")) {
 				if (!*data) {
@@ -6216,13 +6342,17 @@ int main(int argc, char **argv)
 			const char *base = SDL_GetBasePath();
 			const std::string here = base ? std::string(base) : std::string();
 			const std::string home = program_folder();
-			portable = portable_marker(home);
+			portable = launcher_data ? nullptr : portable_marker(home);
 			const std::string app_name = host_app_name();
-			char *pref = portable ? nullptr : SDL_GetPrefPath(nullptr, app_name.c_str());
+			char *pref = portable || launcher_data ? nullptr : SDL_GetPrefPath(nullptr, app_name.c_str());
 			std::string keep = pref ? pref : "";                                 // (the zips kept across updates)
 			if (getenv("M1_DATA")) keep.clear();                                 // (testing: the player's own left alone)
 			if (const char *k = getenv("M1_KEEP"); k && !portable) keep = k;     // testing: another user's data folder
-			if (getenv("M1_DATA")) dir = getenv("M1_DATA");                     // testing
+			if (launcher_data) {
+				dir = (std::filesystem::path(launcher_data) / std::string(host_game().name)).string();
+				keep.clear();
+			}
+			else if (getenv("M1_DATA")) dir = getenv("M1_DATA");                 // testing
 			else if (portable) dir = home;
 			else if (!here.empty() && std::filesystem::is_directory(here + "roms", ec)) dir = here;
 			else dir = pref ? pref : ".";
@@ -6254,7 +6384,31 @@ int main(int argc, char **argv)
 			}
 			if (!roms_folder.empty()) fprintf(stderr, "ROM folder (%s): %s\n", from.c_str(), roms_folder.c_str());
 			else fprintf(stderr, "ROM folder: %s\n", (std::filesystem::path(dir) / "roms").string().c_str());
-			if (!first_launch(game_part.romset(), dir, keep == dir ? std::string() : keep, roms_folder, game)) return getenv("M1_HIDDEN") ? 1 : 0;   // (a test run without the game: an error)
+			if (!arg_game_zip.empty()) {
+				const auto &set = game_part.romset();
+				std::vector<std::string> zips{arg_game_zip};
+				if (arg_io_zip.empty()) {
+					const auto io_name = set.use_advanced_ioboard ? "model1io2.zip" : "model1io.zip";
+					const auto beside = std::filesystem::path(arg_game_zip).parent_path() / io_name;
+					if (std::filesystem::is_regular_file(beside, ec)) arg_io_zip = beside.string();
+					else {
+						const auto saved = std::filesystem::path(dir) / "roms" / io_name;
+						if (std::filesystem::is_regular_file(saved, ec)) arg_io_zip = saved.string();
+					}
+				}
+				if (!arg_io_zip.empty()) zips.push_back(arg_io_zip);
+				romset::result result = romset::load(set, zips);
+				if (!result.ok) {
+					fprintf(stderr, "ROM archives: %s\n", result.error.c_str());
+					if (!getenv("M1_HIDDEN")) {
+						SDL_Init(SDL_INIT_VIDEO);
+						message_box(SDL_MESSAGEBOX_ERROR, set.display_name, result.error);
+					}
+					return 1;
+				}
+				game = std::move(result.regions);
+			} else if (!first_launch(game_part.romset(), dir, keep == dir ? std::string() : keep, roms_folder, game)) return getenv("M1_HIDDEN") ? 1 : 0;
+			if (getenv("M1_VALIDATE_ROMS")) return 0;
 		}
 	}
 	if (local_pair_mode) {

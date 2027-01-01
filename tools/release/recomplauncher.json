@@ -1,0 +1,20 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Model 1 Recomp",
+  "repo": "svera/model1-recomps",
+  "inputs": [
+    { "id": "vr", "label": "Your Virtua Racing MAME set (vr.zip)", "role": "game", "formats": [{ "type": "file", "extensions": ["zip"] }] },
+    { "id": "vrio", "label": "Your Model 1 I/O archive (model1io.zip)", "help": "Optional if the I/O ROM is already in your game archive or beside it.", "role": "other", "optional": true, "formats": [{ "type": "file", "extensions": ["zip"] }] },
+    { "id": "swa", "label": "Your Star Wars Arcade US MAME set (swa.zip)", "role": "game", "formats": [{ "type": "file", "extensions": ["zip"] }] },
+    { "id": "swaio", "label": "Your Model 1 I/O archive (model1io.zip)", "help": "Optional if the I/O ROM is already in your game archive or beside it.", "role": "other", "optional": true, "formats": [{ "type": "file", "extensions": ["zip"] }] },
+    { "id": "wingwar", "label": "Your Wing War World MAME set (wingwar.zip)", "role": "game", "formats": [{ "type": "file", "extensions": ["zip"] }] },
+    { "id": "wingwario", "label": "Your Advanced Model 1 I/O archive (model1io2.zip)", "help": "Optional if the I/O ROM is already in your game archive or beside it.", "role": "other", "optional": true, "formats": [{ "type": "file", "extensions": ["zip"] }] }
+  ],
+  "start": { "program": ["Model1Recomp.exe", "Model1Recomp.app", "Model1Recomp-x86_64.AppImage", "Model1Recomp"] },
+  "games": [
+    { "id": "vr", "name": "Virtua Racing", "opens": "game", "inputs": ["vr", "vrio"], "args": ["--game=vr", "--game-zip={input:vr}", "--io-zip={input:vrio}"], "saves": ["{data}/vr/*.sav", "{data}/vr/settings.ini", "{data}/vr/two-cabinets"] },
+    { "id": "swa", "name": "Star Wars Arcade", "opens": "game", "inputs": ["swa", "swaio"], "args": ["--game=swa", "--game-zip={input:swa}", "--io-zip={input:swaio}"], "saves": ["{data}/swa/*.sav", "{data}/swa/settings.ini"] },
+    { "id": "wingwar", "name": "Wing War", "opens": "game", "inputs": ["wingwar", "wingwario"], "args": ["--game=wingwar", "--game-zip={input:wingwar}", "--io-zip={input:wingwario}"], "saves": ["{data}/wingwar/*.sav", "{data}/wingwar/settings.ini"] }
+  ]
+}
