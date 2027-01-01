@@ -115,6 +115,22 @@ scrollbarvertical sliderbar { width: 100%; min-height: 28dp; background-color: #
 
 .row.selected .value { color: #0b1430; }
 
+.row.with-actions .label {
+	font-size: 23dp;
+	margin-right: 12dp;
+}
+.row-actions {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	white-space: nowrap;
+}
+.row-action {
+	padding: 0 5dp;
+	border: 2dp transparent;
+}
+.row.selected .row-action.action-active { border-color: #0b1430; }
+
 .rom-options .row.selected { decorator: none; background-color: #ffef42cc; }
 .rom-options .row.selected .rom-option-glyph { image-color: #404040; }
 .rom-option-word { display: inline-block; max-width: 100%; vertical-align: middle; }

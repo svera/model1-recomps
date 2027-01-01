@@ -2731,13 +2731,23 @@ The experimental race archive stores a single cabinet view per file, including
 frame numbers, RAM hashes, analog inputs, timestamped sound commands and scene records. It rejects
 unsupported simulation recordings and incompatible or corrupt files. The host
 menus can manually save completed races in the game's `replays` data directory,
-using atomic, collision-safe file helpers. Archives from the earlier experimental
+using atomic, collision-safe file helpers. Each saved replay has separate Play
+and Delete actions on its list row; Left and Right select between them.
+The same completed recording cannot be saved twice while its saved file exists;
+deleting that file makes the recording saveable again.
+During playback, Replay info shows the
+recorded date (UTC), circuit, difficulty, total time, best lap, laps and cheat use.
+An unfinished instant replay reports that race details are not yet available.
+Archives from the earlier experimental
 multi-view format are not supported.
 
 The disk-staged recording prototype is opt-in via
 `M1_EXPERIMENTAL_STAGED_REPLAY=1`. It uses a helper process and a bounded
 shutdown wait, but helper startup can still block; interrupted publication may
-have an uncertain result. It is not production-ready. Saved replays group compressed
+have an uncertain result. It is not production-ready. The helper is included in
+macOS and Linux packages; experimental staging is unavailable on Windows and
+Android, where requesting it reports an error. Normal replay saving remains
+available. Saved replays group compressed
 scene pages to reduce disk usage. Progressive loading reads scene pages directly
 from shared compressed groups without recompressing each page. The synchronized
 group cache is bounded, and retained groups count against the scene-memory limit.

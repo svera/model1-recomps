@@ -764,13 +764,33 @@ inline std::string save_file(model1 &machine, const race_replay::race_recording 
 
 class background_save {
 public:
+	std::string saved(const std::shared_ptr<const race_replay::race_recording> &recording, bool &result) const
+	{
+		result = false;
+		if (!recording) return {};
+		for (const auto &[owner, path] : saved_recordings) {
+			if (owner.lock() != recording) continue;
+			std::error_code error;
+			result = std::filesystem::exists(path, error);
+			if (error) return "could not check saved replay " + path.string() + ": " + error.message();
+			break;
+		}
+		return {};
+	}
+
+	bool saving() const { return job.valid(); }
+
 	std::string start(model1 &machine, std::shared_ptr<const race_replay::race_recording> recording,
 		std::filesystem::path directory)
 	{
 		if (job.valid()) return "a replay save is already in progress";
 		if (!recording || !recording->metadata) return "replay race metadata is unavailable";
+		bool already_saved = false;
+		if (auto error = saved(recording, already_saved); !error.empty()) return error;
+		if (already_saved) return "this replay has already been saved";
 		try {
 			auto cancellation = recording->cancel_staged_save;
+			std::weak_ptr<const race_replay::race_recording> pending = recording;
 			std::unique_ptr<model1> presentation;
 			if (!recording->staged_save) {
 				presentation = make_presentation_machine(machine);
@@ -779,24 +799,25 @@ public:
 			job = std::async(std::launch::async,
 				[presentation = std::move(presentation), recording = std::move(recording),
 				 directory = std::move(directory)]() {
+					std::filesystem::path saved;
 					try {
 						if (recording->staged_save) {
-							std::filesystem::path saved;
 							if (auto error = recording->staged_save(*recording, directory, saved); !error.empty())
-								return "Could not save replay: " + error;
-							return "Replay saved: " + saved.filename().string();
+								return save_result{"Could not save replay: " + error, std::move(saved)};
+							return save_result{"Replay saved: " + saved.filename().string(), std::move(saved)};
 						}
 						std::vector<uint8_t> bytes;
 						if (auto error = encode_presentation(*presentation, *recording, bytes); !error.empty())
-							return "Could not save replay: " + error;
-						std::filesystem::path saved;
+							return save_result{"Could not save replay: " + error, {}};
 						if (auto error = replay_file_store::save(directory, recording->metadata->started_unix_seconds,
-							bytes, saved); !error.empty()) return "Could not save replay: " + error;
-						return "Replay saved: " + saved.filename().string();
+							bytes, saved); !error.empty())
+							return save_result{"Could not save replay: " + error, std::move(saved)};
+						return save_result{"Replay saved: " + saved.filename().string(), std::move(saved)};
 					} catch (const std::exception &error) {
-						return std::string("Could not save replay: ") + error.what();
+						return save_result{std::string("Could not save replay: ") + error.what(), std::move(saved)};
 					}
 				});
+			pending_recording = std::move(pending);
 			cancel = std::move(cancellation);
 			return {};
 		} catch (const std::exception &error) {
@@ -807,7 +828,9 @@ public:
 	bool poll(std::string &message)
 	{
 		if (!job.valid() || job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
-		message = job.get();
+		auto result = job.get();
+		message = std::move(result.message);
+		remember_path(std::move(result.path));
 		cancel = {};
 		return true;
 	}
@@ -819,16 +842,35 @@ public:
 				fprintf(stderr, "Replay save interrupted; publication status is unknown and a temporary file may remain.\n");
 				cancel();
 			}
-			const auto message = job.get();
+			auto result = job.get();
+			remember_path(std::move(result.path));
 			cancel = {};
-			fprintf(stderr, "%s\n", message.c_str());
+			fprintf(stderr, "%s\n", result.message.c_str());
 		}
 	}
 	~background_save() { finish(); }
 
 private:
-	std::future<std::string> job;
+	struct save_result {
+		std::string message;
+		std::filesystem::path path;
+	};
+	void remember_path(std::filesystem::path path)
+	{
+		if (!path.empty()) {
+			const auto recording = pending_recording.lock();
+			std::erase_if(saved_recordings, [&](const auto &entry) {
+				const auto owner = entry.first.lock();
+				return !owner || owner == recording;
+			});
+			if (recording) saved_recordings.emplace_back(recording, std::move(path));
+		}
+		pending_recording.reset();
+	}
+	std::future<save_result> job;
 	std::function<void()> cancel;
+	std::weak_ptr<const race_replay::race_recording> pending_recording;
+	std::vector<std::pair<std::weak_ptr<const race_replay::race_recording>, std::filesystem::path>> saved_recordings;
 };
 
 inline std::string load_file(model1 &machine, const std::filesystem::path &path,

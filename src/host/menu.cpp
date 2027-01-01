@@ -284,9 +284,18 @@ struct menu_listener : Rml::EventListener
 		if (!e || e->IsClassSet("info")) return;
 		const int i = atoi(e->GetId().c_str() + 1);
 		menu->select(i, false);
+		Rml::Element *target = ev.GetTargetElement();
+		Rml::Element *action = target;
+		while (action && action != e && !action->IsClassSet("row-action")) action = action->GetParentNode();
+		if (action && action != e)
+			menu->select_action(action->GetAttribute<int>("data-action", 0));
 		if (ev.GetId() == Rml::EventId::Click) {
 			const menu_item &it = menu->m_stack.back().items[i];
-			Rml::Element *t = ev.GetTargetElement();
+			if (!it.actions.empty()) {
+				if (action && action != e) menu->activate();
+				return;
+			}
+			Rml::Element *t = target;
 			bool back = false;
 			for (; t && t != e; t = t->GetParentNode()) back |= t->IsClassSet("back");
 			if (it.activate) menu->activate();
@@ -640,6 +649,7 @@ void game_menu::open(menu_page root, bool paused)
 	m_stack = { std::move(root) };
 	m_sel_stack.clear();
 	m_sel = first_selectable(m_stack.back());
+	m_action = 0;
 	build();
 	m->doc->Show();
 	m_open = true;
@@ -665,6 +675,7 @@ void game_menu::push(menu_page p)
 	m_sel_stack.push_back(m_sel);
 	m_stack.push_back(std::move(p));
 	m_sel = first_selectable(m_stack.back());
+	m_action = 0;
 	build();
 }
 
@@ -677,6 +688,7 @@ void game_menu::pop()
 	m_stack.pop_back();
 	m_sel = m_sel_stack.back();
 	m_sel_stack.pop_back();
+	m_action = 0;
 	build();
 }
 
@@ -686,6 +698,7 @@ void game_menu::replace(menu_page p, int sel)
 	m_stack.back() = std::move(p);
 	const menu_page &q = m_stack.back();
 	m_sel = sel >= 0 && sel < int(q.items.size()) && !q.items[sel].info ? sel : first_selectable(q);
+	m_action = 0;
 	if (m_open) build();
 }
 
@@ -705,9 +718,18 @@ void game_menu::build()
 		const menu_item &it = p.items[i];
 		const auto font = m->rom_replay_options && int(i) != m_sel ? rom_font::replay_option : rom_font::option;
 		rml += "<div class=\"row" + std::string(it.info ? " info" : "") + (it.heading ? " heading" : "") + (it.sub ? " sub" : "") +
-			   (it.separated ? " separated" : "") + (it.value ? " with-value" : "") + (int(i) == m_sel ? " selected" : "") +
+			   (it.separated ? " separated" : "") + (it.value ? " with-value" : "") +
+			   (!it.actions.empty() ? " with-actions" : "") + (int(i) == m_sel ? " selected" : "") +
 			   "\" id=\"r" + std::to_string(i) + "\"><span class=\"label\">" +
-			   rom_text(it.label, m->rom_options && !it.info, font) + "</span>";
+			   rom_text(it.label, m->rom_options && !it.info && it.actions.empty(), font) + "</span>";
+		if (!it.actions.empty()) {
+			rml += "<span class=\"row-actions\">";
+			for (size_t a = 0; a < it.actions.size(); ++a)
+				rml += "<span class=\"row-action" + std::string(int(a) == (int(i) == m_sel ? m_action : 0) ? " action-active" : "") +
+					"\" data-action=\"" + std::to_string(a) + "\" id=\"r" + std::to_string(i) + "a" +
+					std::to_string(a) + "\">" + rom_text(it.actions[a].label, m->rom_options, font) + "</span>";
+			rml += "</span>";
+		}
 		if (it.value) {
 			rml += "<span class=\"value\">";
 			const bool arrows = it.change && !(m_capture && int(i) == m_sel);   // (not while it's being typed into)
@@ -779,7 +801,14 @@ void game_menu::show_help()
 		return;
 	}
 	const menu_page &p = m_stack.back();
-	const std::string &h = m_sel < int(p.items.size()) && !p.items[m_sel].help.empty() ? p.items[m_sel].help : p.note;
+	const std::string *help = &p.note;
+	if (m_sel >= 0 && size_t(m_sel) < p.items.size()) {
+		const auto &item = p.items[m_sel];
+		if (!item.help.empty()) help = &item.help;
+		if (m_action >= 0 && size_t(m_action) < item.actions.size() && !item.actions[m_action].help.empty())
+			help = &item.actions[m_action].help;
+	}
+	const std::string &h = *help;
 	const std::string text = rom_text(h, m->rom_descriptions, rom_font::description, &used_rom);
 	note->SetClass("rom-description", used_rom);
 	note->SetInnerRML(text);
@@ -943,12 +972,26 @@ void game_menu::select(int i, bool scroll)
 		if (m->rom_replay_options) set_option_border(old, true);
 	}
 	m_sel = i;
+	m_action = 0;
 	if (auto *e = m->doc->GetElementById("r" + std::to_string(m_sel))) {
 		e->SetClass("selected", true);
 		if (m->rom_replay_options) set_option_border(e, false);
 	}
+	select_action(0);
 	show_help();
 	if (scroll) scroll_to_selected();
+}
+
+void game_menu::select_action(int i)
+{
+	if (m_stack.empty() || m_sel < 0 || size_t(m_sel) >= m_stack.back().items.size()) return;
+	const auto &actions = m_stack.back().items[m_sel].actions;
+	if (i < 0 || size_t(i) >= actions.size()) return;
+	m_action = i;
+	for (size_t a = 0; a < actions.size(); ++a)
+		if (auto *e = m->doc->GetElementById("r" + std::to_string(m_sel) + "a" + std::to_string(a)))
+			e->SetClass("action-active", int(a) == m_action);
+	show_help();
 }
 
 void game_menu::move(int d)
@@ -996,6 +1039,11 @@ void game_menu::click_change(int d)
 void game_menu::change(int d)
 {
 	if (m_stack.empty() || size_t(m_sel) >= m_stack.back().items.size()) return;   // (no page open: nothing to change)
+	const auto &actions = m_stack.back().items[m_sel].actions;
+	if (!actions.empty()) {
+		select_action(std::clamp(m_action + d, 0, int(actions.size()) - 1));
+		return;
+	}
 	auto f = m_stack.back().items[m_sel].change;   // a copy: it may rebuild the pages
 	if (!f) return;
 	f(d);
@@ -1016,7 +1064,11 @@ void game_menu::clear()
 void game_menu::activate()
 {
 	const menu_item &it = m_stack.back().items[m_sel];
-	if (it.activate) {
+	if (!it.actions.empty()) {
+		auto f = it.actions[m_action].activate;
+		if (f) f();
+		if (m_open) refresh();
+	} else if (it.activate) {
 		auto f = it.activate;                     // a copy: it may push, pop or close
 		f();
 		if (m_open) refresh();

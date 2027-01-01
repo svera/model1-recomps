@@ -1,6 +1,15 @@
 #pragma once
 
+#ifndef M1_REPLAY_STAGING_SUPPORTED
+#if defined(_WIN32) || defined(__ANDROID__)
+#define M1_REPLAY_STAGING_SUPPORTED 0
+#else
+#define M1_REPLAY_STAGING_SUPPORTED 1
+#endif
+#endif
+#if M1_REPLAY_STAGING_SUPPORTED
 #include "replay_stage_io.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -13,8 +22,10 @@
 #include <stdexcept>
 #include <ctime>
 #include <filesystem>
+#if M1_REPLAY_STAGING_SUPPORTED
 #include <fcntl.h>
 #include <unistd.h>
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -24,6 +35,8 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <chrono>
+#include <thread>
 #include <zlib.h>
 
 namespace replay_blocks {
@@ -76,10 +89,14 @@ inline std::string staged_test_delay(const char *variable)
 	const unsigned long microseconds = std::strtoul(value, &end, 10);
 	if (errno || end == value || *end || microseconds > 1000000)
 		return std::string("invalid benchmark latency: ") + variable;
+#if M1_REPLAY_STAGING_SUPPORTED
 	timespec remaining{time_t(microseconds / 1000000), long((microseconds % 1000000) * 1000)};
 	while (nanosleep(&remaining, &remaining) != 0) {
 		if (errno != EINTR) return std::string("benchmark delay failed: ") + strerror(errno);
 	}
+#else
+	std::this_thread::sleep_for(std::chrono::microseconds(microseconds));
+#endif
 	return {};
 }
 
@@ -106,6 +123,7 @@ public:
 	explicit builder(const std::filesystem::path &directory) : disk(!directory.empty())
 	{
 		if (!disk) return;
+#if M1_REPLAY_STAGING_SUPPORTED
 		const std::string name = (directory / "stage-XXXXXX").string();
 		std::vector<char> path(name.begin(), name.end());
 		path.push_back('\0');
@@ -119,7 +137,11 @@ public:
 		m_archive.staged_loader = [this](size_t index, std::vector<uint8_t> &data) {
 			return read_block(uint32_t(index), data);
 		};
+#else
+		throw std::runtime_error("experimental replay staging is unavailable on this platform");
+#endif
 	}
+#if M1_REPLAY_STAGING_SUPPORTED
 	builder(const std::filesystem::path &directory, std::shared_ptr<replay_stage_io::client> client)
 		: disk(true), stage_client(std::move(client))
 	{
@@ -129,7 +151,9 @@ public:
 			return read_block(uint32_t(index), data);
 		};
 	}
+#endif
 	~builder() {
+#if M1_REPLAY_STAGING_SUPPORTED
 		if (fd >= 0) close(fd);
 		if (!output_temp.empty()) {
 			if (stage_client) {
@@ -137,6 +161,7 @@ public:
 					fprintf(stderr, "replay temporary output cleanup failed: %s\n", error.c_str());
 			} else unlink(output_temp.c_str());
 		}
+#endif
 	}
 	builder(const builder &) = delete;
 	builder &operator=(const builder &) = delete;
@@ -222,6 +247,7 @@ public:
 	}
 	std::string publish(const std::filesystem::path &dir, int64_t started, std::filesystem::path &path)
 	{
+#if M1_REPLAY_STAGING_SUPPORTED
 		if (started <= 0 || output_temp.empty() || !output_ready) return "invalid streamed replay publication";
 		if (stage_client) {
 			if (dir != stream_directory) return "streamed replay output directory differs from publication directory";
@@ -251,13 +277,22 @@ public:
 			if (errno != EEXIST) return std::string("replay publication failed: ") + strerror(errno);
 		}
 		return "replay filename limit reached";
+#else
+		return "experimental replay staging is unavailable on this platform";
+#endif
 	}
 	size_t staged_bytes() const { return disk ? m_total : 0; }
 	size_t staging_reads() const { return read_count; }
 	size_t staging_writes() const { return write_count; }
 	size_t staging_cache_hits() const { return block_cache_hits; }
 	size_t staging_cache_bytes() const { return block_cache_bytes; }
-	bool cancelled() const { return stage_client && stage_client->is_cancelled(); }
+	bool cancelled() const {
+#if M1_REPLAY_STAGING_SUPPORTED
+		return stage_client && stage_client->is_cancelled();
+#else
+		return false;
+#endif
+	}
 	size_t dedup_index_estimate() const
 	{
 		return m_index.bucket_count() * sizeof(void *) +
@@ -288,9 +323,13 @@ private:
 		: m_archive(source.m_archive), page_sizes(source.page_sizes), grouped_pages(source.grouped_pages),
 		  m_total(source.m_total), m_references(source.m_references),
 		  pending(source.pending), flushed_bytes(source.flushed_bytes), disk(source.disk),
-		  offsets(source.offsets), lengths(source.lengths), stage_client(source.stage_client)
+		  offsets(source.offsets), lengths(source.lengths)
+#if M1_REPLAY_STAGING_SUPPORTED
+		  , stage_client(source.stage_client)
+#endif
 	{
 		if (!disk) return;
+#if M1_REPLAY_STAGING_SUPPORTED
 		m_archive.staged_loader = [this](size_t index, std::vector<uint8_t> &data) {
 			return read_block(uint32_t(index), data);
 		};
@@ -298,9 +337,13 @@ private:
 			fd = dup(source.fd);
 			if (fd < 0) throw std::runtime_error(std::string("cannot duplicate staging file: ") + strerror(errno));
 		}
+#else
+		throw std::runtime_error("experimental replay staging is unavailable on this platform");
+#endif
 	}
 	std::string flush_staging()
 	{
+#if M1_REPLAY_STAGING_SUPPORTED
 		size_t written = 0;
 		while (written < pending.size()) {
 			if (auto error = staged_test_delay("M1_BENCH_WRITE_DELAY_US"); !error.empty()) return error;
@@ -321,10 +364,14 @@ private:
 		flushed_bytes += written;
 		pending.clear();
 		return {};
+#else
+		return "experimental replay staging is unavailable on this platform";
+#endif
 	}
 
 	std::string read_block(uint32_t index, std::vector<uint8_t> &output) const
 	{
+#if M1_REPLAY_STAGING_SUPPORTED
 		if (reading_staged_scene && std::getenv("M1_BENCH_FAIL_READ")) {
 			errno = EIO;
 			return std::string("staging read failed: ") + strerror(errno);
@@ -358,9 +405,13 @@ private:
 			++read_count;
 		}
 		return {};
+#else
+		return "experimental replay staging is unavailable on this platform";
+#endif
 	}
 	std::string read_cached(size_t offset, std::span<uint8_t> output) const
 	{
+#if M1_REPLAY_STAGING_SUPPORTED
 		size_t done = 0;
 		while (done < output.size()) {
 			const size_t position = offset + done;
@@ -415,6 +466,9 @@ private:
 			done += count;
 		}
 		return {};
+#else
+		return "experimental replay staging is unavailable on this platform";
+#endif
 	}
 	struct cached_block {
 		size_t offset;
@@ -429,10 +483,14 @@ private:
 	std::vector<uint8_t> pending;
 	size_t flushed_bytes = 0;
 	bool disk = false;
+#if M1_REPLAY_STAGING_SUPPORTED
 	int fd = -1;
+#endif
 	std::vector<size_t> offsets;
 	std::vector<uint32_t> lengths;
+#if M1_REPLAY_STAGING_SUPPORTED
 	std::shared_ptr<replay_stage_io::client> stage_client;
+#endif
 	mutable size_t read_count = 0;
 	static constexpr size_t block_cache_limit = 8 * 1024 * 1024;
 	static constexpr size_t read_ahead_bytes = 64 * 1024;
@@ -441,7 +499,9 @@ private:
 	mutable size_t block_cache_bytes = 0, block_cache_hits = 0;
 	size_t write_count = 0;
 	std::string output_temp;
+#if M1_REPLAY_STAGING_SUPPORTED
 	bool output_ready = false;
+#endif
 	std::filesystem::path stream_directory;
 };
 
@@ -720,6 +780,7 @@ inline std::string builder::finish_stream()
 
 inline std::string builder::finish_stream(const std::filesystem::path &directory)
 {
+#if M1_REPLAY_STAGING_SUPPORTED
 	if (!disk || directory.empty() || !output_temp.empty()) return "invalid streamed replay output";
 	if (auto error = flush_staging(); !error.empty()) return error;
 	int dest = -1;
@@ -855,6 +916,9 @@ inline std::string builder::finish_stream(const std::filesystem::path &directory
 		output_temp.clear();
 	} else output_ready = true;
 	return error;
+#else
+	return "experimental replay staging is unavailable on this platform";
+#endif
 }
 
 class grouped_page_loader {

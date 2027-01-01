@@ -166,11 +166,19 @@ $(BIN)/replay_block_codec_test: $(OBJ)/tests/replay_block_codec_test.o
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
 $(BIN)/replay_fields_test: $(OBJ)/tests/replay_fields_test.o
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
+$(OBJ)/tests/replay_block_codec_no_staging_test.o: tests/replay_block_codec_test.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -DM1_REPLAY_STAGING_SUPPORTED=0 -MMD -c $< -o $@
+$(BIN)/replay_block_codec_no_staging_test: $(OBJ)/tests/replay_block_codec_no_staging_test.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
 $(BIN)/replay-stage-helper: $(OBJ)/src/host/replay_stage_helper.o
 	$(CXX) $(CXXFLAGS) $^ -o $@
+ifneq ($(TARGET_OS),windows)
 $(BIN)/vr-native $(BIN)/vr_local_host_test: | $(BIN)/replay-stage-helper
-test-replay-block-codec: $(BIN)/replay_block_codec_test $(BIN)/replay_fields_test
+endif
+test-replay-block-codec: $(BIN)/replay_block_codec_test $(BIN)/replay_block_codec_no_staging_test $(BIN)/replay_fields_test
 	$(BIN)/replay_block_codec_test
+	$(BIN)/replay_block_codec_no_staging_test
 	$(BIN)/replay_fields_test
 .PHONY: test-replay-block-codec
 

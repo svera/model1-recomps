@@ -412,7 +412,8 @@ std::string replay_started_label(int64_t unix_seconds)
 		<< std::setw(2) << unsigned(date.month()) << '-'
 		<< std::setw(2) << unsigned(date.day()) << ' '
 		<< std::setw(2) << time.hours().count() << ':'
-		<< std::setw(2) << time.minutes().count() << " UTC";
+		<< std::setw(2) << time.minutes().count() << ':'
+		<< std::setw(2) << time.seconds().count() << " UTC";
 	return label.str();
 }
 
@@ -422,6 +423,38 @@ std::string replay_race_time(uint32_t ticks)
 	const std::string fraction = std::to_string(centiseconds % 100);
 	return race_replay::time_label(centiseconds / 100) + "." +
 		(fraction.size() == 1 ? "0" : "") + fraction;
+}
+
+menu_item replay_info_item(game_menu &menu, const race_replay::race_player &player)
+{
+	menu_page page{"Replay info", "", {}};
+	const auto add_info = [&](std::string text) {
+		// Selectable rows let controllers scroll through all details on small screens.
+		page.items.push_back({std::move(text), "Recorded race detail."});
+	};
+	const auto *recording = player.recording();
+	if (!recording) {
+		add_info("Replay information is unavailable.");
+	} else {
+		if (recording->metadata) {
+			const auto &race = *recording->metadata;
+			static constexpr const char *courses[] = {"Beginner", "Medium", "Expert"};
+			static constexpr const char *difficulties[] = {"Easy", "Normal", "Hard", "Hardest"};
+			add_info("Date: " + replay_started_label(race.started_unix_seconds));
+			add_info("Circuit: " + std::string(race.course < std::size(courses) ? courses[race.course] : "Unknown"));
+			add_info("Difficulty: " + std::string(race.difficulty < std::size(difficulties) ? difficulties[race.difficulty] : "Unknown"));
+			add_info("Total: " + replay_race_time(race.total_ticks));
+			add_info("Best lap: " + replay_race_time(race.best_lap_ticks));
+			add_info("Laps: " + std::to_string(race.laps));
+		} else {
+			add_info("Race details are unavailable until the race is finished.");
+		}
+		add_info(std::string("Cheats: ") + (recording->cheats_used ? "Used" : "None"));
+	}
+	page.items.push_back({"Back", "Return to the replay menu.", {}, {}, [&menu] { menu.pop(); }});
+	return {"Replay info", "Show the recorded race details.", {}, {}, [&menu, page = std::move(page)] {
+		menu.push(page);
+	}};
 }
 
 menu_page replay_result_page(game_menu &menu, const std::string &message, const char *title = "Replay")
@@ -446,6 +479,32 @@ void show_replay_save_result(game_menu &menu, const std::string &message)
 	} else if (!menu.update_page(replay_result_page(menu, message, "Saving replay"))) {
 		show_replay_result(menu, message);
 	}
+}
+
+std::optional<menu_item> replay_save_item(game_menu &menu, model1 &machine,
+	race_replay_file::background_save &save, std::shared_ptr<const race_replay::race_recording> recording,
+	const std::filesystem::path &directory)
+{
+	if (!recording || !recording->metadata) return std::nullopt;
+	bool already_saved = false;
+	if (const auto error = save.saved(recording, already_saved); !error.empty()) {
+		menu_item item{"Could not check replay: " + error};
+		item.info = true;
+		return item;
+	}
+	if (already_saved) return std::nullopt;
+	if (save.saving()) {
+		menu_item item{"Saving replay..."};
+		item.info = true;
+		return item;
+	}
+	return menu_item{"Save replay", "Save the completed race to disk.", {}, {},
+		[&menu, &machine, &save, recording = std::move(recording), directory] {
+			const auto error = save.start(machine, recording, directory);
+			if (error.empty())
+				menu.push(replay_result_page(menu, "Saving replay in the background.", "Saving replay"));
+			else show_replay_result(menu, "Could not save replay: " + error);
+		}};
 }
 
 void poll_replay_load(game_menu &menu, race_replay_file::background_load &load,
@@ -475,15 +534,28 @@ class saved_replays_menu : public std::enable_shared_from_this<saved_replays_men
 public:
 	saved_replays_menu(game_menu &menu, std::filesystem::path directory,
 		std::function<void(const std::filesystem::path &)> play,
-		std::function<bool()> last_available, std::function<void()> watch_last,
-		std::optional<menu_item> save)
+		std::function<bool()> last_available, std::function<void()> watch_last)
 		: menu(menu), directory(std::move(directory)), play(std::move(play)),
-		  last_available(std::move(last_available)), watch_last(std::move(watch_last)), save(std::move(save)) {}
+		  last_available(std::move(last_available)), watch_last(std::move(watch_last)) {}
 
-	void refresh(std::optional<menu_item> save_item)
+	void refresh(std::function<std::optional<menu_item>()> save_item)
 	{
 		save = std::move(save_item);
-		if (catalog.valid()) return;
+		refresh();
+	}
+
+	void refresh()
+	{
+		dirty = true;
+		if (catalog.valid()) {
+			rescan = true;
+			return;
+		}
+		start_catalog();
+	}
+
+	void start_catalog()
+	{
 		files.clear();
 		errors.clear();
 		catalog_error.clear();
@@ -500,27 +572,40 @@ public:
 
 	void poll()
 	{
-		if (!catalog.valid() || catalog.wait_for(std::chrono::seconds(0)) != std::future_status::ready ||
-			!menu.page_visible("Replays")) return;
-		try {
-			auto result = catalog.get();
-			files = std::move(result.files);
-			errors = std::move(result.errors);
-			catalog_error = std::move(result.error);
-		} catch (const std::exception &error) {
-			catalog_error = error.what();
+		if (!menu.page_visible("Replays")) return;
+		if (catalog.valid()) {
+			if (catalog.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+			try {
+				auto result = catalog.get();
+				files = std::move(result.files);
+				errors = std::move(result.errors);
+				catalog_error = std::move(result.error);
+			} catch (const std::exception &error) {
+				catalog_error = error.what();
+			}
+			if (rescan) {
+				rescan = false;
+				start_catalog();
+			}
+			dirty = true;
 		}
-		if (menu.is_open()) menu.update_page(page());
+		if (dirty) {
+			dirty = false;
+			menu.update_page(page());
+		}
 	}
 
 	menu_page page()
 	{
 		auto self = shared_from_this();
-		menu_page page{"Replays", "Select a race to play it, or choose Delete to remove it.", {}};
+		menu_page page{"Replays", "Choose Play or Delete with Left / Right.", {}};
 		if (last_available())
 			page.items.push_back({"Watch last race", "Watch the completed race from the beginning.",
 				{}, {}, [self] { self->watch_last(); }});
-		if (save) page.items.push_back(*save);
+		if (save) {
+			auto item = save();
+			if (item) page.items.push_back(std::move(*item));
+		}
 		if (catalog.valid()) {
 			menu_item item{"Loading saved replays..."};
 			item.info = true;
@@ -537,30 +622,17 @@ public:
 		}
 		for (const auto &file : files) {
 			const auto &metadata = file.metadata;
-			static constexpr const char *courses[] = {"Beginner", "Medium", "Expert"};
-			static constexpr const char *difficulties[] = {"Easy", "Normal", "Hard", "Hardest"};
-			const std::string title = replay_started_label(metadata.race.started_unix_seconds) + "  " +
-				courses[metadata.race.course] + " / " + difficulties[metadata.race.difficulty];
-			const std::string details = "Best lap: " + replay_race_time(metadata.race.best_lap_ticks) +
-				"   Total: " + replay_race_time(metadata.race.total_ticks) +
-				"   Laps: " + std::to_string(metadata.race.laps) +
-				"   Cheats: " + (metadata.cheats_used ? "Used" : "None");
-			menu_item heading{title};
-			heading.info = true;
-			heading.heading = true;
-			page.items.push_back(std::move(heading));
-			menu_item detail{details};
-			detail.info = true;
-			detail.sub = true;
-			page.items.push_back(std::move(detail));
-			page.items.push_back({"Play", "Play this saved race.", {}, {}, [self, path = file.path] {
-				self->play(path);
-			}});
-			menu_item remove{"Delete", "Ask before permanently deleting this recording.", {}, {},
-				[self, path = file.path] { self->confirm_delete(path); }};
-			remove.sub = true;
-			remove.separated = true;
-			page.items.push_back(std::move(remove));
+			const std::string details = "Total: " + replay_race_time(metadata.race.total_ticks) +
+				"   Best lap: " + replay_race_time(metadata.race.best_lap_ticks) +
+				"   Laps: " + std::to_string(metadata.race.laps);
+			menu_item entry{details};
+			entry.actions = {
+				{"Play", "Play this saved race. Use Left / Right to choose an action.",
+					[self, path = file.path] { self->play(path); }},
+				{"Delete", "Ask before permanently deleting this recording.",
+					[self, path = file.path] { self->confirm_delete(path); }}
+			};
+			page.items.push_back(std::move(entry));
 		}
 		for (const auto &error : errors) {
 			menu_item item{"Unavailable: " + error};
@@ -595,7 +667,7 @@ private:
 				}
 				self->menu.toast("Replay deleted: " + path.filename().string());
 				self->menu.pop();
-				self->refresh(self->save);
+				self->refresh();
 				self->menu.replace(self->page(), 0);
 			}};
 		remove.separated = true;
@@ -608,7 +680,8 @@ private:
 	std::function<void(const std::filesystem::path &)> play;
 	std::function<bool()> last_available;
 	std::function<void()> watch_last;
-	std::optional<menu_item> save;
+	std::function<std::optional<menu_item>()> save;
+	bool dirty = false, rescan = false;
 	struct catalog_result {
 		std::vector<race_replay_file::catalog_entry> files;
 		std::vector<std::string> errors;
@@ -3129,6 +3202,12 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			}});
 			if (solo_replay)
 				page.items.push_back({"Back to replay", "Close the menu and return to replay.", {}, {}, [&] { join_overlay.close(); }});
+			for (int p = 0; p < cabinet_count; ++p) {
+				if (cabinets[p]->replay_active && cabinets[p]->replay_session->player()) {
+					page.items.push_back(replay_info_item(join_overlay, *cabinets[p]->replay_session->player()));
+					break;
+				}
+			}
 			if (!solo_replay) page.items.push_back(quit_item([&] { running = false; }));
 			return page;
 		}
@@ -3178,19 +3257,15 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			page.items.push_back({"Replays", "Browse saved Virtua Racing races and their results.", {}, {},
 				[&] {
 					const auto directory = std::filesystem::path(data_dir) / "replays";
-					std::optional<menu_item> save;
+					std::function<std::optional<menu_item>()> save;
 					bool racing = false;
 					for (int p = 0; p < cabinet_count; ++p) racing |= cabinets[p]->game->in_active_race();
 					if (!racing && !cabinets[0]->replay_active && completed_race_replay_available(*cabinets[0]->game)) {
 						const auto recording = cabinets[0]->game->replay()->race_recording(true);
 						if (recording && recording->metadata)
-							save = menu_item{"Save replay", "Save the primary cabinet's completed race to disk.", {}, {}, [&, recording] {
-								const auto error = replay_save.start(cabinets[0]->machine, recording,
-									std::filesystem::path(data_dir) / "replays");
-								if (error.empty())
-									join_overlay.push(replay_result_page(join_overlay, "Saving replay in the background.", "Saving replay"));
-								else show_replay_result(join_overlay, "Could not save replay: " + error);
-							}};
+							save = [&, recording, directory] {
+								return replay_save_item(join_overlay, cabinets[0]->machine, replay_save, recording, directory);
+							};
 					}
 					if (!replays) replays = std::make_shared<saved_replays_menu>(join_overlay, directory,
 						[&](const std::filesystem::path &path) {
@@ -3211,7 +3286,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 									!completed_race_replay_available(*cabinets[p]->game)) return false;
 							return true;
 						},
-						[&] { watch_replay_requested = true; join_overlay.close(); }, std::nullopt);
+						[&] { watch_replay_requested = true; join_overlay.close(); });
 					replays->refresh(std::move(save));
 					join_overlay.push(replays->page());
 				}});
@@ -4155,7 +4230,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 		}
 #endif
 		std::string replay_save_message;
-		if (replay_save.poll(replay_save_message)) show_replay_save_result(join_overlay, replay_save_message);
+		if (replay_save.poll(replay_save_message)) {
+			if (replays) replays->refresh();
+			show_replay_save_result(join_overlay, replay_save_message);
+		}
 		if (replays) replays->poll();
 		poll_replay_load(join_overlay, replay_load, [&] {
 			return cabinet_count == 1 && !network_cabinet.active() && lan.role() == LAN_OFF &&
@@ -7912,6 +7990,8 @@ int main(int argc, char **argv)
 			} });
 			if (solo_replay)
 				p.items.push_back({ "Back to replay", "Close the menu and return to replay.", {}, {}, [&] { menu.close(); } });
+			if (race_session->player())
+				p.items.push_back(replay_info_item(menu, *race_session->player()));
 			if (!solo_replay) p.items.push_back(quit_item([&] { running = false; }));
 			return p;
 		}
@@ -7957,17 +8037,13 @@ int main(int argc, char **argv)
 			p.items.push_back({ "Replays", "Browse saved Virtua Racing races and their results.", {}, {},
 				[&] {
 					const auto directory = std::filesystem::path(game_ctx.data_dir) / "replays";
-					std::optional<menu_item> save;
+					std::function<std::optional<menu_item>()> save;
 					if (!game_part.in_active_race() && completed_race_replay_available(game_part)) {
 						const auto recording = game_part.replay()->race_recording(true);
 						if (recording && recording->metadata)
-							save = menu_item{"Save replay", "Save the completed race to disk.", {}, {}, [&, recording] {
-								const auto error = replay_save.start(m, recording,
-									std::filesystem::path(game_ctx.data_dir) / "replays");
-								if (error.empty())
-									menu.push(replay_result_page(menu, "Saving replay in the background.", "Saving replay"));
-								else show_replay_result(menu, "Could not save replay: " + error);
-							}};
+							save = [&, recording, directory] {
+								return replay_save_item(menu, m, replay_save, recording, directory);
+							};
 					}
 					if (!replays) replays = std::make_shared<saved_replays_menu>(menu, directory,
 						[&](const std::filesystem::path &path) {
@@ -7985,7 +8061,7 @@ int main(int argc, char **argv)
 							return !race_replay_active && !game_part.in_active_race() &&
 								completed_race_replay_available(game_part);
 						},
-						[&] { watch_replay_requested = true; menu.close(); }, std::nullopt);
+						[&] { watch_replay_requested = true; menu.close(); });
 					replays->refresh(std::move(save));
 					menu.push(replays->page());
 				} });
@@ -8635,7 +8711,10 @@ int main(int argc, char **argv)
 		}
 #endif
 		std::string replay_save_message;
-		if (replay_save.poll(replay_save_message)) show_replay_save_result(menu, replay_save_message);
+		if (replay_save.poll(replay_save_message)) {
+			if (replays) replays->refresh();
+			show_replay_save_result(menu, replay_save_message);
+		}
 		if (replays) replays->poll();
 		if (link.failed()) break;
 		if (controller_restart_pending) {

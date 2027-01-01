@@ -231,6 +231,7 @@ int main()
 		assert(decode(grouped, restored, true).empty());
 		assert(replay_pages::read_delta_page(restored, next_page, decoded_page).empty() && decoded_page == page);
 	}
+#if M1_REPLAY_STAGING_SUPPORTED
 	{
 		const auto directory = std::filesystem::temp_directory_path() /
 			("m1-grouped-save-test-" +
@@ -262,6 +263,17 @@ int main()
 		}
 		assert(std::filesystem::remove(directory));
 	}
+#else
+	{
+		bool rejected = false;
+		try {
+			builder staged(std::filesystem::temp_directory_path());
+		} catch (const std::runtime_error &error) {
+			rejected = std::string(error.what()) == "experimental replay staging is unavailable on this platform";
+		}
+		assert(rejected);
+	}
+#endif
 	{
 		auto legacy = bytes;
 		legacy[8] = 1;

@@ -9,6 +9,13 @@
 #include <vector>
 
 // One line of a page.
+struct menu_action
+{
+	std::string label;
+	std::string help;
+	std::function<void()> activate;
+};
+
 struct menu_item
 {
 	std::string label;
@@ -22,6 +29,7 @@ struct menu_item
 	bool sub = false;                     // a row belonging to the one above it
 	std::function<std::string()> below;   // a line under the row when not empty (a mistake to put right)
 	bool separated = false;               // extra space before this row
+	std::vector<menu_action> actions;     // separate actions to the right of the label
 };
 
 struct menu_page
@@ -114,6 +122,7 @@ private:
 	std::vector<menu_page> m_stack;
 	std::vector<int> m_sel_stack;
 	int m_sel = 0;
+	int m_action = 0;
 	int m_stick_x = 0, m_stick_y = 0;    // the left stick's last direction, for edges
 	bool m_pointer_moved = false;        // a mouse motion since the last key, pad, wheel or page build: only then does a
 	                                     // row under the pointer select itself
@@ -130,6 +139,7 @@ private:
 	void scroll_to_selected();
 	void move(int d);
 	void select(int i, bool scroll = true);   // (scroll false: the pointer's row, in view already)
+	void select_action(int i);
 	void change(int d);
 	void click_change(int d);   // (a mouse click on a choice)
 	void activate();

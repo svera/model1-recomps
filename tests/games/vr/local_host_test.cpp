@@ -84,6 +84,9 @@ struct model1_video_test
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
 		assert(!replay.race_recording_error().empty());
+#if !M1_REPLAY_STAGING_SUPPORTED
+		assert(replay.race_recording_error() == "Experimental replay staging is unavailable on this platform.");
+#endif
 		assert(!replay.race_recording(false));
 		puts("VR staged replay: storage creation failure stops recording");
 	}
@@ -293,14 +296,48 @@ struct model1_video_test
 			const uint64_t live_frame_before_save = machine.frame_number();
 			const uint8_t live_ram_before_save = machine.work_ram()[0x1138];
 			assert(race_replay_file::save_file(machine, *completed, directory, saved_path).empty());
-			if (staged_test) {
+			{
 				race_replay_file::background_save background;
-				assert(background.start(machine, completed, directory).empty());
+				auto failed = std::make_shared<race_replay::race_recording>();
+				failed->metadata = completed->metadata;
+				failed->staged_save = [](const auto &, const auto &, auto &) { return "test save failure"; };
 				std::string message;
-				for (int i = 0; i < 10000 && !background.poll(message); ++i)
-					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				const auto wait_save = [&] {
+					message.clear();
+					for (int i = 0; i < 10000 && !background.poll(message); ++i)
+						std::this_thread::sleep_for(std::chrono::milliseconds(1));
+					assert(!message.empty());
+				};
+				bool already_saved = true;
+				assert(background.start(machine, failed, directory).empty());
+				wait_save();
+				assert(message == "Could not save replay: test save failure");
+				assert(background.saved(failed, already_saved).empty() && !already_saved);
+				failed->staged_save = [saved_path](const auto &, const auto &, auto &published) {
+					published = saved_path;
+					return "test post-publication failure";
+				};
+				assert(background.start(machine, failed, directory).empty());
+				wait_save();
+				assert(message == "Could not save replay: test post-publication failure");
+				assert(background.saved(failed, already_saved).empty() && already_saved);
+				assert(background.start(machine, failed, directory) == "this replay has already been saved");
+
+				assert(background.start(machine, completed, directory).empty());
+				assert(background.start(machine, completed, directory) == "a replay save is already in progress");
+				wait_save();
 				assert(message.rfind("Replay saved: ", 0) == 0);
-				assert(replay_file_store::remove(directory / message.substr(14)).empty());
+				auto background_path = directory / message.substr(14);
+				assert(background.saved(completed, already_saved).empty() && already_saved);
+				assert(background.saved(failed, already_saved).empty() && already_saved);
+				assert(background.start(machine, completed, directory) == "this replay has already been saved");
+				assert(replay_file_store::remove(background_path).empty());
+				assert(background.saved(completed, already_saved).empty() && !already_saved);
+				assert(background.start(machine, completed, directory).empty());
+				wait_save();
+				assert(message.rfind("Replay saved: ", 0) == 0);
+				background_path = directory / message.substr(14);
+				assert(replay_file_store::remove(background_path).empty());
 			}
 			assert(machine.frame_number() == live_frame_before_save &&
 				machine.work_ram()[0x1138] == live_ram_before_save);
@@ -332,6 +369,9 @@ struct model1_video_test
 			assert(!saved_session->start(false, false, 0, false, true).empty());
 			assert(saved_session->start_recording(loaded, false, 0, false, true).empty());
 			assert(!saved_session->instant() && saved_session->player() &&
+				saved_session->player()->recording() == loaded.get() &&
+				saved_session->player()->recording()->metadata == completed->metadata &&
+				saved_session->player()->recording()->cheats_used == completed->cheats_used &&
 				saved_session->player()->length() == loaded->frames.size() &&
 				saved_session->player()->position() == 0);
 			saved_session->machine()->run_cpu = [](int) { assert(false && "saved replay must not run the CPU"); };
@@ -3845,6 +3885,7 @@ static void replay_session_checks(model1 &live, replay_support &source, bool sim
 	model1_video_test::check_camera_inputs(*session->machine(), live);
 	assert(session->instant() && session->paused());
 	assert(!session->frame_stepping());
+	assert(session->player()->recording() == recording.get() && !session->player()->recording()->metadata);
 	assert(session->player()->position() == length);
 	assert(session->start(false, true, 0, false, true) == "replay is already active");
 	session->machine()->run_cpu = [](int) { assert(false && "replay session must not run the CPU"); };

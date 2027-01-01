@@ -1592,8 +1592,73 @@ static void replay_rom_control_checks(SDL_Window *window, SDL_Renderer *renderer
 	assert(toast->GetInnerRML().find("&lt;") != std::string::npos);
 }
 
+static void menu_inline_action_checks(SDL_Window *window, SDL_Renderer *renderer)
+{
+	game_menu menu;
+	assert(menu.init(window, renderer, "assets"));
+	auto *doc = Rml::GetContext("menu")->GetDocument(0);
+	int played = -1, deleted = -1;
+	menu_page page{"Replays", "", {}};
+	for (int i = 0; i < 2; ++i) {
+		menu_item item{"Race " + std::to_string(i)};
+		item.actions = {
+			{"Play", "Play this race.", [&, i] { played = i; }},
+			{"Delete", "Delete this race.", [&, i] { deleted = i; }}
+		};
+		page.items.push_back(std::move(item));
+	}
+	page.items.push_back({"Back", "", {}, {}, [&] { menu.close(); }});
+	menu.open(std::move(page));
+	const auto key = [&](SDL_Scancode code) {
+		SDL_Event event{};
+		event.type = SDL_EVENT_KEY_DOWN;
+		event.key.scancode = code;
+		assert(menu.handle_event(event));
+	};
+	assert(doc->GetElementById("r0a0")->IsClassSet("action-active"));
+	key(SDL_SCANCODE_RETURN);
+	assert(played == 0 && deleted == -1);
+	key(SDL_SCANCODE_RIGHT);
+	assert(doc->GetElementById("r0a1")->IsClassSet("action-active"));
+	key(SDL_SCANCODE_RETURN);
+	assert(deleted == 0);
+	key(SDL_SCANCODE_DOWN);
+	assert(doc->GetElementById("r1a0")->IsClassSet("action-active"));
+	key(SDL_SCANCODE_RETURN);
+	assert(played == 1);
+	doc->GetElementById("r0a1")->DispatchEvent("click", {});
+	assert(deleted == 0 && doc->GetElementById("r0")->IsClassSet("selected"));
+	deleted = -1;
+	doc->GetElementById("r1a1")->DispatchEvent("click", {});
+	assert(deleted == 1);
+	played = -1;
+	doc->GetElementById("r1")->GetFirstChild()->DispatchEvent("click", {});
+	assert(played == -1 && deleted == 1);
+	SDL_Event pad{};
+	pad.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+	pad.gbutton.button = SDL_GAMEPAD_BUTTON_DPAD_LEFT;
+	assert(menu.handle_event(pad));
+	pad.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;
+	assert(menu.handle_event(pad) && played == 1);
+	menu.close();
+}
+
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !std::strcmp(argv[1], "--menu-inline-actions")) {
+		SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+		assert(SDL_Init(SDL_INIT_VIDEO));
+		auto *window = SDL_CreateWindow("Menu actions", 1280, 720, SDL_WINDOW_HIDDEN);
+		assert(window);
+		auto *renderer = SDL_CreateRenderer(window, "software");
+		assert(renderer);
+		menu_inline_action_checks(window, renderer);
+		SDL_DestroyRenderer(renderer);
+		SDL_DestroyWindow(window);
+		SDL_Quit();
+		puts("Menu actions: keyboard, controller and mouse routing passed");
+		return 0;
+	}
 	if (argc == 2 && !std::strcmp(argv[1], "--pixel-font-scale")) {
 		SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
 		assert(SDL_Init(SDL_INIT_VIDEO));

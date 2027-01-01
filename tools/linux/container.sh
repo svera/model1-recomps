@@ -52,6 +52,7 @@ for G in $GAMES; do
 	P=$W/$DIR
 	rm -rf "$P" && mkdir -p "$P/lib" "$P/roms" "$P/assets"
 	cp $W/bin/$PROG "$P/$BINARY"
+	if [ "$G" = vr ]; then cp "$W/bin/replay-stage-helper" "$P/"; fi
 	strip "$P/$BINARY"
 	cp -L $D/sdl/lib/libSDL3.so.0 "$P/lib/"
 	release_assets $G "$P/assets"

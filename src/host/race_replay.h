@@ -680,6 +680,7 @@ public:
 
 	bool seeking() const { return m_position != m_target || m_scene_pending; }
 	bool scene_playback() const { return m_mode == mode::scenes; }
+	const race_recording *recording() const { return m_recording.get(); }
 	size_t position() const { return m_position; }
 	size_t target() const { return m_target; }
 	size_t length() const { return m_recording ? m_recording->frames.size() : 0; }

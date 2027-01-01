@@ -3,7 +3,10 @@
 #include "../../host/game_host.h"
 #include "../../host/raytrace_quality.h"
 #include "../../host/race_replay.h"
+#include "../../host/replay_block_codec.h"
+#if M1_REPLAY_STAGING_SUPPORTED
 #include "../../host/staged_race_replay.h"
+#endif
 #include "controls.h"
 #include "gameplay.h"
 #include "link.h"
@@ -824,7 +827,9 @@ private:
 	void clear_recording()
 	{
 		recorder.reset();
+#if M1_REPLAY_STAGING_SUPPORTED
 		recording_storage.reset();
+#endif
 		recording_complete = false;
 		recording_failed = false;
 		recording_frozen = false;
@@ -838,7 +843,9 @@ private:
 	void fail_recording(std::string error)
 	{
 		recorder.reset();
+#if M1_REPLAY_STAGING_SUPPORTED
 		recording_storage.reset();
+#endif
 		recording_complete = false;
 		recording_failed = true;
 		recording_error = std::move(error);
@@ -901,6 +908,12 @@ private:
 				}
 				const char *staging_setting = std::getenv("M1_EXPERIMENTAL_STAGED_REPLAY");
 				const bool staged = staging_setting && std::string_view(staging_setting) == "1";
+#if !M1_REPLAY_STAGING_SUPPORTED
+				if (staged) {
+					fail_recording("Experimental replay staging is unavailable on this platform.");
+					return;
+				}
+#endif
 				if (staged && ctx->data_dir.empty()) {
 					fail_recording("Replay storage directory is unavailable.");
 					return;
@@ -910,6 +923,7 @@ private:
 					ctx->race_replay_verify_simulation ? race_replay::recording_mode::scenes_and_simulation :
 						race_replay::recording_mode::scenes, staged);
 				recording_error = recorder->start();
+#if M1_REPLAY_STAGING_SUPPORTED
 				if (recording_error.empty() && staged) {
 					recording_storage = staged_race_replay::make_worker(ctx->machine,
 						std::filesystem::path(ctx->data_dir) / "replay-staging");
@@ -924,6 +938,7 @@ private:
 					});
 					recording_error = recording_storage->add(recorder->data().initial_scene, 0);
 				}
+#endif
 				if (recording_error.empty()) recorder->observe_cheats(recording_cheats);
 				if (recording_error.empty() && restore) recorder->set_restore(std::move(restore));
 			} catch (const std::bad_alloc &) {
@@ -948,12 +963,14 @@ private:
 	void finish_recorded_frame()
 	{
 		if (!recorder || recording_failed || recording_frozen) return;
+#if M1_REPLAY_STAGING_SUPPORTED
 		if (recording_storage) {
 			if (auto error = recording_storage->error(); !error.empty()) {
 				fail_recording(std::move(error));
 				return;
 			}
 		}
+#endif
 		if (recording_complete) {
 			if (ctx->machine.work_ram()[0x1138] == 0x12 && recording_phase != 0x12)
 				clear_recording();
@@ -970,7 +987,9 @@ private:
 				return;
 			}
 			recording_complete = true;
+#if M1_REPLAY_STAGING_SUPPORTED
 			if (recording_storage) recording_storage->seal();
+#endif
 			return;
 		}
 		recording_error = recorder->end_frame();
@@ -978,6 +997,7 @@ private:
 			fail_recording(std::move(recording_error));
 			return;
 		}
+#if M1_REPLAY_STAGING_SUPPORTED
 		if (recording_storage) {
 			const size_t count = recorder->data().frames.size();
 			recording_error = recording_storage->add(recorder->data().frames.back().scene, count);
@@ -987,6 +1007,7 @@ private:
 			}
 			if (count > 300) recorder->release_scene(count - 301);
 		}
+#endif
 		if (recorder->checkpoint_due()) {
 			try {
 				auto restore = capture_replay_checkpoint();
@@ -1121,7 +1142,9 @@ private:
 	std::optional<model1::simulation_state> race_snapshot;
 	std::optional<gameplay_state> race_gameplay;
 	std::unique_ptr<race_replay::race_recorder> recorder;
+#if M1_REPLAY_STAGING_SUPPORTED
 	std::shared_ptr<staged_race_replay::worker> recording_storage;
+#endif
 	bool recording_complete = false, recording_failed = false, recording_frozen = false;
 	uint8_t recording_phase = 0xff;
 	uint32_t recording_cheats = 0;
